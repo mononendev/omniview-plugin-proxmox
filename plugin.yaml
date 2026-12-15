@@ -25,6 +25,6 @@ capabilities:
     - metric
     - log
     - ui
-theme:
+accent:
     colors:
         primary: '#E57000'
