@@ -31,6 +31,17 @@ async function edit(label: string, value: string) {
 }
 
 describe('the configuration sheet', () => {
+  it('keeps what the person typed when the guest list is delivered again', async () => {
+    const { rerender } = render(<ConfigSheet entry={entry} onClose={vi.fn()} />);
+    await edit('Cores', '8');
+    // The next poll: the same guest in new record objects, with a new route and reference.
+    const next = entryOf(RESOURCE_KEYS.virtualMachine, 'qemu/100', { vmid: 100, name: 'web', node: 'pve1', status: 'running', cpu: 0.4 });
+    rerender(<ConfigSheet entry={next} onClose={vi.fn()} />);
+    await act(async () => undefined);
+    expect(screen.getByRole('spinbutton', { name: 'Cores' })).toHaveValue('8');
+    expect(runtime.callAction).toHaveBeenCalledTimes(1);
+  });
+
   it('tells the sentence the backend gave for a key beside its field, and keeps the sheet open', async () => {
     vi.mocked(runtime.runAction).mockResolvedValue({ status: 'error', code: 'INVALID_INPUT', message: 'The configuration is not valid.', fields: { '/memory': 'value is too low' } });
     const onClose = vi.fn();

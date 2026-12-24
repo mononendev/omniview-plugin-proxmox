@@ -29,10 +29,12 @@ export function ConfigSheet({ entry, onClose }: ConfigSheetProps) {
   const [submitError, setSubmitError] = useState<string>();
   const [saving, setSaving] = useState(false);
 
-  const { route, record } = entry.record;
+  // The guest list is delivered again on every poll, with new record objects for the same guest. The sheet reads the configuration once, for the guest it was opened on, and keeps what the
+  // person typed: it holds that guest's route and reference from the first render.
+  const [target] = useState(() => ({ route: entry.record.route, reference: entry.record.record.reference, id: entry.id }));
   useEffect(() => {
     const abort = new AbortController();
-    callAction({ pluginID: PLUGIN_ID, request: { route, action: 'config', input: jsonToValue({}), reference: record.reference }, signal: abort.signal })
+    callAction({ pluginID: PLUGIN_ID, request: { route: target.route, action: 'config', input: jsonToValue({}), reference: target.reference }, signal: abort.signal })
       .then((answer) => {
         const { config, digest } = valueToJSON(answer) as { config?: Record<string, unknown>; digest?: string };
         const initial = initialValues(fields, config ?? {});
@@ -43,7 +45,7 @@ export function ConfigSheet({ entry, onClose }: ConfigSheetProps) {
         if (!abort.signal.aborted) setLoadError(parseAppError(error).detail);
       });
     return () => abort.abort();
-  }, [route, record.reference, fields]);
+  }, [target, fields]);
 
   const localErrors = useMemo(() => validate(fields, values), [fields, values]);
   const changes = useMemo(() => (loaded ? changedValues(fields, loaded.values, values) : {}), [fields, loaded, values]);
@@ -61,10 +63,10 @@ export function ConfigSheet({ entry, onClose }: ConfigSheetProps) {
     setSubmitError(undefined);
     const input: Record<string, unknown> = { ...changes };
     if (loaded.digest !== '') input.digest = loaded.digest;
-    const outcome = await runAction({ pluginID: PLUGIN_ID, request: { route, action: 'update-config', input: jsonToValue(input), reference: record.reference } });
+    const outcome = await runAction({ pluginID: PLUGIN_ID, request: { route: target.route, action: 'update-config', input: jsonToValue(input), reference: target.reference } });
     setSaving(false);
     if (outcome.status === 'ok') {
-      configChanged(route.connection, entry.id);
+      configChanged(target.route.connection, target.id);
       onClose();
     } else if (outcome.status === 'error') {
       const { byKey, rest } = fieldErrors(fields, outcome.fields, outcome.message);
