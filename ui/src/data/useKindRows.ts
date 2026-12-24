@@ -98,7 +98,7 @@ function connectionState(phase: string, message: string | undefined, startOnce: 
   }
 }
 
-/** Calls `start` once while `when` holds, and again only after it stops holding: a connection that a person then disconnects stays disconnected. */
+/** Calls `start` once each time `when` begins to hold: an open list or detail page starts the connection it finds stopped, as the Kubernetes plugin's pages do, also after a person disconnects it. */
 export function useStartOnce(when: boolean, start: () => Promise<void>): void {
   const asked = useRef(false);
   useEffect(() => {
