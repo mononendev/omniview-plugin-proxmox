@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,6 @@ import (
 	"time"
 
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
-	sdklogs "github.com/omniviewdev/plugin-sdk/pkg/v1/logs"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
@@ -176,7 +176,7 @@ func TestBacklogTailsTheUnitWithTimestamps(t *testing.T) {
 		f.add(base.Add(time.Duration(i)*time.Second), "ceph-mon@ares", "mon "+strconv.Itoa(i))
 	}
 
-	r, err := j.stream(context.Background(), sdklogs.LogStreamRequest{TailLines: 2})
+	r, err := j.stream(context.Background(), streamRequest{TailLines: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestBacklogSinceHonoursTheStartTime(t *testing.T) {
 		f.add(base.Add(time.Duration(i)*10*time.Second), "ceph-osd@19", "osd "+strconv.Itoa(i))
 	}
 	since := base.Add(15 * time.Second)
-	r, err := j.stream(context.Background(), sdklogs.LogStreamRequest{SinceTime: &since})
+	r, err := j.stream(context.Background(), streamRequest{SinceTime: &since})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestBacklogPagesLargeResults(t *testing.T) {
 	for i := range n {
 		f.add(base.Add(time.Duration(i)*time.Millisecond), "ceph-osd@19", "osd "+strconv.Itoa(i))
 	}
-	r, err := j.stream(context.Background(), sdklogs.LogStreamRequest{TailLines: int64(pageSize + 5)})
+	r, err := j.stream(context.Background(), streamRequest{TailLines: int64(pageSize + 5)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestBacklogWidensTheWindowUntilTheTailIsFound(t *testing.T) {
 	old := time.Now().Add(-3 * 24 * time.Hour)
 	f.add(old, "ceph-osd@19", "old")
 	f.add(time.Now().Add(-time.Minute), "ceph-osd@19", "recent")
-	r, err := j.stream(context.Background(), sdklogs.LogStreamRequest{TailLines: 2})
+	r, err := j.stream(context.Background(), streamRequest{TailLines: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestFollowDeliversEachLineOnce(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r, err := j.stream(ctx, sdklogs.LogStreamRequest{Follow: true, TailLines: 2})
+	r, err := j.stream(ctx, streamRequest{Follow: true, TailLines: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func TestFollowAnEmptyJournal(t *testing.T) {
 	f, j := newJournal(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r, err := j.stream(ctx, sdklogs.LogStreamRequest{Follow: true})
+	r, err := j.stream(ctx, streamRequest{Follow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,29 +336,46 @@ func TestFollowAnEmptyJournal(t *testing.T) {
 func TestForbiddenSyslogExplainsThePrivilege(t *testing.T) {
 	f, j := newJournal(t)
 	f.forbidden = true
-	r, err := j.stream(context.Background(), sdklogs.LogStreamRequest{TailLines: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	b, _ := io.ReadAll(r)
-	if !strings.Contains(string(b), "Sys.Syslog on /nodes/ares") || strings.Count(string(b), "\n") != 1 {
-		t.Errorf("forbidden stream = %q", b)
+	r, err := j.stream(context.Background(), streamRequest{TailLines: 10})
+	code, message := failedOpen(t, r, err)
+	// FORBIDDEN is a class the SDK does not retry.
+	if code != "FORBIDDEN" || !strings.Contains(message, "Sys.Syslog on /nodes/ares") {
+		t.Errorf("forbidden open = %s %q", code, message)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	r, err = j.stream(ctx, sdklogs.LogStreamRequest{Follow: true})
+	r, err = j.stream(context.Background(), streamRequest{Follow: true})
+	code, _ = failedOpen(t, r, err)
+	if code != "FORBIDDEN" {
+		t.Errorf("follow forbidden open = %s", code)
+	}
+}
+
+// A journal that turns unreadable while followed ends its reader with the
+// classified error.
+func TestFollowedJournalFailsWithClassifiedErrorWhenForbidden(t *testing.T) {
+	f, j := newJournal(t)
+	j.interval = 10 * time.Millisecond
+	r, err := j.stream(context.Background(), streamRequest{Follow: true, TailLines: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := collect(r)
-	if got := <-lines; !strings.Contains(got, "Sys.Syslog") {
-		t.Errorf("follow forbidden line %q", got)
-	}
-	expectQuiet(t, lines) // stays open without repeating, so the SDK does not reconnect
-	cancel()
-	if _, open := <-lines; open {
-		t.Error("line after cancel")
+	defer func() { _ = r.Close() }()
+	f.mu.Lock()
+	f.forbidden = true
+	f.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(r)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		var opErr *resourcev2.ResourceOperationError
+		if !errors.As(err, &opErr) || opErr.Code != "FORBIDDEN" {
+			t.Fatalf("read error = %v, want FORBIDDEN", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not end")
 	}
 }
 
@@ -386,11 +403,26 @@ func TestLocateMapsDaemonsToUnits(t *testing.T) {
 		t.Error("daemon without host located")
 	}
 
-	src := sourcesFor(keyCephOSD)("osd.19", body(map[string]any{"name": "osd.19", "host": "ares"}), sdklogs.LogSessionOptions{})
+	src := sourcesFor(keyCephOSD, "osd.19", body(map[string]any{"name": "osd.19", "host": "ares"}))
 	if len(src) != 1 || src[0].Labels[labelNode] != "ares" || src[0].Labels[labelUnit] != "ceph-osd@19" {
 		t.Errorf("sources = %+v", src)
 	}
-	if src := sourcesFor(keyCephOSD)("", body(map[string]any{}), sdklogs.LogSessionOptions{}); len(src) != 0 {
+	if src := sourcesFor(keyCephOSD, "", body(map[string]any{})); len(src) != 0 {
 		t.Errorf("unlocatable resource has sources %+v", src)
 	}
+}
+
+// failedOpen asserts that opening failed with a classified error and returns
+// its class and public message.
+func failedOpen(t *testing.T, r io.ReadCloser, err error) (code, message string) {
+	t.Helper()
+	if err == nil {
+		_ = r.Close()
+		t.Fatal("open succeeded, want a classified error")
+	}
+	var opErr *resourcev2.ResourceOperationError
+	if !errors.As(err, &opErr) {
+		t.Fatalf("error %v is not a classified error", err)
+	}
+	return opErr.Code, opErr.Message
 }

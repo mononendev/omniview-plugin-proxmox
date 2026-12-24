@@ -7,6 +7,10 @@ VERSION ?= $(shell sed -n 's/^version: *//p' plugin.yaml)
 override export GOWORK := off
 override export GOFLAGS :=
 
+# `ov plugin pack` runs the binary of this system in describe mode, so it is built too.
+HOST_PLATFORM := $(shell go env GOOS)_$(shell go env GOARCH)
+BUILD_PLATFORMS := $(sort $(PLATFORMS) $(HOST_PLATFORM))
+
 .PHONY: init build build-go build-ui test package clean
 
 init:
@@ -22,25 +26,23 @@ build-ui: init
 build: build-go build-ui
 
 test:
-	go test ./... -count=1
+	go test ./...
 	cd ui && pnpm typecheck
 	cd ui && pnpm test
 
 # Produces dist/<id>-<os>_<arch>.tar.gz, the names publish-plugin-action uploads.
-# Layout is what the app installs: plugin.yaml, assets/ and bin/plugin at the root.
+# The UI build (omniviewBundleV1) writes ui/dist/ui-facts.json, which `ov plugin pack` reads.
 package: build-ui
-	rm -rf dist
-	@set -eu; for platform in $(PLATFORMS); do \
+	rm -rf dist build/release
+	@set -eu; for platform in $(BUILD_PLATFORMS); do \
 		goos=$${platform%_*}; goarch=$${platform#*_}; \
 		bin=plugin; [ "$$goos" = windows ] && bin=plugin.exe; \
-		stage=dist/pkg-$$platform; \
-		mkdir -p $$stage/bin $$stage/assets; \
-		sed "s/^version: .*/version: $(VERSION)/" plugin.yaml > $$stage/plugin.yaml; \
-		cp -R ui/dist/assets/. $$stage/assets/; \
-		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -trimpath -o $$stage/bin/$$bin ./pkg; \
-		COPYFILE_DISABLE=1 tar -czf dist/$(PLUGIN_ID)-$$platform.tar.gz -C $$stage plugin.yaml assets bin; \
-		rm -rf $$stage; \
+		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -trimpath -o build/release/$$platform/$$bin ./pkg; \
 	done
+	go build -o build/tools/ov github.com/omniviewdev/plugin-sdk/cmd/ov
+	build/tools/ov plugin pack --binaries build/release --version $(VERSION)
+	@set -eu; for platform in $(HOST_PLATFORM); do case " $(PLATFORMS) " in *" $$platform "*) ;; *) rm -f dist/$(PLUGIN_ID)-$$platform.tar.gz;; esac; done
+	@set -eu; for archive in dist/*.tar.gz; do build/tools/ov plugin verify $$archive; done
 
 clean:
 	rm -rf build dist ui/dist

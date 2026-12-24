@@ -3,6 +3,8 @@
 package metric
 
 import (
+	"time"
+
 	"github.com/omniviewdev/plugin-sdk/pkg/sdk"
 	sdkmetric "github.com/omniviewdev/plugin-sdk/pkg/v1/metric"
 )
@@ -14,66 +16,59 @@ const (
 	keyContainer = "proxmox::v1::Container"
 )
 
-// Chart groups: metrics sharing one are drawn on one chart.
 const (
-	groupCPU     = "CPU"
-	groupMemory  = "Memory"
-	groupNetwork = "Network"
-	groupDiskIO  = "Disk I/O"
-	groupRootFS  = "Root Filesystem"
-	groupLoad    = "Load"
+	pluginID = "proxmox"
+	// maxTargets is the most targets one query reads.
+	maxTargets = 64
+	// maxSampleAge is how old a current sample may be and still count as live.
+	maxSampleAge = 3 * time.Minute
+	// currentWindow is the span an RRD point averages for the shortest timeframe.
+	currentWindow = time.Minute
+	// rrdConcurrency bounds the parallel RRD reads of one query.
+	rrdConcurrency = 4
+)
+
+// Finite units and shapes.
+const (
+	unitRatio          = "ratio"
+	unitBytes          = "bytes"
+	unitBytesPerSecond = "bytes_per_second"
+	unitCount          = "count"
+	shapeCurrent       = "current"
+	shapeRange         = "range"
 )
 
 // series maps a metric to the RRD field it is read from.
 type series struct {
-	desc  sdkmetric.MetricDescriptor
-	field string
-	// scale multiplies the RRD value (cpu fractions to percent).
-	scale float64
-}
-
-var shapes = []sdkmetric.MetricShape{sdkmetric.ShapeCurrent, sdkmetric.ShapeTimeseries}
-
-func def(id, name string, unit sdkmetric.MetricUnit, icon, group, field string, scale float64) series {
-	return series{
-		desc: sdkmetric.MetricDescriptor{
-			ID:              id,
-			Name:            name,
-			Unit:            unit,
-			Icon:            icon,
-			SupportedShapes: shapes,
-			ChartGroup:      group,
-		},
-		field: field,
-		scale: scale,
-	}
+	id, name, unit, description string
+	field                       string
 }
 
 var (
-	cpu    = def("cpu", "CPU Usage", sdkmetric.UnitPercentage, "LuCpu", groupCPU, "cpu", 100)
-	netIn  = def("net_in", "Network In", sdkmetric.UnitBytesPerSec, "LuArrowDownToLine", groupNetwork, "netin", 1)
-	netOut = def("net_out", "Network Out", sdkmetric.UnitBytesPerSec, "LuArrowUpFromLine", groupNetwork, "netout", 1)
+	cpu    = series{"cpu", "CPU usage", unitRatio, "CPU usage as a fraction of the allotted CPU, from the RRD archive.", "cpu"}
+	netIn  = series{"net_in", "Network in", unitBytesPerSecond, "Network receive rate.", "netin"}
+	netOut = series{"net_out", "Network out", unitBytesPerSecond, "Network transmit rate.", "netout"}
 
 	nodeSeries = []series{
 		cpu,
-		def("iowait", "IO Wait", sdkmetric.UnitPercentage, "LuHourglass", groupCPU, "iowait", 100),
-		def("memory", "Memory Used", sdkmetric.UnitBytes, "LuMemoryStick", groupMemory, "memused", 1),
-		def("memory_total", "Memory Total", sdkmetric.UnitBytes, "LuMemoryStick", groupMemory, "memtotal", 1),
+		{"iowait", "IO wait", unitRatio, "Fraction of CPU time spent waiting for IO.", "iowait"},
+		{"memory", "Memory used", unitBytes, "Memory in use.", "memused"},
+		{"memory_total", "Memory total", unitBytes, "Installed memory.", "memtotal"},
+		{"rootfs", "Root filesystem used", unitBytes, "Used space of the root filesystem.", "rootused"},
+		{"rootfs_total", "Root filesystem total", unitBytes, "Size of the root filesystem.", "roottotal"},
 		netIn,
 		netOut,
-		def("load", "Load Average", sdkmetric.UnitCount, "LuActivity", groupLoad, "loadavg", 1),
-		def("rootfs", "Root FS Used", sdkmetric.UnitBytes, "LuHardDrive", groupRootFS, "rootused", 1),
-		def("rootfs_total", "Root FS Total", sdkmetric.UnitBytes, "LuHardDrive", groupRootFS, "roottotal", 1),
+		{"load", "Load average", unitCount, "One-minute load average.", "loadavg"},
 	}
 
 	guestSeries = []series{
 		cpu,
-		def("memory", "Memory Used", sdkmetric.UnitBytes, "LuMemoryStick", groupMemory, "mem", 1),
-		def("memory_total", "Memory Total", sdkmetric.UnitBytes, "LuMemoryStick", groupMemory, "maxmem", 1),
+		{"memory", "Memory used", unitBytes, "Memory in use.", "mem"},
+		{"memory_total", "Memory total", unitBytes, "Memory allotted to the guest.", "maxmem"},
 		netIn,
 		netOut,
-		def("disk_read", "Disk Read", sdkmetric.UnitBytesPerSec, "LuHardDriveDownload", groupDiskIO, "diskread", 1),
-		def("disk_write", "Disk Write", sdkmetric.UnitBytesPerSec, "LuHardDriveUpload", groupDiskIO, "diskwrite", 1),
+		{"disk_read", "Disk read", unitBytesPerSecond, "Disk read rate.", "diskread"},
+		{"disk_write", "Disk write", unitBytesPerSecond, "Disk write rate.", "diskwrite"},
 	}
 )
 
@@ -92,24 +87,15 @@ var kinds = map[string]kind{
 
 // Register adds the metric capability to the plugin.
 func Register(plugin *sdk.Plugin) {
-	handlers := make(map[string]sdkmetric.Handler, len(kinds))
-	for key, k := range kinds {
-		descs := make([]sdkmetric.MetricDescriptor, len(k.series))
-		for i, s := range k.series {
-			descs[i] = s.desc
-		}
-		handlers[key] = sdkmetric.Handler{Resource: key, Metrics: descs}
-	}
-
 	if err := sdkmetric.RegisterPlugin(plugin, sdkmetric.PluginOpts{
 		ProviderInfo: sdkmetric.ProviderInfo{
-			ID:          "proxmox",
+			ID:          pluginID,
 			Name:        "Proxmox VE",
 			Icon:        "SiProxmox",
 			Description: "Node and guest metrics from the Proxmox VE RRD archives",
 		},
-		Handlers:  handlers,
-		QueryFunc: query,
+		ResourceMetricsCatalogFunc: catalog,
+		QueryResourcesFunc:         queryResources,
 	}); err != nil {
 		panic(err)
 	}

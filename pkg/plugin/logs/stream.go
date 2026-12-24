@@ -12,8 +12,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
-	sdklogs "github.com/omniviewdev/plugin-sdk/pkg/v1/logs"
-
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
@@ -59,7 +57,7 @@ func (j *journal) now() time.Time { return time.Now().Add(j.skew).In(j.loc) }
 // open starts streaming the journal for req. The reader yields one line per
 // journal line, prefixed with its RFC 3339 timestamp. With req.Follow it
 // stays open and delivers new lines until ctx ends or it is closed.
-func open(ctx context.Context, client *proxmox.Client, node, unit string, req sdklogs.LogStreamRequest) (io.ReadCloser, error) {
+func open(ctx context.Context, client *proxmox.Client, node, unit string, req streamRequest) (io.ReadCloser, error) {
 	j := &journal{client: client, node: node, unit: unit, loc: time.Local, interval: pollInterval}
 	// The journal's short timestamps are node-local wall clock without a
 	// year; the node's zone and clock place them. Without /time (it needs
@@ -73,7 +71,7 @@ func open(ctx context.Context, client *proxmox.Client, node, unit string, req sd
 	return j.stream(ctx, req)
 }
 
-func (j *journal) stream(ctx context.Context, req sdklogs.LogStreamRequest) (io.ReadCloser, error) {
+func (j *journal) stream(ctx context.Context, req streamRequest) (io.ReadCloser, error) {
 	started := j.now()
 	openCtx, span := proxmox.Tracer().Start(ctx, "proxmox.logs.journal.open", trace.WithAttributes(
 		attribute.String("proxmox.node", j.node),
@@ -89,16 +87,13 @@ func (j *journal) stream(ctx context.Context, req sdklogs.LogStreamRequest) (io.
 			return nil, err
 		}
 		logger().Warnw(ctx, "journal not readable", append([]any{"node", j.node}, errFields(err)...)...)
-		// Reconnecting cannot fix a missing privilege, and an error returned
-		// here never reaches the user, so say it in the log itself.
-		return pipe(ctx, req.Follow, func(w *lineWriter) {
-			w.message(j.now(), j.describe(err))
-		}), nil
+		// Reconnecting cannot fix a missing privilege: say so with a class the SDK does not retry.
+		return nil, classified(err, j.describe(err))
 	}
 
 	return pipe(ctx, req.Follow, func(w *lineWriter) {
 		cur := &cursor{}
-		if len(backlog) == 0 && j.unit != "" && req.SinceTime == nil && req.SinceSeconds <= 0 {
+		if len(backlog) == 0 && j.unit != "" && req.SinceTime == nil {
 			// A daemon with no journal at all is a finding in itself (a down
 			// OSD that never started here); an empty view would hide it.
 			w.message(started, fmt.Sprintf("No journal entries for %s on %s in the last %d days.",
@@ -130,8 +125,7 @@ func (j *journal) stream(ctx context.Context, req sdklogs.LogStreamRequest) (io.
 				}
 				if permanent(err) {
 					logger().Warnw(w.ctx, "journal not readable", append([]any{"node", j.node}, errFields(err)...)...)
-					w.message(j.now(), j.describe(err))
-					<-w.ctx.Done()
+					w.fail(classified(err, j.describe(err)))
 					return
 				}
 				logger().Debugw(w.ctx, "journal poll failed", append([]any{"node", j.node}, errFields(err)...)...)
@@ -147,14 +141,11 @@ func (j *journal) stream(ctx context.Context, req sdklogs.LogStreamRequest) (io.
 // backlog returns the lines the session starts with: those since the
 // requested time, or the last TailLines (default 1000), either capped to
 // TailLines.
-func (j *journal) backlog(ctx context.Context, req sdklogs.LogStreamRequest, now time.Time) ([]string, error) {
+func (j *journal) backlog(ctx context.Context, req streamRequest, now time.Time) ([]string, error) {
 	tail := int(req.TailLines)
 	var since time.Time
-	switch {
-	case req.SinceTime != nil && !req.SinceTime.IsZero():
+	if req.SinceTime != nil && !req.SinceTime.IsZero() {
 		since = *req.SinceTime
-	case req.SinceSeconds > 0:
-		since = now.Add(-time.Duration(req.SinceSeconds) * time.Second)
 	}
 	if !since.IsZero() {
 		return j.read(ctx, since, tail)
@@ -225,12 +216,6 @@ func (j *journal) describe(err error) string {
 		return fmt.Sprintf("cannot read the syslog of node %s: the API token was rejected", j.node)
 	}
 	return fmt.Sprintf("cannot read the syslog of node %s (%s)", j.node, describeClass(err))
-}
-
-// permanent reports errors that retrying will not fix.
-func permanent(err error) bool {
-	return proxmox.IsStatus(err, http.StatusForbidden) || proxmox.IsStatus(err, http.StatusUnauthorized) ||
-		proxmox.IsStatus(err, http.StatusBadRequest)
 }
 
 // cursor remembers where a followed journal stands. The syslog API filters
@@ -322,8 +307,9 @@ func (lw *lineWriter) lines(lines []parsedLine) bool {
 	return err == nil
 }
 
-func (lw *lineWriter) message(now time.Time, msg string) {
-	lw.lines([]parsedLine{{ts: now, text: "omniview: " + msg}})
+// fail ends the stream with err, which the reader returns.
+func (lw *lineWriter) fail(err error) {
+	_ = lw.w.CloseWithError(err)
 }
 
 // pipe runs produce in the background feeding the returned reader. In
@@ -356,4 +342,8 @@ type pipeReader struct {
 func (r *pipeReader) Close() error {
 	r.cancel()
 	return r.PipeReader.Close()
+}
+
+func (lw *lineWriter) message(now time.Time, msg string) {
+	lw.lines([]parsedLine{{ts: now, text: "omniview: " + msg}})
 }

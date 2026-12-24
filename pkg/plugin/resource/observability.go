@@ -91,13 +91,15 @@ type (
 // invents map to "unknown" so span names stay bounded.
 func (k *kind) resActionOp(action string) string {
 	switch action {
-	case actionConfig, actionMigrate, actionClone, "pending", actionRollback:
+	case actionConfig, actionMigrate, actionClone, actionPending, actionRollback:
 		return action
+	case actionUpdateConfig:
+		return "update_config"
 	case actionGuestExec:
 		return "guest_exec"
 	}
 	for _, a := range k.actions() {
-		if a.descriptor.ID == action {
+		if a.id == action {
 			return action
 		}
 	}
@@ -107,7 +109,7 @@ func (k *kind) resActionOp(action string) string {
 // resMutationOp names a mutation operation in span names.
 func resMutationOp(operation string) string {
 	switch operation {
-	case "create", "update", "delete":
+	case "create", "delete":
 		return operation
 	}
 	return "unknown"

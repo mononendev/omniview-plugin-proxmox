@@ -1,5 +1,5 @@
 // Package logs streams node journals and Ceph daemon logs through the
-// Proxmox VE syslog API (GET /nodes/{node}/syslog).
+// Proxmox VE syslog API (GET /nodes/{node}/syslog), and task logs.
 package logs
 
 import (
@@ -8,16 +8,15 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 	"github.com/omniviewdev/plugin-sdk/pkg/sdk"
 	"github.com/omniviewdev/plugin-sdk/pkg/types"
-	sdklogs "github.com/omniviewdev/plugin-sdk/pkg/v1/logs"
+	logsv2 "github.com/omniviewdev/plugin-sdk/pkg/v2/logs"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
-
-const pluginID = "proxmox"
 
 // Resource keys served, from the resource capability.
 const (
@@ -35,6 +34,15 @@ const (
 	osdNamePrefix = "osd."
 )
 
+// Source kinds: a journal of a node and the log of a task.
+const (
+	kindJournal = "journal"
+	kindTask    = "task"
+)
+
+// sourceInstance is the instance of a journal source: it never restarts.
+const sourceInstance = "1"
+
 // cephUnits maps the Ceph daemon kinds to their systemd unit template.
 var cephUnits = map[string]string{
 	keyCephOSD: "ceph-osd@",
@@ -43,60 +51,100 @@ var cephUnits = map[string]string{
 	keyCephMDS: "ceph-mds@",
 }
 
-// Register adds the log capability to the plugin.
+// streamRequest is what a source is opened with.
+type streamRequest struct {
+	// Follow keeps the stream open for new lines.
+	Follow bool
+	// TailLines is the number of last lines wanted; 0 means the default.
+	TailLines int64
+	// SinceTime asks for the lines since a time.
+	SinceTime *time.Time
+}
+
+// Register adds the log.v2 capability to the plugin.
 func Register(plugin *sdk.Plugin) {
-	handlers := make(map[string]sdklogs.Handler, len(cephUnits)+2)
-	for _, key := range []string{keyNode, keyCephOSD, keyCephMon, keyCephMgr, keyCephMDS} {
-		handlers[key] = sdklogs.Handler{
-			Plugin:        pluginID,
-			Resource:      key,
-			Handler:       handler,
-			SourceBuilder: sourcesFor(key),
-		}
-	}
-	handlers[keyTask] = sdklogs.Handler{
-		Plugin:        pluginID,
-		Resource:      keyTask,
-		Handler:       taskHandler,
-		SourceBuilder: taskSources,
-	}
-	if err := sdklogs.RegisterPlugin(plugin, sdklogs.PluginOpts{Handlers: handlers}); err != nil {
+	if err := logsv2.RegisterPlugin(plugin, pluginOpts()); err != nil {
 		panic(fmt.Sprintf("register proxmox log capability: %v", err))
 	}
 }
 
-// sourcesFor builds the single source of a resource: one node's journal,
-// whole or restricted to the daemon's unit.
-func sourcesFor(key string) sdklogs.SourceBuilderFunc {
-	return func(resourceID string, body *resourcev2.Value, _ sdklogs.LogSessionOptions) []sdklogs.LogSource {
-		node, unit, err := locate(key, resourceID, proxmox.ResourceData(body))
-		if err != nil {
-			logger().Debugw(context.Background(), "log source not supported", "kind", key, "error_class", "invalid_resource")
-			return nil
-		}
-		name := unit
-		if name == "" {
-			name = wholeJournal
-		}
-		return []sdklogs.LogSource{{
-			ID:     node + sourceIDSep + name,
-			Labels: map[string]string{labelNode: node, labelUnit: unit},
-		}}
+// pluginOpts declares the resources that have logs and the two kinds of source.
+func pluginOpts() logsv2.PluginOpts {
+	journalResource := logsv2.LogResource{
+		Dimensions: []logsv2.SourceDimension{{Key: labelNode, Label: "Node"}, {Key: labelUnit, Label: "Unit"}},
+		Options: []logsv2.LogOption{
+			{Kind: logsv2.OptionSince, Label: "Since"},
+			{Kind: logsv2.OptionTail, Label: "Tail"},
+		},
+	}
+	resources := make(map[string]logsv2.LogResource, len(cephUnits)+2)
+	for _, key := range []string{keyNode, keyCephOSD, keyCephMon, keyCephMgr, keyCephMDS} {
+		r := journalResource
+		r.Resolve = resolveJournal(key)
+		resources[key] = r
+	}
+	resources[keyTask] = logsv2.LogResource{
+		Resolve:    resolveTask,
+		Dimensions: []logsv2.SourceDimension{{Key: labelNode, Label: "Node"}},
+		Options:    []logsv2.LogOption{{Kind: logsv2.OptionTail, Label: "Tail"}},
+	}
+	return logsv2.PluginOpts{
+		Resources: resources,
+		Kinds: map[string]logsv2.SourceKind{
+			kindJournal: {Open: openJournal},
+			kindTask:    {Open: openTask},
+		},
 	}
 }
 
-// handler opens the source's journal; sourcesFor labelled it.
-func handler(ctx *types.PluginContext, req sdklogs.LogStreamRequest) (io.ReadCloser, error) {
-	node, unit := req.Labels[labelNode], req.Labels[labelUnit]
+// resolveJournal resolves the single source of a resource: one node's
+// journal, whole or restricted to the daemon's unit.
+func resolveJournal(key string) logsv2.SourceResolver {
+	return func(_ *types.PluginContext, req logsv2.ResolveRequest) (*logsv2.ResolveResult, error) {
+		return &logsv2.ResolveResult{Sources: sourcesFor(key, req.Origin.ResourceID, req.Origin.ResourceData)}, nil
+	}
+}
+
+// sourcesFor builds the single source of a journal resource. A resource that
+// has no journal has no source.
+func sourcesFor(key, resourceID string, body *resourcev2.Value) []logsv2.LogSource {
+	node, unit, err := locate(key, resourceID, proxmox.ResourceData(body))
+	if err != nil {
+		logger().Debugw(context.Background(), "log source not supported", "kind", key, "error_class", "invalid_resource")
+		return nil
+	}
+	name := unit
+	if name == "" {
+		name = wholeJournal
+	}
+	return []logsv2.LogSource{{
+		ID:       node + sourceIDSep + name,
+		Kind:     kindJournal,
+		Label:    node + " " + name,
+		Labels:   map[string]string{labelNode: node, labelUnit: unit},
+		Default:  true,
+		Instance: sourceInstance,
+	}}
+}
+
+// openJournal opens the journal sourcesFor labelled. A resumed stream asks
+// for the lines since the last one delivered and no backlog.
+func openJournal(ctx *types.PluginContext, req logsv2.OpenRequest) (io.ReadCloser, error) {
+	node, unit := req.Source.Labels[labelNode], req.Source.Labels[labelUnit]
 	if node == "" {
-		return nil, fmt.Errorf("log source %q has no node", req.SourceID)
+		return nil, resourcev2.NewError("INVALID_REQUEST", "The log source has no node.")
 	}
 	client, err := proxmox.ClientForConnection(ctx.Connection)
 	if err != nil {
 		logger().Warnw(ctx.Context, "journal client unavailable", append([]any{"node", node}, errFields(err)...)...)
 		return nil, err
 	}
-	return open(ctx.Context, client, node, unit, req)
+	sr := streamRequest{Follow: req.Follow, TailLines: req.TailLines, SinceTime: req.SinceTime}
+	if req.Resume != nil {
+		after := req.Resume.After
+		sr.SinceTime, sr.TailLines = &after, 0
+	}
+	return open(ctx.Context, client, node, unit, sr)
 }
 
 // locate returns the node whose journal holds the resource's log and the

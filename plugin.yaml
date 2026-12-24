@@ -23,8 +23,8 @@ capabilities:
     - resource
     - exec
     - metric
-    - log
+    - log.v2
     - ui
-theme:
+accent:
     colors:
         primary: '#E57000'
