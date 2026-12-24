@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,6 +133,12 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 			conn, err := types.NewConnection(types.ConnectionOpts{
 				ID:   c.ID,
 				Name: c.Name,
+				// The UI shows these on the connection cards; the secret is not among them.
+				Labels: map[string]any{
+					"url":        c.URL,
+					"token_id":   c.TokenID,
+					"tls_verify": strconv.FormatBool(!c.InsecureSkipVerify),
+				},
 				Data: map[string]any{
 					dataURL:        c.URL,
 					dataTokenID:    c.TokenID,

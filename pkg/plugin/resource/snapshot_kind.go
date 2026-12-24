@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -29,13 +30,6 @@ var snapshotName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{1,39}$`)
 
 const actionRollback = "rollback"
 
-var rollbackAction = resourcev2.ActionDescriptor{
-	ID: actionRollback, Label: "Rollback", Icon: "LuHistory", Dangerous: true,
-	Scope:        resourcev2.ActionScopeInstance,
-	Description:  "Reset the guest to this snapshot. Changes made since the snapshot are lost.",
-	ParamsSchema: &resourcev2.Schema{},
-}
-
 // snapshotKind serves the snapshots of every guest, identified as
 // <type>/<vmid>/<name>. Listing reads each guest, so it is never watched.
 func snapshotKind() *kind {
@@ -49,7 +43,7 @@ func snapshotKind() *kind {
 	k.getter = k.getSnapshot
 	k.writes = &kindWrites{
 		operations:  []resourcev2.Operation{resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete},
-		descriptors: func() []resourcev2.ActionDescriptor { return []resourcev2.ActionDescriptor{rollbackAction} },
+		descriptors: func() []sdkaction.Descriptor { return []sdkaction.Descriptor{rollbackAction} },
 		action:      k.observeAction(k.snapshotAction),
 		mutate:      k.observeMutate(k.snapshotMutate),
 	}

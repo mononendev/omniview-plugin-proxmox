@@ -11,6 +11,7 @@ import (
 	"time"
 
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+	"github.com/omniviewdev/plugin-sdk/pkg/types"
 	sdkmetric "github.com/omniviewdev/plugin-sdk/pkg/v1/metric"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -86,205 +87,234 @@ func newFake(t *testing.T) (*fakeRRD, *proxmox.Client) {
 	return f, client
 }
 
-func mustSucceed(t *testing.T, resp *sdkmetric.QueryResponse) []sdkmetric.MetricResult {
+func target(token, typ, id string) sdkmetric.ResourceMetricTarget {
+	return sdkmetric.ResourceMetricTarget{
+		Token: token,
+		Reference: resourcev2.ResourceReference{Address: resourcev2.ResourceAddress{
+			Provider: pluginID, Authority: "c", Type: typ, Scope: []resourcev2.ScopeEntry{}, ID: id,
+		}},
+		Route: resourcev2.AccessRoute{Connection: "c"},
+	}
+}
+
+func current(targets []sdkmetric.ResourceMetricTarget, ids ...string) sdkmetric.ResourceMetricsQuery {
+	return sdkmetric.ResourceMetricsQuery{
+		Source: source("c"), Targets: targets, MetricIDs: ids, Shape: shapeCurrent,
+	}
+}
+
+func ranged(targets []sdkmetric.ResourceMetricTarget, start, end time.Time, ids ...string) sdkmetric.ResourceMetricsQuery {
+	return sdkmetric.ResourceMetricsQuery{
+		Source: source("c"), Targets: targets, MetricIDs: ids, Shape: shapeRange,
+		StartTime: start, EndTime: end, Step: time.Minute,
+	}
+}
+
+// answer runs q and holds the response to the SDK's own rules.
+func answer(t *testing.T, client *proxmox.Client, q sdkmetric.ResourceMetricsQuery) map[[2]string]sdkmetric.ResourceMetricResult {
 	t.Helper()
-	if !resp.Success {
-		t.Fatalf("query failed: %s", resp.Error)
+	resp := run(context.Background(), client, q, now)
+	if err := sdkmetric.ValidateResourceMetricsResponse(q, resp); err != nil {
+		t.Fatalf("response is not valid: %v", err)
 	}
-	return resp.Results
+	if !resp.Complete || len(resp.Results) != len(q.Targets)*len(q.MetricIDs) {
+		t.Fatalf("response is not complete: %+v", resp)
+	}
+	out := map[[2]string]sdkmetric.ResourceMetricResult{}
+	for _, r := range resp.Results {
+		out[[2]string{r.ResourceToken, r.MetricID}] = r
+	}
+	return out
 }
 
-func TestTimeseriesScalesCPUAndFiltersToTheRange(t *testing.T) {
+func TestRangeKeepsTheRatioAndFiltersToTheWindow(t *testing.T) {
 	f, client := newFake(t)
-	resp := run(context.Background(), client, kinds[keyNode], sdkmetric.QueryRequest{
-		ResourceKey:  keyNode,
-		ResourceData: body(map[string]any{"id": "node/ares", "node": "ares"}),
-		MetricIDs:    []string{"cpu", "memory"},
-		Shape:        sdkmetric.ShapeTimeseries,
-		StartTime:    now.Add(-10 * time.Minute),
-		EndTime:      now.Add(-2 * time.Minute),
-	}, now)
-	results := mustSucceed(t, resp)
+	got := answer(t, client, ranged(
+		[]sdkmetric.ResourceMetricTarget{target("n", keyNode, "node/ares")},
+		now.Add(-10*time.Minute), now.Add(-2*time.Minute), "cpu", "memory"))
 
-	if got := f.lastRequest(); got != "/nodes/ares/rrddata?hour" {
-		t.Errorf("requested %s", got)
+	if req := f.lastRequest(); req != "/nodes/ares/rrddata?hour" {
+		t.Errorf("requested %s", req)
 	}
-	if len(results) != 2 || results[0].TimeSeries.MetricID != "cpu" || results[1].TimeSeries.MetricID != "memory" {
-		t.Fatalf("results = %+v", results)
+	cpu := got[[2]string{"n", "cpu"}]
+	if cpu.Status != statusOK || cpu.Value != nil {
+		t.Fatalf("cpu = %+v", cpu)
 	}
-	cpu := results[0].TimeSeries.DataPoints
-	// Minutes 10..2 are in range; minute 3 has no sample.
-	if len(cpu) != 8 {
-		t.Fatalf("cpu points = %+v", cpu)
+	// Minutes 10..2 are in the window; minute 3 has no sample.
+	if len(cpu.Points) != 8 {
+		t.Fatalf("cpu points = %+v", cpu.Points)
 	}
-	if first := cpu[0]; !first.Timestamp.Equal(now.Add(-10*time.Minute)) || first.Value != 10 {
-		t.Errorf("first cpu point = %+v, want 10%% at -10m", first)
+	if first := cpu.Points[0]; !first.Time.Equal(now.Add(-10*time.Minute)) || *first.Value != 0.10 {
+		t.Errorf("first point = %v %v, want ratio 0.10 at -10m", first.Time, *first.Value)
 	}
-	if last := cpu[len(cpu)-1]; !last.Timestamp.Equal(now.Add(-2*time.Minute)) || last.Value != 2 {
-		t.Errorf("last cpu point = %+v, want 2%% at -2m", last)
+	if last := cpu.Points[len(cpu.Points)-1]; !last.Time.Equal(now.Add(-2*time.Minute)) || *last.Value != 0.02 {
+		t.Errorf("last point = %v %v, want ratio 0.02 at -2m", last.Time, *last.Value)
 	}
-	if mem := results[1].TimeSeries.DataPoints; mem[0].Value != 10 {
-		t.Errorf("node memory read %v, want memused", mem[0].Value)
+	if mem := got[[2]string{"n", "memory"}]; *mem.Points[0].Value != 10 {
+		t.Errorf("node memory read %v, want memused", *mem.Points[0].Value)
 	}
 }
 
-func TestTimeseriesTimeframeFollowsTheRequestedRange(t *testing.T) {
+func TestRangeTimeframeFollowsTheStart(t *testing.T) {
 	f, client := newFake(t)
 	for _, tc := range []struct {
-		start time.Time
-		want  string
+		back time.Duration
+		want string
 	}{
-		{time.Time{}, "hour"},
-		{now.Add(-time.Hour), "hour"},
-		{now.Add(-6 * time.Hour), "day"},
-		{now.Add(-24 * time.Hour), "day"},
-		{now.Add(-7 * 24 * time.Hour), "week"},
-		{now.Add(-30 * 24 * time.Hour), "month"},
-		{now.Add(-365 * 24 * time.Hour), "year"},
+		{time.Hour, "hour"},
+		{6 * time.Hour, "day"},
+		{24 * time.Hour, "day"},
+		{7 * 24 * time.Hour, "week"},
+		{30 * 24 * time.Hour, "month"},
+		{365 * 24 * time.Hour, "year"},
 	} {
-		mustSucceed(t, run(context.Background(), client, kinds[keyVM], sdkmetric.QueryRequest{
-			ResourceKey:  keyVM,
-			ResourceData: body(map[string]any{"id": "qemu/101", "node": "ares", "vmid": 101}),
-			MetricIDs:    []string{"cpu"},
-			Shape:        sdkmetric.ShapeTimeseries,
-			StartTime:    tc.start,
-			EndTime:      now,
-		}, now))
+		answer(t, client, ranged(
+			[]sdkmetric.ResourceMetricTarget{target("v", keyVM, "qemu/101")}, now.Add(-tc.back), now, "cpu"))
 		if got := f.lastRequest(); got != "/nodes/ares/qemu/101/rrddata?"+tc.want {
-			t.Errorf("start %v requested %s, want timeframe %s", now.Sub(tc.start), got, tc.want)
+			t.Errorf("start %v requested %s, want timeframe %s", tc.back, got, tc.want)
 		}
 	}
 }
 
 func TestCurrentIsTheLatestRecordedSample(t *testing.T) {
 	_, client := newFake(t)
-	results := mustSucceed(t, run(context.Background(), client, kinds[keyContainer], sdkmetric.QueryRequest{
-		ResourceKey:  keyContainer,
-		ResourceData: body(map[string]any{"id": "lxc/1000", "node": "ares", "vmid": 1000}),
-		Shape:        sdkmetric.ShapeCurrent,
-	}, now))
+	ids := make([]string, len(guestSeries))
+	for i, s := range guestSeries {
+		ids[i] = s.id
+	}
+	got := answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("c", keyContainer, "lxc/1000")}, ids...))
 
-	byID := map[string]*sdkmetric.CurrentValue{}
-	for _, r := range results {
-		if r.CurrentValue == nil {
-			t.Fatalf("current query returned %+v", r)
-		}
-		byID[r.CurrentValue.MetricID] = r.CurrentValue
-	}
-	if len(byID) != len(guestSeries) {
-		t.Errorf("metrics = %v, want all guest metrics", byID)
-	}
 	// The newest sample is empty and minute 3 is null, so cpu comes from minute 2.
-	if cpu := byID["cpu"]; cpu.Value != 2 || !cpu.Timestamp.Equal(now.Add(-2*time.Minute)) {
-		t.Errorf("cpu = %+v, want 2%% at -2m", cpu)
+	cpu := got[[2]string{"c", "cpu"}]
+	if cpu.Status != statusOK || *cpu.Value != 0.02 || !cpu.ObservedAt.Equal(now.Add(-2*time.Minute)) || cpu.Window != time.Minute {
+		t.Errorf("cpu = %+v", cpu)
 	}
-	if mem := byID["memory"]; mem.Value != 2 {
-		t.Errorf("memory = %+v, want the guest's mem", mem)
+	if cpu.Points != nil {
+		t.Errorf("current result carries points: %+v", cpu.Points)
 	}
-	for id, want := range map[string]float64{"memory_total": 8192, "net_in": 10, "net_out": 20, "disk_read": 30, "disk_write": 40} {
-		if byID[id] == nil || byID[id].Value != want {
-			t.Errorf("%s = %+v, want %v", id, byID[id], want)
+	for id, want := range map[string]float64{"memory": 2, "memory_total": 8192, "net_in": 10, "net_out": 20, "disk_read": 30, "disk_write": 40} {
+		if r := got[[2]string{"c", id}]; r.Status != statusOK || *r.Value != want {
+			t.Errorf("%s = %+v, want %v", id, r, want)
 		}
 	}
 }
 
-func TestNodeOnlyMetricsAndUnits(t *testing.T) {
+func TestNodeMetricsAndGuestOnlyMetrics(t *testing.T) {
 	_, client := newFake(t)
-	results := mustSucceed(t, run(context.Background(), client, kinds[keyNode], sdkmetric.QueryRequest{
-		ResourceKey: keyNode,
-		ResourceID:  "node/ares",
-		MetricIDs:   []string{"iowait", "load", "rootfs", "rootfs_total", "memory_total", "disk_read"},
-		Shape:       sdkmetric.ShapeCurrent,
-	}, now))
-	got := map[string]float64{}
-	for _, r := range results {
-		got[r.CurrentValue.MetricID] = r.CurrentValue.Value
+	got := answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("n", keyNode, "node/ares")},
+		"iowait", "load", "rootfs", "rootfs_total", "memory_total", "disk_read"))
+	for id, want := range map[string]float64{"iowait": 0.01, "load": 1.5, "rootfs": 100, "rootfs_total": 200, "memory_total": 4096} {
+		if r := got[[2]string{"n", id}]; r.Status != statusOK || *r.Value != want {
+			t.Errorf("%s = %+v, want %v", id, r, want)
+		}
 	}
-	want := map[string]float64{"iowait": 1, "load": 1.5, "rootfs": 100, "rootfs_total": 200, "memory_total": 4096}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("node current = %v, want %v (disk_read is guest-only)", got, want)
+	if r := got[[2]string{"n", "disk_read"}]; r.Status != statusUnsupported || r.Value != nil {
+		t.Errorf("disk_read on a node = %+v, want unsupported", r)
 	}
 }
 
-func TestGuestNodeIsLookedUpWhenTheObjectLacksIt(t *testing.T) {
+func TestGuestNodesComeFromOneClusterReadPerBatch(t *testing.T) {
 	f, client := newFake(t)
-	mustSucceed(t, run(context.Background(), client, kinds[keyContainer], sdkmetric.QueryRequest{
-		ResourceKey: keyContainer,
-		ResourceID:  "lxc/1000",
-		Shape:       sdkmetric.ShapeCurrent,
-	}, now))
-	if got := f.lastRequest(); got != "/nodes/ares/lxc/1000/rrddata?hour" {
-		t.Errorf("requested %s", got)
+	got := answer(t, client, current([]sdkmetric.ResourceMetricTarget{
+		target("a", keyContainer, "lxc/1000"), target("b", keyVM, "qemu/101"), target("c", keyVM, "qemu/999"),
+	}, "cpu"))
+	f.mu.Lock()
+	lookups := 0
+	for _, r := range f.requests {
+		if strings.HasPrefix(r, "/cluster/resources") {
+			lookups++
+		}
 	}
-
-	resp := run(context.Background(), client, kinds[keyVM], sdkmetric.QueryRequest{ResourceKey: keyVM, ResourceID: "qemu/999"}, now)
-	if resp.Success || !strings.Contains(resp.Error, "qemu/999 not found") {
-		t.Errorf("missing guest: %+v", resp)
+	f.mu.Unlock()
+	if lookups != 1 {
+		t.Errorf("cluster lookups = %d, want 1 for the batch", lookups)
+	}
+	if got[[2]string{"a", "cpu"}].Status != statusOK || got[[2]string{"b", "cpu"}].Status != statusOK {
+		t.Errorf("known guests = %+v %+v", got[[2]string{"a", "cpu"}], got[[2]string{"b", "cpu"}])
+	}
+	if r := got[[2]string{"c", "cpu"}]; r.Status != statusMissing || r.Value != nil {
+		t.Errorf("unknown guest = %+v, want missing", r)
 	}
 }
 
-func TestForbiddenNamesThePrivilege(t *testing.T) {
+func TestNoClusterReadWithoutGuests(t *testing.T) {
+	f, client := newFake(t)
+	answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("n", keyNode, "node/ares")}, "cpu"))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.requests {
+		if strings.HasPrefix(r, "/cluster/resources") {
+			t.Errorf("node-only query read %s", r)
+		}
+	}
+}
+
+func TestForbiddenIsDeniedAndNamesThePrivilege(t *testing.T) {
 	f, client := newFake(t)
 	f.status = http.StatusForbidden
-	resp := run(context.Background(), client, kinds[keyVM], sdkmetric.QueryRequest{
-		ResourceKey:  keyVM,
-		ResourceData: body(map[string]any{"node": "ares", "vmid": 101}),
-	}, now)
-	if resp.Success || !strings.Contains(resp.Error, "VM.Audit on /vms/101") {
-		t.Errorf("forbidden: %+v", resp)
+	got := answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("n", keyNode, "node/ares")}, "cpu"))
+	if r := got[[2]string{"n", "cpu"}]; r.Status != statusDenied || !strings.Contains(r.Message, "Sys.Audit on /nodes/ares") {
+		t.Errorf("node = %+v", r)
 	}
-	resp = run(context.Background(), client, kinds[keyNode], sdkmetric.QueryRequest{ResourceKey: keyNode, ResourceID: "node/ares"}, now)
-	if resp.Success || !strings.Contains(resp.Error, "Sys.Audit on /nodes/ares") {
-		t.Errorf("forbidden: %+v", resp)
+	// With the guest lookup refused the guest cannot be located either.
+	got = answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("v", keyVM, "qemu/101")}, "cpu"))
+	if r := got[[2]string{"v", "cpu"}]; r.Status != statusDenied {
+		t.Errorf("guest = %+v", r)
 	}
 }
 
-func TestUnknownMetricsAndShapes(t *testing.T) {
+func TestUnknownResourceTypeIsUnsupported(t *testing.T) {
 	_, client := newFake(t)
-	resp := run(context.Background(), client, kinds[keyVM], sdkmetric.QueryRequest{
-		ResourceID: "qemu/101", MetricIDs: []string{"load"},
-	}, now)
-	if resp.Success {
-		t.Error("node-only metric served for a VM")
-	}
-	resp = run(context.Background(), client, kinds[keyVM], sdkmetric.QueryRequest{
-		ResourceID: "qemu/101", Shape: sdkmetric.ShapeAggregate,
-	}, now)
-	if resp.Success {
-		t.Error("aggregate shape served")
-	}
-	resp, err := query(&sdkmetric.QueryContext{}, sdkmetric.QueryRequest{ResourceKey: keyVM})
-	if err != nil || resp.Success || !strings.Contains(resp.Error, "no connection") {
-		t.Errorf("query without connection = %+v, %v", resp, err)
+	got := answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("s", "proxmox::v1::Storage", "storage/ares/local")}, "cpu"))
+	if r := got[[2]string{"s", "cpu"}]; r.Status != statusUnsupported {
+		t.Errorf("storage = %+v", r)
 	}
 }
 
-func TestRegisteredDescriptors(t *testing.T) {
-	ids := func(ss []series) string {
-		out := make([]string, len(ss))
-		for i, s := range ss {
-			out[i] = s.desc.ID
+func TestQueryNeedsAConnectionOfTheSource(t *testing.T) {
+	if _, err := queryResources(&types.PluginContext{Context: context.Background()}, current(nil)); err == nil {
+		t.Error("query without a connection was answered")
+	}
+	pc := &types.PluginContext{Context: context.Background(), Connection: &types.Connection{ID: "other"}}
+	if _, err := queryResources(pc, current([]sdkmetric.ResourceMetricTarget{target("n", keyNode, "node/ares")}, "cpu")); err == nil {
+		t.Error("query for another connection's source was answered")
+	}
+}
+
+func TestCatalogIsAdmittedAndFinite(t *testing.T) {
+	pc := &types.PluginContext{Context: context.Background(), Connection: &types.Connection{ID: "c"}}
+	units := map[string]string{
+		"cpu": "ratio", "iowait": "ratio", "memory": "bytes", "memory_total": "bytes", "rootfs": "bytes", "rootfs_total": "bytes",
+		"net_in": "bytes_per_second", "net_out": "bytes_per_second", "disk_read": "bytes_per_second",
+		"disk_write": "bytes_per_second", "load": "count",
+	}
+	for key, want := range map[string]string{
+		keyNode:      "cpu,iowait,memory,memory_total,rootfs,rootfs_total,net_in,net_out,load",
+		keyVM:        "cpu,memory,memory_total,net_in,net_out,disk_read,disk_write",
+		keyContainer: "cpu,memory,memory_total,net_in,net_out,disk_read,disk_write",
+	} {
+		c, err := catalog(pc, sdkmetric.ResourceMetricsCatalogRequest{Source: source("c"), ResourceKey: key})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return strings.Join(out, ",")
-	}
-	if got := ids(nodeSeries); got != "cpu,iowait,memory,memory_total,net_in,net_out,load,rootfs,rootfs_total" {
-		t.Errorf("node metrics %s", got)
-	}
-	if got := ids(guestSeries); got != "cpu,memory,memory_total,net_in,net_out,disk_read,disk_write" {
-		t.Errorf("guest metrics %s", got)
-	}
-	units := map[string]sdkmetric.MetricUnit{
-		"cpu": sdkmetric.UnitPercentage, "iowait": sdkmetric.UnitPercentage, "memory": sdkmetric.UnitBytes,
-		"memory_total": sdkmetric.UnitBytes, "net_in": sdkmetric.UnitBytesPerSec, "net_out": sdkmetric.UnitBytesPerSec,
-		"disk_read": sdkmetric.UnitBytesPerSec, "disk_write": sdkmetric.UnitBytesPerSec, "load": sdkmetric.UnitCount,
-		"rootfs": sdkmetric.UnitBytes, "rootfs_total": sdkmetric.UnitBytes,
-	}
-	for _, s := range append(append([]series{}, nodeSeries...), guestSeries...) {
-		if s.desc.Unit != units[s.desc.ID] {
-			t.Errorf("%s unit %d, want %d", s.desc.ID, s.desc.Unit, units[s.desc.ID])
+		if err := sdkmetric.ValidateResourceMetricsCatalog(c); err != nil {
+			t.Errorf("%s: %v", key, err)
 		}
-		if len(s.desc.SupportedShapes) != 2 || s.desc.ChartGroup == "" {
-			t.Errorf("%s descriptor %+v", s.desc.ID, s.desc)
+		if c.MaxTargets != 64 || c.MaxSampleAge != 3*time.Minute || !c.Source.Native || c.Source.PluginID != "proxmox" {
+			t.Errorf("%s catalog = %+v", key, c)
 		}
+		var ids []string
+		for _, d := range c.Metrics {
+			ids = append(ids, d.ID)
+			if d.Unit != units[d.ID] || len(d.Shapes) != 2 || d.ResourceKey != key {
+				t.Errorf("%s descriptor %+v", key, d)
+			}
+		}
+		if strings.Join(ids, ",") != want {
+			t.Errorf("%s metrics %v, want %s", key, ids, want)
+		}
+	}
+	if _, err := catalog(pc, sdkmetric.ResourceMetricsCatalogRequest{Source: source("other"), ResourceKey: keyNode}); err == nil {
+		t.Error("catalog of another connection's source was answered")
 	}
 }

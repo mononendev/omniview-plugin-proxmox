@@ -42,7 +42,8 @@ func relationship(typ resourcev2.RelationshipType, target, label, inverse, cardi
 		Label:           label,
 		InverseLabel:    inverse,
 		Cardinality:     cardinality,
-		Extractor:       &resourcev2.RelationshipExtractor{Method: "fieldPath", FieldPath: refsField + "." + path},
+		Direction:       resourcev2.EdgeOutgoing,
+		Extractor:       &resourcev2.RelationshipExtractor{Method: resourcev2.MethodFieldPath, FieldPath: refsField + "." + path},
 		TargetScope:     []resourcev2.ScopeEntry{},
 		ScopeExtractors: []resourcev2.ScopeExtractor{},
 	}
@@ -90,14 +91,6 @@ func (p *provider) GetRelationships(
 		}
 	}
 	return nil, resourcev2.NewError("NOT_FOUND", "Unknown Proxmox resource type.")
-}
-
-// ResolveRelationships is unsupported: every edge is declared for extraction.
-func (p *provider) ResolveRelationships(
-	context.Context,
-	resourcev2.RelationshipResolutionRequest,
-) ([]resourcev2.ResolvedRelationship, error) {
-	return nil, resourcev2.NewError("UNSUPPORTED", "Proxmox relationships are extracted from resource bodies.")
 }
 
 // addRefs writes refsField into each entry of the types that declare

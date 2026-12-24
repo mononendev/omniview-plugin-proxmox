@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -151,16 +152,16 @@ type kindExpectation struct {
 
 func TestKindsDeclareTheirWrites(t *testing.T) {
 	guestWrites := []resourcev2.Operation{
-		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
+		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete,
 	}
 	want := map[string]kindExpectation{
 		typeVM: {
 			writes: guestWrites, watched: true, dangerous: []string{"stop", "guest-exec"},
-			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config",
+			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config,update-config",
 		},
 		typeContainer: {
 			writes: guestWrites, watched: true, dangerous: []string{"stop"},
-			actions: "start,shutdown,reboot,stop,migrate,clone,config",
+			actions: "start,shutdown,reboot,stop,migrate,clone,config,update-config",
 		},
 		typeSnapshot: {
 			writes:    []resourcev2.Operation{resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete},
@@ -170,6 +171,7 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 	allWrites := []resourcev2.Operation{
 		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
 	}
+	hidden := []string{"config", "pending", "update-config"}
 	for _, k := range append(append([]*kind{}, staticKinds...), cephKinds...) {
 		exp, ok := want[k.typ]
 		if !ok {
@@ -196,14 +198,20 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 		}
 		var ids []string
 		for _, a := range r.Actions {
-			if a.Scope != resourcev2.ActionScopeInstance {
+			if a.Scope != sdkaction.ScopeInstance {
 				t.Errorf("%s %s: scope %q", k.typ, a.ID, a.Scope)
 			}
 			if a.ParamsSchema == nil {
 				t.Errorf("%s %s: no params schema", k.typ, a.ID)
 			}
-			if a.Dangerous != slices.Contains(exp.dangerous, a.ID) {
-				t.Errorf("%s %s: dangerous %v", k.typ, a.ID, a.Dangerous)
+			if destructive := a.Effect == sdkaction.EffectDestructive; destructive != slices.Contains(exp.dangerous, a.ID) {
+				t.Errorf("%s %s: effect %q", k.typ, a.ID, a.Effect)
+			}
+			if a.Hidden != slices.Contains(hidden, a.ID) {
+				t.Errorf("%s %s: hidden %v", k.typ, a.ID, a.Hidden)
+			}
+			if a.Effect != sdkaction.EffectRead && a.Effect != sdkaction.EffectWrite && a.Effect != sdkaction.EffectDestructive {
+				t.Errorf("%s %s: effect %q", k.typ, a.ID, a.Effect)
 			}
 			ids = append(ids, a.ID)
 		}
@@ -313,24 +321,36 @@ func TestPendingActionReturnsCurrentAndPendingValues(t *testing.T) {
 	}
 }
 
-func TestDeleteDestroysGuestAndWaits(t *testing.T) {
+func TestDeleteDestroysStoppedGuestAndWaits(t *testing.T) {
 	f, client := newFakePVE(t)
 
-	rec, err := mutate(vms, client, "delete", "qemu/100", map[string]any{})
+	rec, err := mutate(cts, client, "delete", "lxc/200", map[string]any{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Reference.Address.ID != "qemu/100" || rec.Body.Map["name"].String != "web01" {
+	if rec.Reference.Address.ID != "lxc/200" || rec.Body.Map["name"].String != "ct" {
 		t.Fatalf("unexpected result %+v", rec)
 	}
 	w := f.writes[0]
-	if w.method != http.MethodDelete || w.path != "/nodes/pve2/qemu/100" ||
+	if w.method != http.MethodDelete || w.path != "/nodes/pve1/lxc/200" ||
 		w.query.Get("purge") != "1" || w.query.Get("destroy-unreferenced-disks") != "1" {
 		t.Fatalf("unexpected delete %+v", w)
 	}
 }
 
-func TestUpdateEncodesChangesAndReturnsGuest(t *testing.T) {
+func TestDeleteRefusesAGuestThatIsNotStopped(t *testing.T) {
+	f, client := newFakePVE(t)
+
+	_, err := mutate(vms, client, "delete", "qemu/100", map[string]any{})
+	if opErr := opError(t, vms, err); opErr.Code != "INVALID_REQUEST" || !strings.Contains(opErr.Message, "Stop the virtual machine") {
+		t.Fatalf("delete of a running guest: %+v", opErr)
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("a refused delete wrote %+v", f.writes)
+	}
+}
+
+func TestUpdateConfigEncodesChanges(t *testing.T) {
 	f, client := newFakePVE(t)
 	f.writeBody = `{"data":null}`
 
@@ -338,15 +358,12 @@ func TestUpdateEncodesChangesAndReturnsGuest(t *testing.T) {
 		"cores": 4, "memory": 2048.5, "onboot": true, "protection": false, "hostname": "ct2",
 		"description": "", "tags": nil, "digest": "d1",
 	}
-	rec, err := mutate(cts, client, "update", "lxc/200", input)
+	res, err := actWith(cts, client, actionUpdateConfig, "lxc/200", input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Reference.Address.ID != "lxc/200" || rec.Body.Map["id"].String != "lxc/200" {
-		t.Fatalf("unexpected result %+v", rec)
-	}
-	if _, ok := rec.Body.Map[refsField]; !ok {
-		t.Fatalf("refreshed guest lacks %s: %+v", refsField, rec.Body.Map)
+	if res["message"] != "Updated the configuration of ct (lxc/200)." {
+		t.Fatalf("unexpected result %+v", res)
 	}
 	w := f.writes[0]
 	want := url.Values{
@@ -357,9 +374,23 @@ func TestUpdateEncodesChangesAndReturnsGuest(t *testing.T) {
 		t.Fatalf("unexpected update %s %s %v", w.method, w.path, w.form)
 	}
 
-	_, err = mutate(cts, client, "update", "lxc/200", map[string]any{"net0": map[string]any{"x": 1}})
-	if opErr := opError(t, cts, err); opErr.Code != "INVALID_INPUT" {
+	_, err = actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"net0": map[string]any{"x": 1}})
+	opErr := opError(t, cts, err)
+	if opErr.Code != "INVALID_INPUT" || opErr.Fields["/net0"] == "" {
 		t.Fatalf("nested value: %+v", opErr)
+	}
+}
+
+func TestGuestsDeclareNoUpdateMutation(t *testing.T) {
+	_, client := newFakePVE(t)
+	_, err := mutate(vms, client, "update", "qemu/100", map[string]any{"cores": 2})
+	if opErr := opError(t, vms, err); opErr.Code != "UNSUPPORTED" {
+		t.Fatalf("update mutation: %+v", opErr)
+	}
+	for _, c := range vms.resourceType().Capabilities {
+		if c.Operation == resourcev2.OperationMutationUpdate {
+			t.Fatal("guests still declare mutationUpdate")
+		}
 	}
 }
 
@@ -373,21 +404,22 @@ func TestWriteErrorsAreClassified(t *testing.T) {
 		len(opErr.Suggestions) != 1 || !strings.Contains(opErr.Suggestions[0], "PVEVMAdmin") {
 		t.Fatalf("reboot 403: %+v", opErr)
 	}
-	_, err = mutate(vms, client, "delete", "qemu/100", map[string]any{})
-	if opErr := opError(t, vms, err); opErr.Code != "FORBIDDEN" || !strings.Contains(opErr.Message, "VM.Allocate") {
+	_, err = mutate(cts, client, "delete", "lxc/200", map[string]any{})
+	if opErr := opError(t, cts, err); opErr.Code != "FORBIDDEN" || !strings.Contains(opErr.Message, "VM.Allocate") {
 		t.Fatalf("delete 403: %+v", opErr)
 	}
-	_, err = mutate(vms, client, "update", "qemu/100", map[string]any{"cores": 2})
+	_, err = actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"cores": 2})
 	if opErr := opError(t, vms, err); opErr.Code != "FORBIDDEN" || !strings.Contains(opErr.Message, "VM.Config.") {
 		t.Fatalf("update 403: %+v", opErr)
 	}
 
 	f.writeCode = http.StatusBadRequest
 	f.writeBody = `{"data":null,"errors":{"cores":"value must have a minimum value of 1","memory":"invalid format"}}`
-	_, err = mutate(vms, client, "update", "qemu/100", map[string]any{"cores": 0})
+	_, err = actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"cores": 0})
 	opErr = opError(t, vms, err)
-	want := "Proxmox rejected the request (Bad Request)\ncores: value must have a minimum value of 1\nmemory: invalid format"
-	if opErr.Code != "INVALID_INPUT" || opErr.Message != want {
+	wantFields := map[string]string{"/cores": "value must have a minimum value of 1", "/memory": "invalid format"}
+	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request)" ||
+		len(opErr.Fields) != 2 || opErr.Fields["/cores"] != wantFields["/cores"] || opErr.Fields["/memory"] != wantFields["/memory"] {
 		t.Fatalf("update 400: %+v", opErr)
 	}
 

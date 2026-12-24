@@ -23,45 +23,39 @@ func spanAttr(attrs []attribute.KeyValue, key string) (attribute.Value, bool) {
 	return attribute.Value{}, false
 }
 
-func TestQuerySpanOnSuccess(t *testing.T) {
+func TestQuerySpanCountsReadsAndPoints(t *testing.T) {
 	exporter, _ := captureObs(t)
 	_, client := newFake(t)
-	resp := run(context.Background(), client, kinds[keyNode], sdkmetric.QueryRequest{
-		ResourceKey: keyNode, ResourceID: "node/ares", Shape: sdkmetric.ShapeCurrent,
-	}, now)
-	mustSucceed(t, resp)
+	answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("n", keyNode, "node/ares")}, "cpu"))
 	span, ok := spanNamed(exporter, "proxmox.metric.query")
 	if !ok {
 		t.Fatal("no query span")
 	}
-	for key, want := range map[string]string{"proxmox.kind": "node", "shape": "current", "outcome": "success"} {
-		if v, _ := spanAttr(span.Attributes, key); v.AsString() != want {
-			t.Errorf("%s = %v, want %s", key, v, want)
-		}
+	if v, _ := spanAttr(span.Attributes, "shape"); v.AsString() != "current" {
+		t.Errorf("shape = %v", v)
+	}
+	if v, _ := spanAttr(span.Attributes, "outcome"); v.AsString() != "success" {
+		t.Errorf("outcome = %v", v)
+	}
+	if v, _ := spanAttr(span.Attributes, "reads"); v.AsInt64() != 1 {
+		t.Errorf("reads = %v", v)
 	}
 	if v, _ := spanAttr(span.Attributes, "points"); v.AsInt64() == 0 {
 		t.Error("points not recorded")
 	}
 }
 
-func TestQueryFailureIsClassifiedWithoutText(t *testing.T) {
+func TestFailedReadIsLoggedByClassWithoutText(t *testing.T) {
 	exporter, sink := captureObs(t)
 	f, client := newFake(t)
 	f.status = http.StatusForbidden
-	resp := run(context.Background(), client, kinds[keyNode], sdkmetric.QueryRequest{ResourceKey: keyNode, ResourceID: "node/ares"}, now)
-	if resp.Success {
-		t.Fatal("expected failure")
-	}
-	span, _ := spanNamed(exporter, "proxmox.metric.query")
-	if v, _ := spanAttr(span.Attributes, "outcome"); v.AsString() != "failure" {
-		t.Errorf("outcome = %v", v)
-	}
-	if v, _ := spanAttr(span.Attributes, "error.class"); v.AsString() != "api" {
-		t.Errorf("error.class = %v", v)
+	got := answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("n", keyNode, "node/ares")}, "cpu"))
+	if got[[2]string{"n", "cpu"}].Status != statusDenied {
+		t.Fatalf("result = %+v", got)
 	}
 	var found bool
 	for _, r := range sink.Records() {
-		if r.Message == "metric query failed" && r.Level == logging.LevelDebug {
+		if r.Message == "metric read failed" && r.Level == logging.LevelDebug {
 			found = true
 		}
 	}
@@ -69,16 +63,14 @@ func TestQueryFailureIsClassifiedWithoutText(t *testing.T) {
 		t.Error("failure not logged")
 	}
 	if strings.Contains(dump(exporter, sink), "Sys.Audit") {
-		t.Error("response error text leaked into telemetry")
+		t.Error("response text leaked into telemetry")
 	}
 }
 
 func TestGuestLookupScanEvent(t *testing.T) {
 	exporter, _ := captureObs(t)
 	_, client := newFake(t)
-	mustSucceed(t, run(context.Background(), client, kinds[keyVM], sdkmetric.QueryRequest{
-		ResourceKey: keyVM, ResourceID: "qemu/101",
-	}, now))
+	answer(t, client, current([]sdkmetric.ResourceMetricTarget{target("v", keyVM, "qemu/101")}, "cpu"))
 	span, _ := spanNamed(exporter, "proxmox.metric.query")
 	for _, e := range span.Events {
 		if e.Name == "guest.lookup.scan" {
@@ -88,7 +80,7 @@ func TestGuestLookupScanEvent(t *testing.T) {
 	t.Fatal("no guest.lookup.scan event")
 }
 
-func TestClientFacingErrorOmitsProviderText(t *testing.T) {
+func TestClientFacingMessageOmitsProviderText(t *testing.T) {
 	exporter, sink := captureObs(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "provider says fake-provider-secret", http.StatusInternalServerError)
@@ -98,21 +90,20 @@ func TestClientFacingErrorOmitsProviderText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases := map[string]sdkmetric.QueryRequest{
-		"rrd":    {ResourceKey: keyNode, ResourceID: "node/ares"},
-		"lookup": {ResourceKey: keyVM, ResourceID: "qemu/101"},
+	cases := map[string]sdkmetric.ResourceMetricTarget{
+		"rrd":    target("t", keyNode, "node/ares"),
+		"lookup": target("t", keyVM, "qemu/101"),
 	}
-	for name, req := range cases {
-		k := kinds[req.ResourceKey]
-		resp := run(context.Background(), client, k, req, now)
-		if resp.Success {
-			t.Fatalf("%s: expected failure", name)
+	for name, tg := range cases {
+		r := run(context.Background(), client, current([]sdkmetric.ResourceMetricTarget{tg}, "cpu"), now).Results[0]
+		if r.Status != statusFailed {
+			t.Fatalf("%s: status = %s, want failed", name, r.Status)
 		}
-		if !strings.Contains(resp.Error, "api, HTTP 500") {
-			t.Errorf("%s: error = %q, want the class", name, resp.Error)
+		if !strings.Contains(r.Message, "api, HTTP 500") {
+			t.Errorf("%s: message = %q, want the class", name, r.Message)
 		}
-		if strings.Contains(resp.Error, "fake-provider-secret") || strings.Contains(resp.Error, "provider says") {
-			t.Errorf("%s: provider text in response: %q", name, resp.Error)
+		if strings.Contains(r.Message, "fake-provider-secret") || strings.Contains(r.Message, "provider says") {
+			t.Errorf("%s: provider text in result: %q", name, r.Message)
 		}
 	}
 	if strings.Contains(dump(exporter, sink), "fake-provider-secret") {

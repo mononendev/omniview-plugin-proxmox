@@ -5,7 +5,7 @@ containers and the cluster's Ceph (status, pools, OSDs, monitors, managers, meta
 CephFS). Guests can be started, shut down, stopped, rebooted, edited and destroyed; nodes and guests
 have metrics and shells; nodes and Ceph daemons have logs. See [Operations](#operations).
 
-Requires Omniview 0.36.0 or later and `@omniviewdev/runtime` 0.36.0. Upgrade the host and plugin together.
+Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI). It is built on plugin-sdk v0.69.0 and `@omniviewdev/kit`; upgrade the host and plugin together. What moved since 0.4 is listed in [MIGRATING.md](MIGRATING.md).
 
 ## Setup
 
@@ -173,8 +173,10 @@ A type is read in pages of up to 256 objects, sorted by ID. Tables page through 
 page, Topology and the home page card use the first page of each kind and say so when a kind has
 more.
 
-Table columns are defined in `ui/src/utils/columns.ts`; the backend supplies no presentation
-metadata.
+The backend supplies no presentation metadata: the UI defines the columns of every type.
+
+Each connection carries three labels for the connections page: `url`, `token_id` and `tls_verify`
+(`"true"`, or `"false"` when `insecure_skip_verify` is set). The token secret is never a label.
 
 ## Relationships
 
@@ -196,31 +198,38 @@ listings are not used: for a `PVEAuditor` token Proxmox filters guest disks out 
 guest config is re-read after a minute, or at once when the guest moves to another node; a config
 that cannot be read keeps its last result, and a guest never read has no `omniview.storage`.
 
+Edges are declared with the `fieldPath` method and an outgoing direction; a snapshot is a
+`member_of` its virtual machine or container, a task `runs_on` its node. The plugin no longer
+resolves relationships on request.
+
 In the UI:
 
 - **Topology** (connection sidebar): one section per node with the guests running on it, its
-  storage, and which storage each guest uses. Each section is the node's upstream neighbourhood
-  (`GetSubgraph`, two hops) in the host graph and refreshes when the graph changes.
-- **Related** (resource drawer): a guest's node and storage, a node's guests and storage, a storage
+  storage, and which storage each guest uses, from the node's neighbourhood in the host graph.
+- **Related** (detail page): a guest's node and storage, a node's guests and storage, a storage
   entry's node and guests.
 - **Storage** column in the virtual machine and container tables.
 
 ## Operations
 
-Guest actions are in the resource drawer's header and in each table row's **…** menu (also on
-right-click). Each needs a privilege beyond `PVEAuditor`; without it the action fails with
-**Forbidden** naming the privilege. `PVEVMAdmin` on `/vms` covers guest operations except
+Guest actions are declared by the plugin as action descriptors and shown by the host: in the detail
+page header, in each table row's menu and in the command palette (migrate, clone, run command and
+rollback). The host decides which are offered from the guest's `status` and `template` fields (for
+example Start only for a stopped guest, Resume only for a paused one) and shows the confirmation
+the descriptor declares. Each needs a privilege beyond `PVEAuditor`; without it the action fails
+with **Forbidden** naming the privilege. `PVEVMAdmin` on `/vms` covers guest operations except
 guest-agent commands on PVE 8, which require `VM.Monitor`.
 
-Start, shutdown, reboot, stop, suspend and resume ask for confirmation before running.
-Cancelling leaves the guest unchanged.
+Start, shut down, reboot, stop, suspend, resume, run command and rollback ask for confirmation
+before running (stop, run command and rollback are marked destructive). Cancelling leaves the guest
+unchanged. A rejected parameter comes back with the field it belongs to, so a form can mark it.
 
 | Operation | Kinds | API | Privilege |
 | --- | --- | --- | --- |
-| Start, Shutdown, Reboot, Stop, Suspend/Resume (VMs) | VM, CT | `POST …/status/{action}` | `VM.PowerMgmt` |
-| Edit config | VM, CT | `GET`/`PUT …/config`, guarded by the config digest | `VM.Config.*` |
+| Start, Shut down, Reboot, Stop, Suspend/Resume (VMs) | VM, CT | `POST …/status/{action}` | `VM.PowerMgmt` |
+| Configuration (`config`, `update-config`) | VM, CT | `GET`/`PUT …/config`, guarded by the config digest | `VM.Config.*` |
 | Pending configuration | VM | `GET /nodes/{node}/qemu/{vmid}/pending` | `VM.Audit` |
-| Delete (type the VMID; guest must be stopped; purges jobs and unreferenced disks) | VM, CT | `DELETE /nodes/{node}/{qemu,lxc}/{vmid}` | `VM.Allocate` |
+| Delete (host delete; refused unless the guest is stopped; purges jobs and unreferenced disks) | VM, CT | `DELETE /nodes/{node}/{qemu,lxc}/{vmid}` | `VM.Allocate` |
 | Shell | Node, CT, VM (serial console) | `termproxy` + `vncwebsocket` | `Sys.Console` / `VM.Console`, plus a console login (see [setup](#3-write-the-config-file)) |
 | Metrics (CPU, memory, network, disk I/O; node load, IO wait, root disk) | Node, VM, CT | `GET …/rrddata` | `Sys.Audit` / `VM.Audit` |
 | Logs (journal of the node or of `ceph-osd@N`, `ceph-mon@…`, `ceph-mgr@…`, `ceph-mds@…`) | Node, Ceph OSD/Monitor/Manager/MDS | `GET /nodes/{node}/syslog` | `Sys.Syslog` |
@@ -231,16 +240,26 @@ Cancelling leaves the guest unchanged.
 | Create, delete or roll back snapshot | Snapshot | `POST`/`DELETE …/snapshot`, `POST …/snapshot/{name}/rollback` | `VM.Snapshot` / `VM.Snapshot.Rollback` |
 | Task status and log | Task | `GET /cluster/tasks`, `GET /nodes/{node}/tasks/{upid}/status` and `/log` | PVE task access permissions |
 
-The resource catalog exposes these operations to MCP clients. Guest creation requires an ID in
+Guests declare no update mutation: configuration changes go through the `update-config` action,
+an object of configuration keys to values (`""` or `null` deletes a key, `digest` rejects a
+concurrent change). The resource catalog exposes these operations to MCP clients. Guest creation requires an ID in
 the form `qemu/<vmid>` or `lxc/<vmid>` and a `node` field in the input. Guest agent commands
 require the QEMU guest agent. A command can continue after its timeout.
 
 Writes wait up to a minute for their Proxmox task and report its failure; a task still running then
 is reported as such. Config changes Proxmox cannot apply to a running guest stay pending until its
-next start, as in the Proxmox web UI. The VM drawer's **Overview** shows the current
+next start, as in the Proxmox web UI. The VM detail page's **Overview** shows the current
 and pending values, including removals, and indicates that a shutdown and start is needed. It
 refreshes after edits made in the plugin and has a manual refresh for external changes. The node
-drawer also has a **Guests** view of the guests on that node with their CPU and memory.
+detail page also lists the guests on that node with their CPU and memory.
+
+Logs use the `log.v2` capability: a node and each Ceph OSD, monitor, manager and metadata server
+has one `journal` source (`<node>:<unit|syslog>`, with the `node` and `unit` dimensions, and
+since and tail options); a task has one `task` source, its UPID, whose lines carry no timestamps.
+Metrics are a finite catalog served from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1),
+`memory`, `memory_total`, `rootfs`, `rootfs_total`, `net_in`, `net_out`, `load`; guest `cpu`,
+`memory`, `memory_total`, `net_in`, `net_out`, `disk_read`, `disk_write`. Each has a current and a
+range shape.
 
 ## Summary page
 
@@ -260,16 +279,13 @@ A connection opens on **Summary** (connection sidebar, above Topology), built fr
 - **Nodes** (CPU, memory, guests running/total, uptime), **Storage** (fullest first), and the five
   running guests using the most CPU cores and the most memory. Rows open the resource drawer.
 
-## Homepage card
+## Connections page
 
-The plugin adds a **Proxmox VE** card to the Omniview home page with two sections, both
-toggleable in the card's settings (**Edit Layout** → gear):
-
-- **connected**: one tile per open connection, with online nodes, running VMs and running
-  containers (templates excluded), plus CPU and memory use across online nodes (CPU weighted by
-  core count). Meters turn amber above 60 % and red above 85 %. The name opens the cluster; each
-  count opens that table. Figures come from the same 10-second poll as the tables.
-- **disconnected**: configured clusters that are not connected; clicking one connects and opens it.
+The plugin's landing page lists every configured cluster with its URL, token ID and TLS
+verification (from the connection labels), a warning when TLS verification is off, and Connect and
+Disconnect. A connected cluster also shows a tile with online nodes, running VMs and running
+containers (templates excluded), plus CPU and memory use across online nodes (CPU weighted by
+core count). With no cluster configured it offers to open the plugin settings.
 
 ## Diagnostics
 
@@ -283,9 +299,9 @@ Measurements do not include resource identifiers, request bodies, credentials, o
 
 ```sh
 make init       # pnpm install
-make test       # go test + UI typecheck
+make test       # go test + UI typecheck and tests
 make build      # build/bin/plugin and ui/dist
-make package    # dist/proxmox-<os>_<arch>.tar.gz
+make package    # dist/proxmox-<os>_<arch>.tar.gz, made with `ov plugin pack` and checked with `ov plugin verify`
 ```
 
 ### Development workspace
@@ -319,13 +335,12 @@ before tagging. The workflow fails before the build if the file is missing or ha
 comments, including on a dry run.
 Feature-channel builds do not need it.
 
-The next release is `v0.4.0`. It requires Omniview 0.36.0 or later and Go 1.27
-to build. It uses SDK 0.20.0's resource wire version 3 and runtime/Vite 0.36.0;
-Proxmox 0.3.2 and 0.3.3 use resource wire version 2 and cannot run on the new host.
-The `native` representation remains revision `1`, with schema absence resolved
-separately; resource bodies, relationships, actions and utility capabilities are unchanged.
-Merge the release changes and wait for CI and the coordinated SDK 0.20.0 and
-Omniview 0.36.0 package publications before tagging the merge commit.
+The next release is `v0.5.0`. It requires Omniview 0.37.0 or later and Go 1.27 to build, and
+uses plugin-sdk v0.69.0 (resource wire version 5) with the `@omniviewdev/kit` UI; the 0.4 plugin
+cannot run on the new host and this one cannot run on the old. `make package` builds the backend
+for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
+and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains
+revision `1`. See [MIGRATING.md](MIGRATING.md).
 
 The workflow needs the `OMNIVIEW_API_URL` and `OMNIVIEW_STORAGE_HOST` repository variables and the
 `OMNIVIEW_API_KEY` secret. To build without publishing, run the workflow by hand with a version and

@@ -24,59 +24,6 @@ const (
 	guestExecMaxTimeout     = 100
 )
 
-func ptrFloat(f float64) *float64 { return &f }
-
-var cloneAction = resourcev2.ActionDescriptor{
-	ID: actionClone, Label: "Clone", Icon: "LuCopy",
-	Description: "Clone the guest to a new VMID, optionally onto another node or storage, and wait for the copy.",
-	ParamsSchema: &resourcev2.Schema{
-		Properties: map[string]resourcev2.SchemaProperty{
-			"newid":   {Type: resourcev2.SchemaInteger, Minimum: ptrFloat(100), Description: "VMID of the clone."},
-			"name":    {Type: resourcev2.SchemaString, Description: "Name (hostname for containers) of the clone."},
-			"target":  {Type: resourcev2.SchemaString, Description: "Node to create the clone on; default the guest's node."},
-			"full":    {Type: resourcev2.SchemaBoolean, Description: "Full copy instead of a linked clone (templates only)."},
-			"storage": {Type: resourcev2.SchemaString, Description: "Target storage for a full clone."},
-		},
-		Required: []string{"newid"},
-	},
-}
-
-var guestExecAction = resourcev2.ActionDescriptor{
-	ID: actionGuestExec, Label: "Run Command", Icon: "LuTerminal", Dangerous: true,
-	Description: "Run a command through the QEMU guest agent and return its exit code and output. Needs the agent running in the VM. " +
-		"On timeout the result has exited:false and the guest process may keep running.",
-	ParamsSchema: &resourcev2.Schema{
-		Properties: map[string]resourcev2.SchemaProperty{
-			"command":   {Type: resourcev2.SchemaArray, Description: "Program and arguments; no shell is implied."},
-			"inputData": {Type: resourcev2.SchemaString, Description: "Data written to the command's standard input."},
-			"timeoutSeconds": {
-				Type: resourcev2.SchemaInteger, Minimum: ptrFloat(1), Maximum: ptrFloat(guestExecMaxTimeout),
-				Description: "How long to wait for the command to exit; default 30.",
-			},
-		},
-		Required: []string{"command"},
-	},
-}
-
-// migrateAction declares migrate with this guest type's options.
-func (k *kind) migrateAction() resourcev2.ActionDescriptor {
-	props := map[string]resourcev2.SchemaProperty{
-		"target": {Type: resourcev2.SchemaString, Description: "Node to migrate to."},
-	}
-	description := "Migrate the virtual machine to another node of the cluster and wait for the migration."
-	if k.guestType == "qemu" {
-		props["online"] = resourcev2.SchemaProperty{Type: resourcev2.SchemaBoolean, Description: "Live-migrate a running VM."}
-		props["withLocalDisks"] = resourcev2.SchemaProperty{Type: resourcev2.SchemaBoolean, Description: "Copy local disks to the target."}
-	} else {
-		props["restart"] = resourcev2.SchemaProperty{Type: resourcev2.SchemaBoolean, Description: "Restart-migrate a running container."}
-		description = "Migrate the container to another node of the cluster and wait for the migration."
-	}
-	return resourcev2.ActionDescriptor{
-		ID: actionMigrate, Label: "Migrate", Icon: "LuArrowRightLeft", Description: description,
-		ParamsSchema: &resourcev2.Schema{Properties: props, Required: []string{"target"}},
-	}
-}
-
 // migrate moves the guest to the target node.
 func (k *kind) migrate(ctx context.Context, client *proxmox.Client, id string, input resourcev2.Value) (resourcev2.Value, error) {
 	params, err := actionParams(input)
@@ -132,7 +79,7 @@ func (k *kind) clone(ctx context.Context, client *proxmox.Client, id string, inp
 		return resourcev2.Value{}, err
 	}
 	if !ok || newid < 100 {
-		return resourcev2.Value{}, invalidParams("newid is required and must be at least 100.")
+		return resourcev2.Value{}, invalidParam("newid", "newid is required and must be at least 100.")
 	}
 	form := url.Values{"newid": {strconv.FormatInt(newid, 10)}}
 	nameField := "name"
@@ -188,7 +135,7 @@ func (k *kind) guestExec(ctx context.Context, client *proxmox.Client, id string,
 		return resourcev2.Value{}, err
 	}
 	if len(command) == 0 || command[0] == "" {
-		return resourcev2.Value{}, invalidParams("command is required: the program and its arguments.")
+		return resourcev2.Value{}, invalidParam("command", "command is required: the program and its arguments.")
 	}
 	inputData, err := stringParam(params, "inputData", false)
 	if err != nil {
@@ -202,7 +149,7 @@ func (k *kind) guestExec(ctx context.Context, client *proxmox.Client, id string,
 		timeout = guestExecDefaultTimeout
 	}
 	if timeout < 1 || timeout > guestExecMaxTimeout {
-		return resourcev2.Value{}, invalidParams("timeoutSeconds must be between 1 and 100.")
+		return resourcev2.Value{}, invalidParam("timeoutSeconds", "timeoutSeconds must be between 1 and 100.")
 	}
 	g, err := k.find(ctx, client, id)
 	if err != nil {

@@ -43,6 +43,15 @@ clusters:
 			t.Fatalf("secret exposed in Connection.Data[%q]", k)
 		}
 	}
+	wantLabels := map[string]any{"url": "https://pve.lan:8006", "token_id": "root@pam!omni", "tls_verify": "true"}
+	if len(conns[0].Labels) != len(wantLabels) {
+		t.Fatalf("labels = %v, want %v", conns[0].Labels, wantLabels)
+	}
+	for k, want := range wantLabels {
+		if conns[0].Labels[k] != want {
+			t.Errorf("label %s = %v, want %v", k, conns[0].Labels[k], want)
+		}
+	}
 
 	if _, err := loadConnections(context.Background(), []string{file, file}); err == nil {
 		t.Fatal("expected duplicate cluster id across files to be rejected")

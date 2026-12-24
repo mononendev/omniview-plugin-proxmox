@@ -51,7 +51,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26.13.0
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
@@ -94,6 +94,6 @@ jobs:
           plugin-id: proxmox
           version: ${{ needs.resolve.outputs.version }}
           channel: ${{ needs.resolve.outputs.channel }}
-          min-ide-version: "0.30.0"
+          min-ide-version: "0.37.0"
           artifact-path: dist/
           architectures: ${{ steps.platforms.outputs.value }}

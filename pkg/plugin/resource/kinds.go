@@ -7,7 +7,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -46,7 +49,7 @@ type kind struct {
 // kindWrites are the write operations of a kind and their callbacks.
 type kindWrites struct {
 	operations  []resourcev2.Operation
-	descriptors func() []resourcev2.ActionDescriptor
+	descriptors func() []sdkaction.Descriptor
 	action      func(context.Context, *proxmox.Client, resourcev2.ActionRequest) (resourcev2.Value, error)
 	mutate      func(context.Context, *proxmox.Client, resourcev2.MutationRequest) (resourcev2.Record, error)
 }
@@ -89,7 +92,7 @@ func guestKind(typ, label, noun, guestType string) *kind {
 	k.writes = &kindWrites{
 		operations: []resourcev2.Operation{
 			resourcev2.OperationAction, resourcev2.OperationCreate,
-			resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
+			resourcev2.OperationDelete,
 		},
 		descriptors: k.actionDescriptors,
 		action:      k.observeAction(k.action),
@@ -305,7 +308,8 @@ func (k *kind) ClassifyError(err error) error {
 		}
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:
 		return &resourcev2.ResourceOperationError{
-			Err: err, Code: "INVALID_INPUT", Title: "Rejected by Proxmox", Message: invalidMessage(apiErr),
+			Err: err, Code: "INVALID_INPUT", Title: "Rejected by Proxmox",
+			Message: invalidMessage(apiErr), Fields: invalidFields(apiErr),
 		}
 	case errors.As(err, &taskErr):
 		what := "The Proxmox task"
@@ -342,19 +346,59 @@ func (k *kind) ClassifyError(err error) error {
 	}
 }
 
-// invalidMessage renders a 400 response: a first line with Proxmox's reason
-// (no "word: " pair in it), then one "param: reason" line per parameter
-// error, sorted by parameter, for the UI to attach to its fields.
+// invalidMessage renders a 400 response as one line: Proxmox's reason, first
+// line only. The per-parameter errors go to invalidFields.
 func invalidMessage(e *proxmox.APIError) string {
-	msg := "Proxmox rejected the request (" + strings.TrimSuffix(e.Reason, ".") + ")"
+	reason, _, _ := strings.Cut(strings.TrimSpace(e.Reason), "\n")
+	return "Proxmox rejected the request (" + strings.TrimSuffix(strings.TrimSpace(reason), ".") + ")"
+}
+
+// Bounds of ResourceOperationError.Fields.
+const (
+	maxErrorFields     = 32
+	maxErrorFieldKey   = 256
+	maxErrorFieldValue = 200
+)
+
+// invalidFields maps each Proxmox parameter error to a JSON Pointer into the
+// action params, sorted by parameter, within the bounds of the wire.
+func invalidFields(e *proxmox.APIError) map[string]string {
 	keys := make([]string, 0, len(e.Errors))
 	for k := range e.Errors {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	fields := map[string]string{}
 	for _, k := range keys {
-		reason := strings.Join(strings.Fields(strings.ReplaceAll(e.Errors[k], ";", ",")), " ")
-		msg += "\n" + k + ": " + reason
+		if len(fields) == maxErrorFields {
+			break
+		}
+		pointer := "/" + escapePointer(k)
+		reason := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, strings.ReplaceAll(e.Errors[k], ";", ","))
+		reason = strings.Join(strings.Fields(reason), " ")
+		if reason == "" || len(pointer) > maxErrorFieldKey || !utf8.ValidString(pointer) {
+			continue
+		}
+		fields[pointer] = cutUTF8(strings.ToValidUTF8(reason, ""), maxErrorFieldValue)
 	}
-	return msg
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+// cutUTF8 cuts s to at most n bytes on a rune boundary.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

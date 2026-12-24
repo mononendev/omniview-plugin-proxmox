@@ -12,7 +12,6 @@ import (
 
 	logging "github.com/omniviewdev/plugin-sdk/log"
 	"github.com/omniviewdev/plugin-sdk/log/logtest"
-	sdklogs "github.com/omniviewdev/plugin-sdk/pkg/v1/logs"
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -70,7 +69,7 @@ func TestTaskFollowWarnsAfterConsecutiveFailures(t *testing.T) {
 	tl := &taskLog{client: client, node: "pve1", upid: testUPID, interval: 5 * time.Millisecond}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	r, err := tl.stream(ctx, sdklogs.LogStreamRequest{Follow: true})
+	r, err := tl.stream(ctx, streamRequest{Follow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +111,10 @@ func TestForbiddenJournalWarnsAndTracesClass(t *testing.T) {
 	exporter, sink := captureObs(t)
 	f, j := newJournal(t)
 	f.forbidden = true
-	r, err := j.stream(context.Background(), sdklogs.LogStreamRequest{TailLines: 10})
-	if err != nil {
-		t.Fatal(err)
+	r, err := j.stream(context.Background(), streamRequest{TailLines: 10})
+	if code, _ := failedOpen(t, r, err); code != "FORBIDDEN" {
+		t.Fatalf("open error class = %s", code)
 	}
-	_ = r.Close()
 
 	rec, ok := recordNamed(sink, "journal not readable")
 	if !ok || rec.Level != logging.LevelWarn || fieldOf(rec, "http_response_status_code") != 403 {
@@ -136,7 +134,7 @@ func TestForbiddenJournalWarnsAndTracesClass(t *testing.T) {
 
 func TestUnsupportedLogSourceIsLogged(t *testing.T) {
 	_, sink := captureObs(t)
-	if got := sourcesFor(keyCephOSD)("x", nil, sdklogs.LogSessionOptions{}); got != nil {
+	if got := sourcesFor(keyCephOSD, "x", nil); got != nil {
 		t.Fatalf("sources = %v", got)
 	}
 	rec, ok := recordNamed(sink, "log source not supported")
@@ -148,7 +146,7 @@ func TestUnsupportedLogSourceIsLogged(t *testing.T) {
 func TestUnsupportedLogSourceDoesNotLogDaemonName(t *testing.T) {
 	exporter, sink := captureObs(t)
 	secretName := "osd.fake-secret-daemon-" + secretToken
-	got := sourcesFor(keyCephOSD)("x", body(map[string]any{"host": "ares", "name": secretName}), sdklogs.LogSessionOptions{})
+	got := sourcesFor(keyCephOSD, "x", body(map[string]any{"host": "ares", "name": secretName}))
 	if got != nil {
 		t.Fatalf("sources = %v", got)
 	}
@@ -173,27 +171,19 @@ func TestClientFacingLogTextOmitsProviderError(t *testing.T) {
 	}
 
 	j := &journal{client: client, node: "ares", loc: time.UTC, interval: 10 * time.Millisecond}
-	r, err := j.stream(context.Background(), sdklogs.LogStreamRequest{TailLines: 5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, _ := io.ReadAll(r)
-	_ = r.Close()
-	if !strings.Contains(string(out), "cannot read the syslog of node ares (api, HTTP 400)") {
-		t.Errorf("journal message = %q", out)
+	r, err := j.stream(context.Background(), streamRequest{TailLines: 5})
+	code, out := failedOpen(t, r, err)
+	if code != "INVALID_REQUEST" || !strings.Contains(out, "cannot read the syslog of node ares (api, HTTP 400)") {
+		t.Errorf("journal error = %s %q", code, out)
 	}
 
 	tl := &taskLog{client: client, node: "pve1", upid: testUPID, interval: 10 * time.Millisecond}
-	r, err = tl.stream(context.Background(), sdklogs.LogStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
+	r, err = tl.stream(context.Background(), streamRequest{})
+	code, out2 := failedOpen(t, r, err)
+	if code != "INVALID_REQUEST" || !strings.Contains(out2, "(api, HTTP 400)") {
+		t.Errorf("task error = %s %q", code, out2)
 	}
-	out2, _ := io.ReadAll(r)
-	_ = r.Close()
-	if !strings.Contains(string(out2), "(api, HTTP 400)") {
-		t.Errorf("task message = %q", out2)
-	}
-	for _, text := range []string{string(out), string(out2), dump(exporter, sink)} {
+	for _, text := range []string{out, out2, dump(exporter, sink)} {
 		if strings.Contains(text, secretToken) || strings.Contains(text, "provider says") {
 			t.Fatalf("provider text leaked: %q", text)
 		}

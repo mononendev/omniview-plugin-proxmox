@@ -8,19 +8,21 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	logging "github.com/omniviewdev/plugin-sdk/log"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+	"github.com/omniviewdev/plugin-sdk/pkg/types"
 	sdkmetric "github.com/omniviewdev/plugin-sdk/pkg/v1/metric"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
-// queryTimeout bounds one query, which may take two API calls.
+// queryTimeout bounds one query.
 const queryTimeout = 30 * time.Second
 
 func logger() logging.Logger { return logging.Default().Named("proxmox.metric") }
@@ -36,238 +38,287 @@ func errFields(err error) []any {
 	return kv
 }
 
-// Closed reasons of a failed query, for logs and spans.
+// Result statuses of the finite protocol.
 const (
-	reasonUnknownKind  = "unknown_kind"
-	reasonNoConnection = "no_connection"
-	reasonClient       = "client"
-	reasonBadSeries    = "bad_series"
-	reasonBadShape     = "bad_shape"
-	reasonTarget       = "target"
-	reasonAPI          = "api"
+	statusOK          = "ok"
+	statusMissing     = "missing"
+	statusUnsupported = "unsupported"
+	statusDenied      = "denied"
+	statusFailed      = "failed"
 )
 
-func query(qctx *sdkmetric.QueryContext, req sdkmetric.QueryRequest) (*sdkmetric.QueryResponse, error) {
-	ctx := context.Background()
+// source is the native source of a connection.
+func source(connection string) sdkmetric.MetricSourceRef {
+	return sdkmetric.MetricSourceRef{PluginID: pluginID, ConnectionID: connection, Native: true}
+}
+
+func connectionOf(pc *types.PluginContext) (*types.Connection, error) {
+	if pc == nil || pc.Context == nil || pc.Connection == nil || pc.Connection.ID == "" {
+		return nil, resourcev2.NewError("INVALID_REQUEST", "Metrics need a caller context and a connection.")
+	}
+	return pc.Connection, pc.Context.Err()
+}
+
+// catalog lists the metrics of one resource key.
+func catalog(pc *types.PluginContext, req sdkmetric.ResourceMetricsCatalogRequest) (*sdkmetric.ResourceMetricsCatalog, error) {
+	conn, err := connectionOf(pc)
+	if err != nil {
+		return nil, err
+	}
+	src := source(conn.ID)
+	if req.Source != src {
+		return nil, resourcev2.NewError("INVALID_REQUEST", "The catalog source does not match the selected connection.")
+	}
+	out := &sdkmetric.ResourceMetricsCatalog{Source: src, MaxTargets: maxTargets, MaxSampleAge: maxSampleAge}
 	k, ok := kinds[req.ResourceKey]
 	if !ok {
-		return failure(ctx, reasonUnknownKind, nil, "no Proxmox metrics for resource %s", req.ResourceKey), nil
+		return out, nil
 	}
-	if qctx == nil || qctx.Connection == nil {
-		return failure(ctx, reasonNoConnection, nil, "no connection in metric query"), nil
-	}
-	client, err := proxmox.ClientForConnection(qctx.Connection)
-	if err != nil {
-		return failure(ctx, reasonClient, err, "cannot create the Proxmox API client (%s)", describeClass(err)), nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	return run(ctx, client, k, req, time.Now()), nil
-}
-
-// queryStats is what a query learned, for its span.
-type queryStats struct {
-	series, points int
-	// reason and err describe a failure: err is the API error when there
-	// is one, reason the closed class otherwise.
-	reason string
-	err    error
-}
-
-// run answers req for one resource of kind k; now anchors the RRD windows.
-func run(ctx context.Context, client *proxmox.Client, k kind, req sdkmetric.QueryRequest, now time.Time) *sdkmetric.QueryResponse {
-	kindName := "node"
-	if k.guestType != "" {
-		kindName = k.guestType
-	}
-	shape := "other"
-	switch req.Shape {
-	case sdkmetric.ShapeCurrent:
-		shape = "current"
-	case sdkmetric.ShapeTimeseries:
-		shape = "timeseries"
-	}
-	ctx, span := proxmox.Tracer().Start(ctx, "proxmox.metric.query", trace.WithAttributes(
-		attribute.String("proxmox.kind", kindName),
-		attribute.String("shape", shape),
-	))
-	st := &queryStats{}
-	resp := execute(ctx, client, k, req, now, st)
-	span.SetAttributes(attribute.Int("series", st.series), attribute.Int("points", st.points))
-	switch {
-	case resp.Success:
-		proxmox.EndSpan(span, nil)
-	case st.err != nil:
-		proxmox.EndSpan(span, st.err)
-	default:
-		span.SetAttributes(attribute.String("outcome", "failure"), attribute.String("error.class", st.reason))
-		span.SetStatus(codes.Error, st.reason)
-		span.End()
-	}
-	return resp
-}
-
-func execute(ctx context.Context, client *proxmox.Client, k kind, req sdkmetric.QueryRequest, now time.Time, st *queryStats) *sdkmetric.QueryResponse {
-	fail := func(reason string, err error, format string, args ...any) *sdkmetric.QueryResponse {
-		st.reason, st.err = reason, err
-		return failure(ctx, reason, err, format, args...)
-	}
-	wanted, err := selectSeries(k.series, req.MetricIDs)
-	if err != nil {
-		return fail(reasonBadSeries, nil, "%v", err)
-	}
-	st.series = len(wanted)
-
-	var start, end time.Time
-	frame := proxmox.RRDHour
-	switch req.Shape {
-	case sdkmetric.ShapeCurrent:
-	case sdkmetric.ShapeTimeseries:
-		start, end = req.StartTime, req.EndTime
-		if end.IsZero() || end.After(now) {
-			end = now
+	out.Metrics = make([]sdkmetric.FiniteMetricDescriptor, len(k.series))
+	for i, s := range k.series {
+		out.Metrics[i] = sdkmetric.FiniteMetricDescriptor{
+			ID: s.id, Name: s.name, ResourceKey: req.ResourceKey, Unit: s.unit,
+			Shapes: []string{shapeCurrent, shapeRange}, Description: s.description,
 		}
-		if start.IsZero() {
-			start = end.Add(-time.Hour)
-		}
-		frame = proxmox.TimeframeFor(now.Sub(start))
-	default:
-		return fail(reasonBadShape, nil, "metric shape %d is not supported", req.Shape)
-	}
-
-	t, err := resolveTarget(ctx, client, k, req)
-	if err != nil {
-		return fail(reasonTarget, err, "%s", err)
-	}
-	var points []proxmox.RRDPoint
-	if k.guestType == "" {
-		points, err = client.NodeRRD(ctx, t.node, frame)
-	} else {
-		points, err = client.GuestRRD(ctx, t.node, k.guestType, t.vmid, frame)
-	}
-	if err != nil {
-		return fail(reasonAPI, err, "%s", describeError(err, k, t))
-	}
-	st.points = len(points)
-
-	results := make([]sdkmetric.MetricResult, 0, len(wanted))
-	for _, s := range wanted {
-		if req.Shape == sdkmetric.ShapeCurrent {
-			if cv := latest(points, s); cv != nil {
-				results = append(results, sdkmetric.MetricResult{CurrentValue: cv})
-			}
-			continue
-		}
-		results = append(results, sdkmetric.MetricResult{TimeSeries: timeseries(points, s, start, end)})
-	}
-	return &sdkmetric.QueryResponse{Success: true, Results: results}
-}
-
-// selectSeries returns the requested series in request order; no IDs means
-// all of them. Unknown IDs are an error only when nothing else matched.
-func selectSeries(all []series, ids []string) ([]series, error) {
-	if len(ids) == 0 {
-		return all, nil
-	}
-	out := make([]series, 0, len(ids))
-	for _, id := range ids {
-		for _, s := range all {
-			if s.desc.ID == id {
-				out = append(out, s)
-				break
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("unknown metrics %s", strings.Join(ids, ", "))
 	}
 	return out, nil
 }
 
-func timeseries(points []proxmox.RRDPoint, s series, start, end time.Time) *sdkmetric.TimeSeries {
-	ts := &sdkmetric.TimeSeries{MetricID: s.desc.ID, DataPoints: make([]sdkmetric.DataPoint, 0, len(points))}
+// queryResources answers one result for every target and metric.
+func queryResources(pc *types.PluginContext, q sdkmetric.ResourceMetricsQuery) (*sdkmetric.ResourceMetricsResponse, error) {
+	conn, err := connectionOf(pc)
+	if err != nil {
+		return nil, err
+	}
+	if q.Source != source(conn.ID) {
+		return nil, resourcev2.NewError("INVALID_REQUEST", "The query source does not match the selected connection.")
+	}
+	client, err := proxmox.ClientForConnection(conn)
+	if err != nil {
+		logger().Debugw(pc.Context, "metric client unavailable", errFields(err)...)
+		return nil, resourcev2.NewError("UNAVAILABLE", "Cannot create the Proxmox API client ("+describeClass(err)+").")
+	}
+	ctx, cancel := context.WithTimeout(pc.Context, queryTimeout)
+	defer cancel()
+	return run(ctx, client, q, time.Now()), nil
+}
+
+// queryStats is what a query learned, for its span.
+type queryStats struct {
+	targets, reads, points int
+}
+
+// run answers q; now anchors the RRD windows.
+func run(ctx context.Context, client *proxmox.Client, q sdkmetric.ResourceMetricsQuery, now time.Time) *sdkmetric.ResourceMetricsResponse {
+	ctx, span := proxmox.Tracer().Start(ctx, "proxmox.metric.query", trace.WithAttributes(
+		attribute.String("shape", q.Shape), attribute.Int("targets", len(q.Targets)),
+	))
+	st := &queryStats{targets: len(q.Targets)}
+	resp := execute(ctx, client, q, now, st)
+	span.SetAttributes(attribute.Int("reads", st.reads), attribute.Int("points", st.points))
+	proxmox.EndSpan(span, nil)
+	return resp
+}
+
+// resolved is a target whose node and guest are known.
+type resolved struct {
+	token  string
+	kind   kind
+	key    string
+	node   string
+	vmid   int
+	status string // non-empty when the target cannot be read
+	msg    string
+}
+
+func execute(ctx context.Context, client *proxmox.Client, q sdkmetric.ResourceMetricsQuery, now time.Time, st *queryStats) *sdkmetric.ResourceMetricsResponse {
+	targets := make([]*resolved, len(q.Targets))
+	guestNodes, lookupErr := guestNodes(ctx, client, q.Targets)
+	for i, t := range q.Targets {
+		targets[i] = resolveTarget(t, guestNodes, lookupErr)
+	}
+
+	start, end := q.StartTime, q.EndTime
+	frame := proxmox.RRDHour
+	if q.Shape == shapeRange {
+		if end.After(now) {
+			end = now
+		}
+		frame = proxmox.TimeframeFor(now.Sub(start))
+	}
+
+	// One RRD read per target, a few at a time.
+	type read struct {
+		points []proxmox.RRDPoint
+		err    error
+	}
+	reads := make([]read, len(targets))
+	sem := make(chan struct{}, rrdConcurrency)
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		if t.status != "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				reads[i].err = ctx.Err()
+				return
+			}
+			if t.kind.guestType == "" {
+				reads[i].points, reads[i].err = client.NodeRRD(ctx, t.node, frame)
+			} else {
+				reads[i].points, reads[i].err = client.GuestRRD(ctx, t.node, t.kind.guestType, t.vmid, frame)
+			}
+		}()
+	}
+	wg.Wait()
+
+	results := make([]sdkmetric.ResourceMetricResult, 0, len(targets)*len(q.MetricIDs))
+	for i, t := range targets {
+		if t.status == "" {
+			st.reads++
+			st.points += len(reads[i].points)
+			if err := reads[i].err; err != nil {
+				logger().Debugw(ctx, "metric read failed", append([]any{"kind", t.key}, errFields(err)...)...)
+				t.status, t.msg = statusFailed, describeError(err, t)
+				if proxmox.IsStatus(err, http.StatusForbidden) || proxmox.IsStatus(err, http.StatusUnauthorized) {
+					t.status = statusDenied
+				}
+			}
+		}
+		for _, id := range q.MetricIDs {
+			res := sdkmetric.ResourceMetricResult{ResourceToken: t.token, MetricID: id, IdentityScope: "name"}
+			s, known := find(t.kind.series, id)
+			switch {
+			case !known:
+				res.Status, res.Message = statusUnsupported, "The metric is not available for this resource."
+			case t.status != "":
+				res.Status, res.Message = t.status, t.msg
+			case q.Shape == shapeCurrent:
+				fillCurrent(&res, reads[i].points, s)
+			default:
+				fillRange(&res, reads[i].points, s, start, end)
+			}
+			results = append(results, res)
+		}
+	}
+	return &sdkmetric.ResourceMetricsResponse{Results: results, Complete: true}
+}
+
+func find(all []series, id string) (series, bool) {
+	for _, s := range all {
+		if s.id == id {
+			return s, true
+		}
+	}
+	return series{}, false
+}
+
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// fillCurrent sets the newest recorded sample of s, or "missing" when there
+// is none (a guest that has not run during the window).
+func fillCurrent(res *sdkmetric.ResourceMetricResult, points []proxmox.RRDPoint, s series) {
+	for i := len(points) - 1; i >= 0; i-- {
+		if v, ok := points[i].Values[s.field]; ok && finite(v) {
+			at := points[i].Time
+			res.Status, res.Value, res.ObservedAt, res.Window = statusOK, &v, &at, currentWindow
+			return
+		}
+	}
+	res.Status, res.Message = statusMissing, "No sample has been recorded in the last hour."
+}
+
+// fillRange sets the samples of s inside [start, end], oldest first.
+func fillRange(res *sdkmetric.ResourceMetricResult, points []proxmox.RRDPoint, s series, start, end time.Time) {
+	out := make([]sdkmetric.ResourceMetricPoint, 0, len(points))
 	for _, p := range points {
 		if p.Time.Before(start) || p.Time.After(end) {
 			continue
 		}
-		if v, ok := p.Values[s.field]; ok {
-			ts.DataPoints = append(ts.DataPoints, sdkmetric.DataPoint{Timestamp: p.Time, Value: v * s.scale})
+		if v, ok := p.Values[s.field]; ok && finite(v) {
+			out = append(out, sdkmetric.ResourceMetricPoint{Time: p.Time, Value: &v})
 		}
 	}
-	return ts
+	if len(out) == 0 {
+		res.Status, res.Message = statusMissing, "No sample was recorded in the requested range."
+		return
+	}
+	res.Status, res.Points = statusOK, out
 }
 
-// latest is the newest recorded sample of s, or nil if there is none (e.g.
-// a guest that has not run during the window).
-func latest(points []proxmox.RRDPoint, s series) *sdkmetric.CurrentValue {
-	for i := len(points) - 1; i >= 0; i-- {
-		if v, ok := points[i].Values[s.field]; ok {
-			return &sdkmetric.CurrentValue{MetricID: s.desc.ID, Value: v * s.scale, Timestamp: points[i].Time}
+// guestNodes maps the guest IDs of the targets to their node with one
+// /cluster/resources call, or reports why it failed. It makes no call when no
+// target is a guest.
+func guestNodes(ctx context.Context, client *proxmox.Client, targets []sdkmetric.ResourceMetricTarget) (map[string]string, error) {
+	need := false
+	for _, t := range targets {
+		if k, ok := kinds[t.Reference.Address.Type]; ok && k.guestType != "" {
+			need = true
+			break
 		}
 	}
-	return nil
-}
-
-// target is the node, and for guests the vmid, a query reads.
-type target struct {
-	node string
-	vmid int
-}
-
-// resolveTarget reads the node and vmid from the resource object (a
-// /cluster/resources entry), falling back to the resource ID ("node/apollo",
-// "qemu/100") and, for guests without a node, a /cluster/resources lookup.
-func resolveTarget(ctx context.Context, client *proxmox.Client, k kind, req sdkmetric.QueryRequest) (target, error) {
-	data := proxmox.ResourceData(req.ResourceData)
-	id := stringField(data, "id")
-	if id == "" {
-		id = req.ResourceID
+	if !need {
+		return nil, nil
 	}
-
-	if k.guestType == "" {
-		node := stringField(data, "node")
-		if node == "" {
-			node = strings.TrimPrefix(id, "node/")
-		}
-		if node == "" {
-			return target{}, fmt.Errorf("cannot tell which node to query: no node in the resource")
-		}
-		return target{node: node}, nil
-	}
-
-	vmid, ok := intField(data, "vmid")
-	if !ok {
-		n, err := strconv.Atoi(strings.TrimPrefix(id, k.guestType+"/"))
-		if err != nil {
-			return target{}, fmt.Errorf("cannot tell which guest to query from resource %q", id)
-		}
-		vmid = n
-	}
-	t := target{node: stringField(data, "node"), vmid: vmid}
-	if t.node != "" {
-		return t, nil
-	}
-
 	guests, err := client.ClusterResources(ctx, proxmox.ResourceTypeVM)
 	if err != nil {
-		return target{}, &lookupError{op: fmt.Sprintf("locate %s/%d", k.guestType, vmid), cause: err}
+		return nil, &lookupError{op: "locate the guests", cause: err}
 	}
-	want := fmt.Sprintf("%s/%d", k.guestType, vmid)
 	trace.SpanFromContext(ctx).AddEvent("guest.lookup.scan", trace.WithAttributes(attribute.Int("scanned", len(guests))))
+	nodes := make(map[string]string, len(guests))
 	for _, g := range guests {
-		if g.ID != want {
-			continue
-		}
 		var entry struct {
 			Node string `json:"node"`
 		}
-		if err := json.Unmarshal(g.Raw, &entry); err != nil {
-			return target{}, &lookupError{op: "decode " + want, cause: err}
+		if err := json.Unmarshal(g.Raw, &entry); err == nil {
+			nodes[g.ID] = entry.Node
 		}
-		t.node = entry.Node
-		return t, nil
 	}
-	return target{}, fmt.Errorf("guest %s not found in the cluster", want)
+	return nodes, nil
+}
+
+// resolveTarget reads the node and vmid from the reference ID ("node/apollo",
+// "qemu/100"); guests take their node from the batch lookup.
+func resolveTarget(t sdkmetric.ResourceMetricTarget, nodes map[string]string, lookupErr error) *resolved {
+	r := &resolved{token: t.Token, key: t.Reference.Address.Type}
+	k, ok := kinds[r.key]
+	if !ok {
+		r.status, r.msg = statusUnsupported, "No Proxmox metrics for this resource type."
+		return r
+	}
+	r.kind = k
+	id := t.Reference.Address.ID
+	if k.guestType == "" {
+		r.node = strings.TrimPrefix(id, "node/")
+		if r.node == "" || r.node == id {
+			r.status, r.msg = statusMissing, "Cannot tell which node to read from the resource ID."
+		}
+		return r
+	}
+	vmid, err := strconv.Atoi(strings.TrimPrefix(id, k.guestType+"/"))
+	if err != nil || !strings.HasPrefix(id, k.guestType+"/") {
+		r.status, r.msg = statusMissing, "Cannot tell which guest to read from the resource ID."
+		return r
+	}
+	r.vmid = vmid
+	switch node, found := nodes[id]; {
+	case lookupErr != nil:
+		r.status, r.msg = statusFailed, lookupErr.Error()
+		if proxmox.IsStatus(lookupErr, http.StatusForbidden) || proxmox.IsStatus(lookupErr, http.StatusUnauthorized) {
+			r.status = statusDenied
+		}
+	case !found || node == "":
+		r.status, r.msg = statusMissing, "The guest is not in the cluster."
+	default:
+		r.node = node
+	}
+	return r
 }
 
 // describeClass names a failure without its error text, which comes from the
@@ -291,43 +342,12 @@ func (e *lookupError) Unwrap() error { return e.cause }
 
 // describeError names the privilege a 403 is missing; other failures show
 // their class only.
-func describeError(err error, k kind, t target) string {
+func describeError(err error, t *resolved) string {
 	if proxmox.IsStatus(err, http.StatusForbidden) {
-		if k.guestType == "" {
+		if t.kind.guestType == "" {
 			return fmt.Sprintf("the API token needs Sys.Audit on /nodes/%s to read metrics", t.node)
 		}
 		return fmt.Sprintf("the API token needs VM.Audit on /vms/%d to read metrics", t.vmid)
 	}
 	return "reading metrics failed (" + describeClass(err) + ")"
-}
-
-// failure builds the failed response and logs its classification; the text
-// goes to the caller only, never to the log.
-func failure(ctx context.Context, reason string, err error, format string, args ...any) *sdkmetric.QueryResponse {
-	kv := []any{"reason", reason}
-	if err != nil {
-		kv = append(kv, errFields(err)...)
-	}
-	logger().Debugw(ctx, "metric query failed", kv...)
-	return &sdkmetric.QueryResponse{Success: false, Error: fmt.Sprintf(format, args...)}
-}
-
-func stringField(data map[string]any, key string) string {
-	s, _ := data[key].(string)
-	return s
-}
-
-// intField reads an integer resource field: int64 or uint64 from the
-// resource body, or a decimal string.
-func intField(data map[string]any, key string) (int, bool) {
-	switch v := data[key].(type) {
-	case int64:
-		return int(v), true
-	case uint64:
-		return int(v), v <= math.MaxInt
-	case string:
-		n, err := strconv.Atoi(v)
-		return n, err == nil
-	}
-	return 0, false
 }
