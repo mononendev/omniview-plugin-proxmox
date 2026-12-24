@@ -1,4 +1,4 @@
-import type { NativeObject } from './columns';
+import type { NativeObject } from './format';
 
 /**
  * Proxmox's `/nodes/{node}/ceph/status` is `ceph status` with `health`

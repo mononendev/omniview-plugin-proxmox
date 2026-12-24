@@ -1,6 +1,6 @@
 import { RESOURCE_KEYS } from '../constants';
 import { type Capacity, type ClusterSummary, isTemplate, num, summarizeCluster } from './clusterSummary';
-import type { ProxmoxObject } from './columns';
+import type { ProxmoxObject } from './format';
 
 /** Guests of one type by state; `other` is paused, suspended, unknown and the like. Templates are not guests here. */
 export type GuestBreakdown = { running: number; stopped: number; other: number; templates: number };
