@@ -1,4 +1,4 @@
-import type { ProxmoxObject } from './columns';
+import type { ProxmoxObject } from './format';
 
 export type Count = { up: number; total: number };
 

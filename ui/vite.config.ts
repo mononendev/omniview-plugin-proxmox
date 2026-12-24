@@ -1,14 +1,15 @@
-import { defineConfig } from 'vite';
+import { omniviewBundleV1 } from '@omniviewdev/vite-plugin';
 import react from '@vitejs/plugin-react';
-import { omniviewExternals } from '@omniviewdev/vite-plugin';
-import { injectCssIntoEntry } from './vite/omniview';
+import { defineConfig } from 'vite';
 
+// The page is one host-loaded entry, `assets/entry.js`, built by the host's helper (`omniviewBundleV1`).
 // https://vitejs.dev/config/
-// Managed dev mode: omniviewExternals() applies the workspace-owned port,
-// strictPort and HMR endpoint, so none of them are hardcoded here.
 export default defineConfig({
   cacheDir: process.env.OMNIVIEW_VITE_CACHE_DIRECTORY,
-  plugins: [react(), omniviewExternals(), injectCssIntoEntry('proxmox')],
+  plugins: [
+    react({ babel: { plugins: [['babel-plugin-react-compiler', { target: '19' }]] } }),
+    omniviewBundleV1({ pluginId: process.env.OMNIVIEW_PLUGIN_ID?.trim() || undefined }),
+  ],
   server: {
     host: '127.0.0.1',
     cors: true,
@@ -19,17 +20,6 @@ export default defineConfig({
   },
   build: {
     outDir: process.env.OMNIVIEW_BUILD_OUTPUT_DIRECTORY || 'dist',
-    cssCodeSplit: false,
     sourcemap: true,
-    rollupOptions: {
-      input: 'src/entry.ts',
-      output: {
-        entryFileNames: 'assets/entry.js',
-        chunkFileNames: 'assets/[name].js',
-        assetFileNames: 'assets/[name].[ext]',
-        format: 'system',
-      },
-      preserveEntrySignatures: 'exports-only',
-    },
   },
 });
