@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 func clusterWithSSH(ssh string) string {
@@ -23,18 +23,40 @@ clusters:
 }
 
 // The section's own examples are tested in sshsection; here, that a cluster
-// file carries it, and that an invalid section refuses the file.
+// file carries it, and that an invalid or empty section is that cluster's
+// error alone, with the line of the bad key.
 func TestClusterFileCarriesTheSSHSection(t *testing.T) {
 	clusters, err := LoadFile(writeConfig(t, clusterWithSSH("      user: root\n      nodes:\n        pve1: {port: 2222}\n")))
-	if err != nil || clusters[0].SSH == nil || clusters[0].SSH.NodePort("pve1") != 2222 {
+	if err != nil || clusters[0].SSH == nil || clusters[0].SSH.NodePort("pve1") != 2222 || clusters[0].SSHInvalid != "" {
 		t.Fatalf("clusters = %+v, %v", clusters, err)
 	}
-	if _, err := LoadFile(writeConfig(t, clusterWithSSH("      user: root\n      identity_file: x\n"))); err == nil {
-		t.Fatal("an unknown key of the section was accepted")
-	}
 	clusters, err = LoadFile(writeConfig(t, strings.TrimSuffix(clusterWithSSH(""), "    ssh:\n")))
-	if err != nil || clusters[0].SSH != nil {
+	if err != nil || clusters[0].SSH != nil || clusters[0].SSHInvalid != "" {
 		t.Fatalf("without ssh: %+v, %v", clusters[0].SSH, err)
+	}
+}
+
+func TestAnInvalidSSHSectionIsItsClustersErrorAlone(t *testing.T) {
+	other := `
+  - id: other
+    url: https://pve2.lan:8006
+    token_id: root@pam!omni
+    token_secret: s
+`
+	for _, c := range []struct{ section, want string }{
+		{"      user: root\n      identity_file: x\n", "line 9: ssh.identity_file is not a key"},
+		{"", "line 7: ssh has no value"},
+	} {
+		clusters, err := LoadFile(writeConfig(t, clusterWithSSH(c.section)+other))
+		if err != nil || len(clusters) != 2 {
+			t.Fatalf("%q: %v, %v", c.section, clusters, err)
+		}
+		if clusters[0].SSH != nil || !strings.Contains(clusters[0].SSHInvalid, c.want) || clusters[1].SSHInvalid != "" {
+			t.Errorf("%q: lab %q, other %q", c.section, clusters[0].SSHInvalid, clusters[1].SSHInvalid)
+		}
+	}
+	if _, err := LoadFile(writeConfig(t, clusterWithSSH("      user: root\n")+"    tls: x\n")); err == nil {
+		t.Fatal("an unknown key of a cluster was accepted")
 	}
 }
 
@@ -81,5 +103,34 @@ func TestClusterStatusListsNodesAndTellsAMissingPrivilege(t *testing.T) {
 	forbidden.Store(true)
 	if _, err := client.ClusterStatus(context.Background()); !IsForbidden(err) {
 		t.Fatalf("err = %v, want forbidden", err)
+	}
+}
+
+// A cluster whose ssh section is a YAML alias of another's gets the same
+// strict check: a typo there is that cluster's error too.
+func TestAnAliasedSSHSectionIsCheckedStrictly(t *testing.T) {
+	clusters, err := LoadFile(writeConfig(t, `
+clusters:
+  - id: a
+    url: https://pve.lan:8006
+    token_id: root@pam!omni
+    token_secret: s
+    ssh: &s
+      user: root
+      nodes:
+        pve1: {adress: 192.0.2.1}
+  - id: b
+    url: https://pve2.lan:8006
+    token_id: root@pam!omni
+    token_secret: s
+    ssh: *s
+`))
+	if err != nil || len(clusters) != 2 {
+		t.Fatalf("%v, %v", clusters, err)
+	}
+	for _, c := range clusters {
+		if c.SSH != nil || !strings.Contains(c.SSHInvalid, "adress is not a key") {
+			t.Errorf("%s: %q", c.ID, c.SSHInvalid)
+		}
 	}
 }

@@ -2,18 +2,18 @@ package nodeaccess
 
 import "sync"
 
-// registry maps a started connection's ID to its manager. A connection's
+// registry maps a started connection's ID to its access. A connection's
 // OnStart registers one and its OnStop unregisters it; handlers only look
 // one up, so a handler that runs after the stop finds none and never builds
 // a new one.
 var registry = struct {
 	sync.Mutex
-	m map[string]*Manager
-}{m: map[string]*Manager{}}
+	m map[string]*Access
+}{m: map[string]*Access{}}
 
-// Register makes m the manager of connection. A manager it replaces, left by
+// Register makes m the access of connection. An access it replaces, left by
 // a start whose stop has not run yet, is closed.
-func Register(connection string, m *Manager) {
+func Register(connection string, m *Access) {
 	registry.Lock()
 	old := registry.m[connection]
 	registry.m[connection] = m
@@ -25,7 +25,7 @@ func Register(connection string, m *Manager) {
 
 // Unregister closes m and forgets it, unless a later start already
 // replaced it.
-func Unregister(connection string, m *Manager) {
+func Unregister(connection string, m *Access) {
 	registry.Lock()
 	if registry.m[connection] == m {
 		delete(registry.m, connection)
@@ -34,18 +34,18 @@ func Unregister(connection string, m *Manager) {
 	m.Close()
 }
 
-// Lookup returns the manager of a started connection.
-func Lookup(connection string) (*Manager, bool) {
+// Lookup returns the access of a started connection.
+func Lookup(connection string) (*Access, bool) {
 	registry.Lock()
 	defer registry.Unlock()
 	m, ok := registry.m[connection]
 	return m, ok
 }
 
-// CloseAll closes every manager, as the plugin exits.
+// CloseAll closes every access, as the plugin exits.
 func CloseAll() {
 	registry.Lock()
-	all := make([]*Manager, 0, len(registry.m))
+	all := make([]*Access, 0, len(registry.m))
 	for id, m := range registry.m {
 		all = append(all, m)
 		delete(registry.m, id)

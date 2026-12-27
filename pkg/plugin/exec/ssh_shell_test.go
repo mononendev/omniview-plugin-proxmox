@@ -3,6 +3,8 @@ package exec
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -17,7 +19,8 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
+	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 // sshNode is node pve1 served by an in-process SSH server, and the manager
@@ -25,7 +28,7 @@ import (
 type sshNode struct {
 	srv *nodeaccesstest.Server
 	ssh *sshsection.Section
-	m   *nodeaccess.Manager
+	m   *nodeaccess.Access
 }
 
 func newSSHNode(t *testing.T, trusted bool) *sshNode {
@@ -45,12 +48,12 @@ func newSSHNode(t *testing.T, trusted bool) *sshNode {
 		User: "root", Agent: new(false), IdentityFiles: []string{keyPath}, KnownHostsFiles: []string{knownHosts},
 		Nodes: map[string]sshsection.Node{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
 	}
-	n := &sshNode{srv: srv, ssh: cfg, m: nodeaccess.NewManager(nodeaccess.Config{Cluster: "c", SSH: cfg, API: noStatus{}})}
+	n := &sshNode{srv: srv, ssh: cfg, m: newAccess(t, cfg)}
 	t.Cleanup(n.m.Close)
 	return n
 }
 
-func (n *sshNode) managers(*types.PluginContext) (*nodeaccess.Manager, bool) { return n.m, true }
+func (n *sshNode) managers(*types.PluginContext) (*nodeaccess.Access, bool) { return n.m, true }
 
 type noStatus struct{}
 
@@ -181,9 +184,8 @@ func TestSSHFailuresNameTheAPIConsole(t *testing.T) {
 		}
 	})
 	t.Run("not configured", func(t *testing.T) {
-		m := nodeaccess.NewManager(nodeaccess.Config{Cluster: "c", API: noStatus{}})
-		t.Cleanup(m.Close)
-		managers := func(*types.PluginContext) (*nodeaccess.Manager, bool) { return m, true }
+		m := newAccess(t, nil)
+		managers := func(*types.PluginContext) (*nodeaccess.Access, bool) { return m, true }
 		s := startSession(t, handlerIn(t, handlers(nil, managers), keyNode, sshsection.ShellSSH), sdkexec.SessionOptions{ResourceData: pve1})
 		execErr := stoppedWithExecError(t, s)
 		if execErr.Title != "SSH not configured" || !strings.Contains(execErr.Suggestion, "Console (API)") {
@@ -337,4 +339,62 @@ func TestStoppingIsNeverReportedAsALostConnection(t *testing.T) {
 			t.Fatalf("ExecError = %+v", execErr)
 		}
 	}
+}
+
+// A shell whose session did not start on a connection that ended reads
+// why the connection ended, never a terminal refusal: a stop is a stop, a
+// loss is a loss, whatever error the start saw.
+func TestAStartOnAnEndedConnectionNamesWhyItEnded(t *testing.T) {
+	stopped := newSSHNode(t, true)
+	lease, err := stopped.m.Acquire(context.Background(), "pve1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped.m.Close()
+	if got := startError(io.EOF, lease, "pve1"); !isTitled(got, "Connection stopped") {
+		t.Errorf("stopped: %v", got)
+	}
+	lease.Release()
+
+	lost := newSSHNode(t, true)
+	lease, err = lost.m.Acquire(context.Background(), "pve1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	lost.srv.Drop()
+	<-lease.Ended()
+	for _, cause := range []error{io.EOF, errors.New("ssh: unexpected packet")} {
+		if got := startError(cause, lease, "pve1"); !isTitled(got, "Connection lost") {
+			t.Errorf("lost, %v: %v", cause, got)
+		}
+	}
+}
+
+func isTitled(err error, title string) bool {
+	var e *sdkexec.ExecError
+	return errors.As(err, &e) && e.Title == title
+}
+
+// The text of an error says its title once and ends each sentence once.
+func TestErrorTextSaysTheTitleOnce(t *testing.T) {
+	e := &sshaccess.Error{Class: sshaccess.ClassSessionLimit, Title: "Too many shells on this node",
+		Message: "The plugin opens at most 8 shells on one node's SSH connection.", Suggestion: "Close another shell on pve1, then try again."}
+	for _, err := range []error{sshError(e), shellError(e, e.Title, e.Message, e.Suggestion, true)} {
+		text := err.Error()
+		if strings.Count(text, e.Title) != 1 || strings.Contains(text, "..") || !errors.Is(err, e) {
+			t.Errorf("%q", text)
+		}
+	}
+}
+
+// newAccess is the SSH access of a test cluster, closed with the test.
+func newAccess(t *testing.T, section *sshsection.Section) *nodeaccess.Access {
+	t.Helper()
+	a, err := nodeaccess.New("c", section, noStatus{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	return a
 }

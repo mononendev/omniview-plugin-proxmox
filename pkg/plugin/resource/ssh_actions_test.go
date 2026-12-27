@@ -13,7 +13,8 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
+	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 type noStatus struct{}
@@ -56,10 +57,13 @@ func TestSSHActionsApproveAHostKeyThroughState(t *testing.T) {
 	if err := os.WriteFile(knownHosts, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := nodeaccess.NewManager(nodeaccess.Config{Cluster: "ssh-actions", API: noStatus{}, SSH: &sshsection.Section{
+	m, err := nodeaccess.New("ssh-actions", &sshsection.Section{
 		User: "root", Agent: new(false), IdentityFiles: []string{keyPath}, KnownHostsFiles: []string{knownHosts},
 		Nodes: map[string]sshsection.Node{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
-	}})
+	}, noStatus{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	nodeaccess.Register("ssh-actions", m)
 	t.Cleanup(func() { nodeaccess.Unregister("ssh-actions", m) })
 
@@ -68,7 +72,7 @@ func TestSSHActionsApproveAHostKeyThroughState(t *testing.T) {
 		t.Fatalf("state = %v, %v (accepted %d)", state, err, srv.Accepted())
 	}
 	endpoint, _ := state["endpoint"].(map[string]any)
-	if endpoint["host"] != "127.0.0.1" || endpoint["source"] != "clusters.yaml" || endpoint["user"] != "root" {
+	if endpoint["host"] != "127.0.0.1" || endpoint["source"] != sshaccess.SourceConfig || endpoint["user"] != "root" {
 		t.Fatalf("endpoint = %v", endpoint)
 	}
 	if _, err := runSSHAction(t, "ssh-actions", actionSSHTrustKey, map[string]any{"fingerprint": "SHA256:x"}); code(err) != "CONFLICT" {
@@ -101,7 +105,10 @@ func TestSSHActionsWithoutSSH(t *testing.T) {
 	if _, err := runSSHAction(t, "never-started", actionSSHState, nil); code(err) != "CONNECTION_NOT_STARTED" {
 		t.Fatalf("state of a stopped connection = %v", err)
 	}
-	m := nodeaccess.NewManager(nodeaccess.Config{Cluster: "plain", API: noStatus{}})
+	m, err := nodeaccess.New("plain", nil, noStatus{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	nodeaccess.Register("plain", m)
 	t.Cleanup(func() { nodeaccess.Unregister("plain", m) })
 	state, err := runSSHAction(t, "plain", actionSSHCheck, nil)

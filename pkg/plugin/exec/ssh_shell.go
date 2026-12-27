@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	sdkexec "github.com/omniviewdev/plugin-sdk/pkg/v1/exec"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 	"github.com/omniviewdev/systems-broker/pkg/sshshell"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
@@ -38,9 +40,9 @@ const (
 // managerFunc returns the SSH connections of a session's started
 // connection. It never creates them: a connection that is not started, or
 // was stopped, has none.
-type managerFunc func(ctx *types.PluginContext) (*nodeaccess.Manager, bool)
+type managerFunc func(ctx *types.PluginContext) (*nodeaccess.Access, bool)
 
-func connectionManager(ctx *types.PluginContext) (*nodeaccess.Manager, bool) {
+func connectionManager(ctx *types.PluginContext) (*nodeaccess.Access, bool) {
 	if ctx == nil || ctx.Connection == nil {
 		return nil, false
 	}
@@ -253,7 +255,7 @@ func (s *sshSession) finish(err error) {
 // ended explains how the shell ended. A normal exit is not an error: a
 // non-zero status or a signal is printed into the terminal. A container
 // whose `pct enter` failed at once gets the reason as an error.
-func (s *sshSession) ended(exit sshshell.Exit, err error, out *headWriter, lease *nodeaccess.Lease, target proxmox.TermTarget, user string, ran time.Duration) error {
+func (s *sshSession) ended(exit sshshell.Exit, err error, out *headWriter, lease *sshaccess.Lease, target proxmox.TermTarget, user string, ran time.Duration) error {
 	switch {
 	case err == nil && exit.Signaled():
 		s.note(fmt.Sprintf("[process ended by signal %s]", exit.Signal))
@@ -354,26 +356,33 @@ const lostWait = 2 * time.Second
 // lostError explains a session whose connection ended under it. The manager
 // records why before it closes a connection it stops, and right after it
 // sees one lost, so the session waits for that record.
-func lostError(lease *nodeaccess.Lease, node string) error {
+func lostError(lease *sshaccess.Lease, node string) error {
 	select {
 	case <-lease.Ended():
 	case <-time.After(lostWait):
 	}
 	cause := lease.Err()
-	if errors.Is(cause, nodeaccess.ErrClosed) {
+	if errors.Is(cause, sshaccess.ErrClosed) {
 		return shellError(cause, "Connection stopped", "The Omniview connection to this cluster was stopped, which ended the shell.",
 			"Connect to the cluster again, then open the shell.", false)
 	}
-	var failure *nodeaccess.Error
+	var failure *sshaccess.Error
 	if errors.As(cause, &failure) {
 		return sshError(failure)
 	}
-	return shellError(sshshell.ErrConnectionLost, "Connection lost", "The SSH connection to "+node+" ended.",
+	return shellError(sshshell.ErrConnectionLost, "Connection lost", "The SSH connection to "+node+" was lost.",
 		"Open the shell again. "+useTermproxy, true)
 }
 
-// startError explains a session channel that did not start.
-func startError(err error, lease *nodeaccess.Lease, node string) error {
+// startError explains a session channel that did not start. A start on a
+// connection that ended reads why it ended, whatever error the start saw:
+// a closed connection makes the start fail with EOF or any other error.
+func startError(err error, lease *sshaccess.Lease, node string) error {
+	select {
+	case <-lease.Ended():
+		return lostError(lease, node)
+	default:
+	}
 	var refused *ssh.OpenChannelError
 	switch {
 	case errors.As(err, &refused):
@@ -382,9 +391,9 @@ func startError(err error, lease *nodeaccess.Lease, node string) error {
 			"Close another shell on "+node+", then try again. "+useTermproxy, true)
 	case errors.Is(err, sshshell.ErrOutcomeUnknown):
 		return shellError(err, "Shell start interrupted",
-			"The connection ended while the shell was starting; it may have started on "+node+".",
+			"The SSH connection was lost while the shell was starting; it may have started on "+node+".",
 			"Open the shell again. "+useTermproxy, true)
-	case errors.Is(err, sshshell.ErrConnectionLost):
+	case errors.Is(err, sshshell.ErrConnectionLost) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
 		return lostError(lease, node)
 	default:
 		return shellError(err, "Terminal refused", node+" did not open a terminal for the session.",
@@ -406,35 +415,28 @@ func startClass(err error) string {
 	}
 }
 
-// nodeaccessError is Acquire's error as an *nodeaccess.Error, which every
+// nodeaccessError is Acquire's error as an *sshaccess.Error, which every
 // failure but a cancellation already is.
-func nodeaccessError(err error) *nodeaccess.Error {
-	var failure *nodeaccess.Error
+func nodeaccessError(err error) *sshaccess.Error {
+	var failure *sshaccess.Error
 	if errors.As(err, &failure) {
 		return failure
 	}
-	return &nodeaccess.Error{Class: nodeaccess.ClassUnknownFailure, Title: "SSH connection failed", Message: "Connecting failed.", Retryable: true, Err: err}
+	return &sshaccess.Error{Class: sshaccess.ClassUnknownFailure, Title: "SSH connection failed", Message: "Connecting failed.", Retryable: true, Err: err}
 }
 
 // sshError is the ExecError of a node access failure, naming the API
 // console as the alternative unless the connection itself stopped.
-func sshError(e *nodeaccess.Error) error {
+func sshError(e *sshaccess.Error) error {
 	suggestion := e.Suggestion
-	if e.Class != nodeaccess.ClassClosed {
+	if e.Class != sshaccess.ClassClosed {
 		suggestion = strings.TrimSpace(suggestion + " " + useTermproxy)
 	}
-	cause := error(e)
-	return &sdkexec.ExecError{
-		Err:        fmt.Errorf("%s: %w. %s", e.Title, cause, suggestion),
-		Title:      e.Title,
-		Message:    e.Message,
-		Suggestion: suggestion,
-		Retryable:  e.Retryable,
-	}
+	return shellError(e, e.Title, e.Message, suggestion, e.Retryable)
 }
 
 func errorClass(err error) string {
-	var failure *nodeaccess.Error
+	var failure *sshaccess.Error
 	if errors.As(err, &failure) {
 		return string(failure.Class)
 	}

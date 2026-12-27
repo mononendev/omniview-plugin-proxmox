@@ -560,14 +560,40 @@ func permissionSuggestion(target proxmox.TermTarget, auth consoleAuth) string {
 		privilege, path, auth.ConsoleUser, role)
 }
 
-// shellError builds the structured error the UI shows. Its Error text
-// carries the suggestion too, for callers that only see the string.
+// shellError builds the structured error the UI shows. Its Error text is
+// the title, the message and the suggestion, for callers that only see the
+// string; it wraps cause.
 func shellError(cause error, title, message, suggestion string, retryable bool) *sdkexec.ExecError {
 	return &sdkexec.ExecError{
-		Err:        fmt.Errorf("%s: %w. %s", title, cause, suggestion),
+		Err:        &textError{text: errorText(title, message, suggestion), cause: cause},
 		Title:      title,
 		Message:    message,
 		Suggestion: suggestion,
 		Retryable:  retryable,
 	}
 }
+
+// errorText joins a title, a message and a suggestion into one text that
+// says the title once and ends each sentence once.
+func errorText(title, message, suggestion string) string {
+	text := title
+	if message = strings.TrimSpace(message); message != "" {
+		text += ": " + message
+		if !strings.HasSuffix(message, ".") {
+			text += "."
+		}
+	}
+	if suggestion = strings.TrimSpace(suggestion); suggestion != "" {
+		text += " " + suggestion
+	}
+	return text
+}
+
+// textError is an error with a given text that wraps its cause.
+type textError struct {
+	text  string
+	cause error
+}
+
+func (e *textError) Error() string { return e.text }
+func (e *textError) Unwrap() error { return e.cause }

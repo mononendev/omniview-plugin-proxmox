@@ -88,13 +88,14 @@ cluster is up. For a fallback, add a second entry with its own `id` and another 
 
 With an `ssh` section, node and container shells can also open over SSH: a node's login shell, and
 `pct enter <vmid>` on the container's node for a container. Without the section the plugin opens no
-SSH connection. Every SSH setting of a cluster lives in this one section, and it means the same to
-both plugins that read `clusters.yaml`: this one, for shells, and the Ceph plugin, for its own SSH
-to the same nodes. Its keys, their meaning and its strict parser are the package `pkg/sshsection`,
-which the Ceph plugin keeps as an unchanged copy, with the examples it must accept and refuse in
-`pkg/sshsection/testdata`. Unknown keys are rejected, here too, and so is the whole file. A version
-of either plugin from before the section refuses a file that has one: update both plugins before
-you add it.
+SSH connection. Every SSH setting of a cluster lives in this one section. Its keys, their meaning
+and its strict parser are the package `pkg/sshsection` of the systems-broker module, with the examples
+every reader must accept and refuse; the connections and host-key approval are its `pkg/sshaccess`
+(see its `docs/ssh-access.md`). Unknown keys, invalid values and an `ssh:` without a value are
+rejected with the line they are on. Such an error belongs to its cluster alone: that cluster does not
+connect and says why, and the other clusters of the file load. A version of this plugin from before
+the section refuses a file that has one and loads none of its clusters: update the plugin before you
+add the section.
 
 ```yaml
     ssh:
@@ -102,13 +103,13 @@ you add it.
       port: 22                      # default 22
       agent: true                   # use the keys of the SSH agent at SSH_AUTH_SOCK (default true)
       identity_files: [~/.ssh/pve_ed25519]   # default: OpenSSH's (~/.ssh/id_ed25519 and the others); [] for none
-      ssh_config: ~/.ssh/config     # where aliases and jump hosts are looked up; default ~/.ssh/config and the system file
+      ssh_config: ~/.ssh/config     # where aliases and jump hosts are looked up; default ~/.ssh/config and the system file; a path set here must exist
       known_hosts_files:            # default: OpenSSH's (~/.ssh/known_hosts and the system file)
         - ~/.config/omniview-proxmox/known_hosts
         - ~/.ssh/known_hosts
-      host_keys:                    # optional pins: only these keys are accepted for that host
-        pve1: ["ssh-ed25519 AAAA… root@pve1"]   # the content of /etc/ssh/ssh_host_ed25519_key.pub
-        bastion.example.org: ["ssh-ed25519 AAAA…"]   # a jump host, named as in its jump reference
+      host_keys:                    # optional pins: only these keys are accepted for that host; names compare in lower case, without a trailing dot
+        pve1: ["ssh-ed25519 AAAA… root@pve1"]   # the content of /etc/ssh/ssh_host_ed25519_key.pub; an alias node is pinned by its node name
+        bastion.example.org: ["ssh-ed25519 AAAA…"]   # a jump host, named as in a jump list below (host only); other names are refused
       shell: ssh                    # what the Shell button opens on nodes and containers: ssh (default) or termproxy
       nodes:                        # optional, by Proxmox VE node name
         pve1: {address: 192.0.2.11, port: 22, user: admin}
@@ -128,7 +129,11 @@ alias's values when set. `agent`, `identity_files`, `known_hosts_files` and `hos
 jump hosts too, over what ssh_config says for them; a jump host's account and port come from its
 jump reference or ssh_config.
 
-Keys come from the agent and from `identity_files`. The plugin never asks for a passphrase: a terminal
+Keys come from the agent and from `identity_files`, which are offered first, then the agent's other
+keys. sshd ends a login after a few refused keys (`MaxAuthTries`, 6 by default); when the agent holds
+many keys, list the node's key under `identity_files` or set `agent: false`; the error says how many
+keys the agent offers. An `identity_files` entry or `ssh_config` that does not exist is an error, as
+is an agent that `SSH_AUTH_SOCK` names and that does not answer. The plugin never asks for a passphrase: a terminal
 tab is not a safe place to type one, because other Omniview windows receive the terminal's events.
 Load an encrypted key into the agent (`ssh-add`) instead; a shell that needs one says so. A password
 or keyboard-interactive login is refused the same way.
@@ -139,7 +144,10 @@ from its menu, compare the fingerprint shown with the one the host prints itself
 console (**Shell › Console (API)**, or a local login) or a local login on a jump host, with
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (the dialog names the file for the key type), and
 approve it; Omniview asks once more in its own confirmation window. The key approved, and written,
-is exactly the one shown, named for the host that offered it. The key is
+is exactly the one shown, named for the host that offered it. As in OpenSSH, an approved key belongs
+to the address and port it came from, not to the node name: nodes that share an address share its
+key, so pin them in `host_keys` or give each its own `address`. A `host_keys` name that is no node of
+the cluster and no jump host pins nothing; the **SSH host key** dialog names it. The key is
 appended to the first `known_hosts_files` entry, which must be a file of mode 0600 in a directory only
 you can write (0700); the dialog shows the `chmod` that fixes it otherwise. A changed or revoked key,
 or one that does not match `host_keys`, is always refused and has no approval: check it on the node,
@@ -147,8 +155,12 @@ then remove the old line yourself if the change is expected. Approval is only fo
 (MCP) are not offered the SSH actions.
 
 Each node has one SSH connection, opened when a shell needs it and shared by every shell on that
-node; it closes a minute after its last shell ends, and a dropped connection is noticed by keepalives
-within 45 seconds. At most 8 shells share one node and at most 16 nodes are connected at once.
+node; it closes a minute after its last shell ends, and keepalives notice a connection that was lost
+within about 60 seconds; data that arrives counts as an answer, so a busy shell on a slow link is not
+cut off. A new shell on a connection that received nothing for 5 seconds first checks that it still
+answers. If it gets no answer within 10 seconds, only that shell fails, with **Node not answering**;
+the shells already open keep running until the keepalives decide. At most 8 shells share one node and
+at most 16 nodes are connected at once.
 Stopping the connection, or quitting Omniview, ends every SSH shell. The Shell button opens the mode
 `shell` names; the Shell menu offers each mode and says why one is not available. A failed shell never
 switches modes by itself: its error names the other mode. `pct enter` needs `root` on the node. A
@@ -157,8 +169,9 @@ container shell is an error only when `pct enter` itself failed before the conta
 is not.
 
 Connection data and logs carry no SSH account, address or file path. The node's **SSH host key**
-dialog shows the account, address and known-hosts file it uses, and an error about an unsafe or
-encrypted local key file names that file.
+dialog shows the account, address and known-hosts file it uses. An error about an unsafe local file
+names it with its path, because the `chmod` that fixes it needs the path; an error about an encrypted
+key, a missing key file or a missing `ssh_config` names only the file name.
 
 ### 4. Check the token from the Omniview machine
 

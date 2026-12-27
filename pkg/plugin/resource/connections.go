@@ -21,7 +21,7 @@ import (
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 // SettingConfigFiles is the plugin setting listing cluster config files.
@@ -58,7 +58,14 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				resLog().Warnw(ctx, "proxmox config files setting unreadable", "outcome", "failure", "error_class", "other")
 				return nil, fmt.Errorf("read %s setting: %w", SettingConfigFiles, err)
 			}
-			return loadConnections(ctx, files)
+			connections, err := loadConnections(ctx, files)
+			if err != nil {
+				return nil, &resourcev2.ResourceOperationError{
+					Code: "INVALID_INPUT", Title: "Cluster files not loaded", Message: err.Error(), Err: err,
+					Suggestions: []string{"Fix the file it names; until then, no cluster of those files is listed."},
+				}
+			}
+			return connections, nil
 		},
 		CreateClient: func(ctx context.Context, conn types.Connection) (*proxmox.Client, error) {
 			trace.SpanFromContext(ctx).AddEvent("create_client", trace.WithAttributes(attribute.String("proxmox.cluster_id", conn.ID)))
@@ -103,7 +110,10 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				return finish(err, hasCeph)
 			}
 			// SSH connects nothing yet: a node is dialed when a shell needs it.
-			m := nodeaccess.NewManager(nodeaccess.Config{Cluster: conn.ID, SSH: ssh, API: client})
+			m, err := nodeaccess.New(conn.ID, ssh, client)
+			if err != nil {
+				return finish(err, hasCeph)
+			}
 			managers.Store(client, m)
 			nodeaccess.Register(conn.ID, m)
 			ceph.set(conn.ID, hasCeph)
@@ -113,7 +123,7 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			ceph.forget(conn.ID)
 			if m, ok := managers.LoadAndDelete(client); ok {
 				// Ends every SSH shell of the connection before its client goes.
-				nodeaccess.Unregister(conn.ID, m.(*nodeaccess.Manager))
+				nodeaccess.Unregister(conn.ID, m.(*nodeaccess.Access))
 			}
 			return nil
 		},
@@ -203,6 +213,13 @@ func sshSection(conn *types.Connection) (*sshsection.Section, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cluster.SSHInvalid != "" {
+		return nil, &resourcev2.ResourceOperationError{
+			Code: "INVALID_INPUT", Title: "Invalid ssh section", Message: cluster.SSHInvalid,
+			Suggestions: []string{"Fix the cluster's ssh section, or remove it to connect without SSH."},
+			Err:         errors.New(cluster.SSHInvalid),
+		}
+	}
 	return cluster.SSH, nil
 }
 
@@ -251,8 +268,12 @@ func resEndConnection(span trace.Span, err error) {
 	proxmox.EndSpan(span, err)
 }
 
-// connectError is a failed connection start, classified like a check.
+// connectError is a failed connection start, classified like a check. An
+// error that is already a resource error keeps its own words.
 func connectError(err error) error {
+	if _, ok := errors.AsType[*resourcev2.ResourceOperationError](err); ok {
+		return err
+	}
 	failure := classifyConnectionError(err)
 	return &resourcev2.ResourceOperationError{Err: err, Code: failure.code, Title: failure.title, Message: failure.details}
 }

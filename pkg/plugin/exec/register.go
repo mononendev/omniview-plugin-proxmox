@@ -14,7 +14,7 @@ import (
 	sdkexec "github.com/omniviewdev/plugin-sdk/pkg/v1/exec"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 const (

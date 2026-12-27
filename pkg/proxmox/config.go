@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 // Cluster is one configured Proxmox VE API endpoint: a cluster or a
@@ -45,10 +45,13 @@ type Cluster struct {
 	// ConsolePasswordFile is a file holding ConsoleUser's password,
 	// read (and trimmed) at each console login.
 	ConsolePasswordFile string `yaml:"console_password_file"`
-	// SSH enables SSH on the cluster's nodes: shells here, and the Ceph
-	// plugin's SSH, which reads the same section. Nil leaves SSH off. The
-	// section decodes strictly and is validated as it decodes.
-	SSH *sshsection.Section `yaml:"ssh"`
+	// SSH enables SSH on the cluster's nodes. Nil leaves SSH off. The
+	// section decodes strictly, with its own errors: see SSHInvalid.
+	SSH *sshsection.Section `yaml:"-"`
+	// SSHInvalid is why the cluster's ssh section was refused, with its
+	// line; empty when it was read. One cluster's bad section leaves the
+	// other clusters of the file loading.
+	SSHInvalid string `yaml:"-"`
 }
 
 // SameAPI reports whether c and o reach the same API with the same
@@ -56,11 +59,19 @@ type Cluster struct {
 // not use.
 func (c Cluster) SameAPI(o Cluster) bool {
 	c.SSH, o.SSH = nil, nil
+	c.SSHInvalid, o.SSHInvalid = "", ""
 	return c == o
 }
 
 type configFile struct {
-	Clusters []Cluster `yaml:"clusters"`
+	Clusters []clusterEntry `yaml:"clusters"`
+}
+
+// clusterEntry is a cluster as the file holds it: its ssh section is kept
+// as YAML and decoded on its own, so that its error stays the cluster's.
+type clusterEntry struct {
+	Cluster `yaml:",inline"`
+	SSH     yaml.Node `yaml:"ssh"`
 }
 
 // ExpandPath resolves a leading ~ to the user's home directory.
@@ -95,8 +106,17 @@ func LoadFile(path string) ([]Cluster, error) {
 	}
 
 	seen := make(map[string]struct{}, len(cfg.Clusters))
+	clusters := make([]Cluster, len(cfg.Clusters))
 	for i := range cfg.Clusters {
-		c := &cfg.Clusters[i]
+		c := &clusters[i]
+		*c = cfg.Clusters[i].Cluster
+		if node := &cfg.Clusters[i].SSH; node.Kind != 0 {
+			section, err := sshsection.Decode(node)
+			if err != nil {
+				c.SSHInvalid = fmt.Sprintf("%s: clusters[%d]: %v", filepath.Base(path), i, err)
+			}
+			c.SSH = section
+		}
 		if err := c.validate(); err != nil {
 			return nil, fmt.Errorf("%s: clusters[%d]: %w", path, i, err)
 		}
@@ -108,7 +128,7 @@ func LoadFile(path string) ([]Cluster, error) {
 			c.Name = c.ID
 		}
 	}
-	return cfg.Clusters, nil
+	return clusters, nil
 }
 
 // FindCluster loads path and returns the cluster with the given ID.

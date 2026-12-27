@@ -9,6 +9,8 @@ import (
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
+	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
+
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
@@ -116,10 +118,10 @@ func sshAction(ctx context.Context, _ *proxmox.Client, request resourcev2.Action
 
 // stateValue is the answer of the state and check actions. A failure to
 // reach the node is part of the state, not an error of the action.
-func stateValue(m *nodeaccess.Manager, state nodeaccess.NodeState, err error) (resourcev2.Value, error) {
-	var failure *nodeaccess.Error
+func stateValue(m *nodeaccess.Access, state sshaccess.NodeState, err error) (resourcev2.Value, error) {
+	var failure *sshaccess.Error
 	switch {
-	case errors.As(err, &failure) && failure.Class == nodeaccess.ClassNotConfigured:
+	case errors.As(err, &failure) && failure.Class == sshaccess.ClassNotConfigured:
 		return resourcev2.ValueFromNative(map[string]any{"configured": false, "failure": failureValue(failure)})
 	case err != nil:
 		return resourcev2.Value{}, operationError(err)
@@ -151,7 +153,7 @@ func stateValue(m *nodeaccess.Manager, state nodeaccess.NodeState, err error) (r
 	return resourcev2.ValueFromNative(out)
 }
 
-func failureValue(e *nodeaccess.Error) map[string]any {
+func failureValue(e *sshaccess.Error) map[string]any {
 	out := map[string]any{"class": string(e.Class), "title": e.Title, "message": e.Message, "suggestion": e.Suggestion, "retryable": e.Retryable}
 	if e.HostKey != nil {
 		out["hostKey"] = hostKeyValue(e.HostKey)
@@ -159,7 +161,7 @@ func failureValue(e *nodeaccess.Error) map[string]any {
 	return out
 }
 
-func hostKeyValue(k *nodeaccess.HostKey) map[string]any {
+func hostKeyValue(k *sshaccess.HostKey) map[string]any {
 	return map[string]any{
 		"node": k.Node, "hop": k.Hop, "jump": k.Jump, "host": k.Host, "address": k.Address,
 		"algorithm": k.Algorithm, "fingerprint": k.Fingerprint, "knownHostsFile": k.KnownHostsFile,
@@ -169,23 +171,23 @@ func hostKeyValue(k *nodeaccess.HostKey) map[string]any {
 
 // operationError words a node access failure for the host.
 func operationError(err error) error {
-	var failure *nodeaccess.Error
+	var failure *sshaccess.Error
 	if !errors.As(err, &failure) {
 		return err
 	}
 	code := "UNAVAILABLE"
 	switch failure.Class {
-	case nodeaccess.ClassNotConfigured:
+	case sshaccess.ClassNotConfigured:
 		code = "UNSUPPORTED"
-	case nodeaccess.ClassClosed:
+	case sshaccess.ClassClosed:
 		code = "CONNECTION_NOT_STARTED"
-	case nodeaccess.ClassNoApproval:
+	case sshaccess.ClassNoApproval:
 		code = "CONFLICT"
-	case nodeaccess.ClassInvalidNode:
+	case sshaccess.ClassInvalidNode:
 		code = "INVALID_REQUEST"
-	case nodeaccess.ClassUnknownNode:
+	case sshaccess.ClassUnknownNode:
 		code = "NOT_FOUND"
-	case nodeaccess.ClassLocalFile, nodeaccess.ClassApprovalFailed, nodeaccess.ClassConfig:
+	case sshaccess.ClassLocalFile, sshaccess.ClassApprovalFailed, sshaccess.ClassConfig:
 		code = "PROVIDER_ERROR"
 	}
 	out := &resourcev2.ResourceOperationError{Err: err, Code: code, Title: failure.Title, Message: failure.Message}

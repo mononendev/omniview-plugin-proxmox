@@ -21,7 +21,7 @@ import (
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 // body is a resource body as the host passes it.
@@ -148,7 +148,7 @@ func stoppedWithExecError(t *testing.T, s *session) *sdkexec.ExecError {
 }
 
 // noManagers is a plugin whose connections have no SSH state.
-func noManagers(*types.PluginContext) (*nodeaccess.Manager, bool) { return nil, false }
+func noManagers(*types.PluginContext) (*nodeaccess.Access, bool) { return nil, false }
 
 // handlerFor returns the termproxy shell of key: a node or container
 // session names mode termproxy, as the UI's Console (API) item does.

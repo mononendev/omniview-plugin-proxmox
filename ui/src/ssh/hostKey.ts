@@ -32,7 +32,7 @@ export type SSHEndpoint = {
   readonly host: string;
   readonly port: number;
   readonly user: string;
-  /** Where the address came from (`ssh_config`, `clusters.yaml`, `cluster status`, `API URL`, `node name`) and the same in words. */
+  /** Where the address came from (`ssh_config`, `ssh section`, `cluster status`, `API URL`, `node name`) and the same in words. */
   readonly source: string;
   readonly detail: string;
   /** Why an earlier source gave nothing, such as a missing privilege. */
