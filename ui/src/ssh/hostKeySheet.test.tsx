@@ -111,4 +111,18 @@ describe('the SSH host key dialog', () => {
     expect(await screen.findByText(/^On a local login on the jump host root@192\.0\.2\.1:22, run ssh-keygen/)).toBeInTheDocument();
     expect(screen.queryByText(/Console \(API\)/)).not.toBeInTheDocument();
   });
+
+  it('shows the broker state and why it did not start, which only the backend words', async () => {
+    const failed = { ...idle, broker: { state: 'failed', version: '', failure: { class: 'broker_start_failed', title: 'Broker did not start', message: 'Starting the broker on pve1 failed while uploading the broker.', suggestion: 'Check /tmp.' } } };
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer(failed));
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    expect(await screen.findByText('Did not start')).toBeInTheDocument();
+    expect(screen.getByText(/Broker did not start: Starting the broker on pve1 failed while uploading the broker\.: Check \/tmp\./)).toBeInTheDocument();
+  });
+
+  it('says the broker is off when the answer has no broker', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer(idle));
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    expect(await screen.findByText('Off (ssh.broker.enabled is not set)')).toBeInTheDocument();
+  });
 });

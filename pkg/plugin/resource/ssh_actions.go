@@ -150,7 +150,20 @@ func stateValue(m *nodeaccess.Access, state sshaccess.NodeState, err error) (res
 	if state.HostKey != nil {
 		out["hostKey"] = hostKeyValue(state.HostKey)
 	}
+	out["broker"] = brokerValue(m.Brokers.Status(state.Node))
 	return resourcev2.ValueFromNative(out)
+}
+
+// brokerValue is the state of the node's broker. It starts nothing.
+func brokerValue(status nodeaccess.BrokerStatus) map[string]any {
+	out := map[string]any{"state": string(status.State), "version": status.Version}
+	if !status.Since.IsZero() {
+		out["since"] = status.Since.UTC().Format(time.RFC3339)
+	}
+	if status.Failure != nil {
+		out["failure"] = failureValue(status.Failure)
+	}
+	return out
 }
 
 func failureValue(e *sshaccess.Error) map[string]any {

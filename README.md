@@ -173,6 +173,36 @@ dialog shows the account, address and known-hosts file it uses. An error about a
 names it with its path, because the `chmod` that fixes it needs the path; an error about an encrypted
 key, a missing key file or a missing `ssh_config` names only the file name.
 
+#### Systems broker
+
+The systems broker is a small read-only Linux program that reads live data the API does not give
+(the plugin's live views and metrics use it). It runs on a node only when the cluster's `ssh` section
+turns it on, because it means running a program there:
+
+```yaml
+    ssh:
+      user: root
+      broker:
+        enabled: true               # default false
+```
+
+- **Starting and stopping.** The plugin uploads the broker over the node's SSH connection the first
+  time a view needs it, and runs it in a private directory until no view has used it for 5 minutes,
+  the SSH connection ends, or the connection to the cluster stops. Then it ends, and its directory is
+  removed.
+- **What it may read.** The broker gets read-only grants: device details, drive topology, and the
+  detail, open files, threads and service membership of processes. It gets no control of services
+  or processes, no file browsing roots, no package authority, no enclosure commands, and no cache
+  on the node.
+- **Limits.** At most 8 brokers run in one cluster, and at most 3 start at once.
+- **State.** The node's **SSH host key** dialog shows the broker's state: off, not bundled,
+  not running, starting, running, did not start (and why) or stopped.
+- **Failures.** A broker that fails or is stopped affects only the views that need it, never the API
+  features.
+
+The broker is built into the plugin (`linux/amd64`, version-locked to the plugin) and is never
+downloaded. A build without it, such as a plain `go build`, says "not bundled".
+
 ### 4. Check the token from the Omniview machine
 
 Keep the single quotes; `!` in double quotes triggers shell history expansion.
@@ -400,8 +430,15 @@ Measurements do not include resource identifiers, request bodies, credentials, o
 make init       # pnpm install
 make test       # go test + UI typecheck and tests
 make build      # build/bin/plugin and ui/dist
+make broker     # pkg/broker/embedded: the linux/amd64 systems broker of the pinned module version
 make package    # dist/proxmox-<os>_<arch>.tar.gz, made with `ov plugin pack` and checked with `ov plugin verify`
 ```
+
+`make broker` builds the broker from the source of the `github.com/omniviewdev/systems-broker`
+version that `go.mod` pins, taken from the module cache, with the exact Go version that module
+names; it stops if the Go version differs. It writes the binary and its manifest to
+`pkg/broker/embedded/` (ignored by git), and `make package` runs it first. The tests check that an
+embedded broker is the pinned version and speaks the client's wire version.
 
 ### Development workspace
 

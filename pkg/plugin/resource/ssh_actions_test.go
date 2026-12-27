@@ -71,6 +71,9 @@ func TestSSHActionsApproveAHostKeyThroughState(t *testing.T) {
 	if err != nil || state["state"] != "idle" || state["configured"] != true || srv.Accepted() != 0 {
 		t.Fatalf("state = %v, %v (accepted %d)", state, err, srv.Accepted())
 	}
+	if broker, _ := state["broker"].(map[string]any); broker["state"] != string(nodeaccess.BrokerOff) {
+		t.Fatalf("broker = %v", state["broker"])
+	}
 	endpoint, _ := state["endpoint"].(map[string]any)
 	if endpoint["host"] != "127.0.0.1" || endpoint["source"] != sshaccess.SourceConfig || endpoint["user"] != "root" {
 		t.Fatalf("endpoint = %v", endpoint)

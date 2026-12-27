@@ -11,7 +11,7 @@ override export GOFLAGS :=
 HOST_PLATFORM := $(shell go env GOOS)_$(shell go env GOARCH)
 BUILD_PLATFORMS := $(sort $(PLATFORMS) $(HOST_PLATFORM))
 
-.PHONY: init build build-go build-ui test package clean
+.PHONY: init build build-go build-ui broker test package clean
 
 init:
 	cd ui && pnpm install --frozen-lockfile
@@ -25,6 +25,11 @@ build-ui: init
 
 build: build-go build-ui
 
+# Builds the linux/amd64 systems broker the plugin embeds, from the pinned
+# module source; see scripts/broker.sh. Without it the broker is "not bundled".
+broker:
+	bash scripts/broker.sh
+
 test:
 	go test ./...
 	cd ui && pnpm typecheck
@@ -32,7 +37,7 @@ test:
 
 # Produces dist/<id>-<os>_<arch>.tar.gz, the names publish-plugin-action uploads.
 # The UI build (omniviewBundleV1) writes ui/dist/ui-facts.json, which `ov plugin pack` reads.
-package: build-ui
+package: build-ui broker
 	rm -rf dist build/release
 	@set -eu; for platform in $(BUILD_PLATFORMS); do \
 		goos=$${platform%_*}; goarch=$${platform#*_}; \
@@ -46,3 +51,4 @@ package: build-ui
 
 clean:
 	rm -rf build dist ui/dist
+	find pkg/broker/embedded -mindepth 1 ! -name .gitkeep -delete

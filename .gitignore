@@ -5,3 +5,5 @@ go.work.sum
 /dist/
 node_modules/
 ui/dist/
+/pkg/broker/embedded/*
+!/pkg/broker/embedded/.gitkeep

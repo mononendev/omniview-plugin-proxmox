@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { PLUGIN_ID } from '../constants';
 import type { Entry } from '../data/entries';
 
-import { compareText, endpointText, REFUSED_CLASSES, sshStateOf, STATE_LABELS, type OfferedKey, type SSHState } from './hostKey';
+import { BROKER_LABELS, compareText, endpointText, REFUSED_CLASSES, sshStateOf, STATE_LABELS, type OfferedKey, type SSHState } from './hostKey';
 
 export type HostKeySheetProps = {
   readonly entry: Entry;
@@ -86,6 +86,8 @@ export function HostKeySheet({ entry, onClose }: HostKeySheetProps) {
       { label: 'Address from', value: ssh.endpoint?.detail },
       ...(ssh.endpoint !== undefined && ssh.endpoint.jumps.length > 0 ? [{ label: 'Through', value: ssh.endpoint.jumps.join(' → '), mono: true }] : []),
       ...(ssh.sessions > 0 ? [{ label: 'Shells', value: String(ssh.sessions) }] : []),
+      { label: 'Broker', value: [BROKER_LABELS[ssh.broker.state] ?? ssh.broker.state, ssh.broker.version].filter(Boolean).join(', ') },
+      ...(ssh.broker.failure === undefined ? [] : [{ label: 'Broker problem', value: [ssh.broker.failure.title, ssh.broker.failure.message, ssh.broker.failure.suggestion].filter(Boolean).join(': ') }]),
     ];
     const shown = pending ?? refused?.hostKey;
     body = (

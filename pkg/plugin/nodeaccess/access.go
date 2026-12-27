@@ -22,6 +22,8 @@ type Access struct {
 
 	// Section is the cluster's ssh section; nil means SSH is off.
 	Section *sshsection.Section
+	// Brokers runs the broker on the nodes; nil unless ssh.broker.enabled.
+	Brokers *Brokers
 }
 
 // StatusSource reads node addresses from the Proxmox VE API.
@@ -48,7 +50,17 @@ func New(cluster string, section *sshsection.Section, api StatusSource) (*Access
 	if err != nil {
 		return nil, err
 	}
-	return &Access{Manager: m, Section: section}, nil
+	a := &Access{Manager: m, Section: section}
+	if section != nil && section.Broker.Enabled {
+		a.Brokers = newBrokers(cluster, section, m, logging.Default().Named("proxmox.broker").With(logging.String("cluster_id", cluster)))
+	}
+	return a, nil
+}
+
+// Close stops the connection's brokers, then its SSH connections.
+func (a *Access) Close() {
+	a.Brokers.Close()
+	a.Manager.Close()
 }
 
 // Configured reports whether the cluster has an ssh section.

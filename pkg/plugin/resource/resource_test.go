@@ -92,6 +92,9 @@ clusters:
 		if got := [2]any{c.Data[dataSSH], c.Data[dataShell]}; got != want[c.ID] {
 			t.Errorf("%s: ssh data = %v, want %v", c.ID, got, want[c.ID])
 		}
+		if c.Data[dataBroker] != false {
+			t.Errorf("%s: broker enabled without ssh.broker", c.ID)
+		}
 		for k, v := range c.Data {
 			if s, _ := v.(string); strings.Contains(s, "-path") || strings.Contains(s, "sshaccount") || strings.Contains(s, "10.9.9.9") {
 				t.Errorf("%s: Connection.Data[%q] = %q", c.ID, k, s)

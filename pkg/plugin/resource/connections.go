@@ -40,8 +40,10 @@ const (
 	// dataSSH says whether the cluster has an ssh section, and dataShell is
 	// the shell mode its Shell button opens. Connection data holds no SSH
 	// path, user or key; the node's SSH actions show what one node uses.
-	dataSSH   = "ssh_enabled"
-	dataShell = "shell_default"
+	dataSSH = "ssh_enabled"
+	// dataBroker says whether the cluster lets the plugin run the broker.
+	dataBroker = "broker_enabled"
+	dataShell  = "shell_default"
 )
 
 // lifecycle owns one API client per started connection. Starting a
@@ -179,6 +181,7 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 					dataInsecure:   c.InsecureSkipVerify,
 					dataConfigFile: file,
 					dataSSH:        c.SSH != nil,
+					dataBroker:     c.SSH != nil && c.SSH.Broker.Enabled,
 					dataShell:      shellDefault(c.SSH),
 				},
 			})

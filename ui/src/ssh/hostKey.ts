@@ -51,7 +51,15 @@ export type SSHState =
       readonly failure?: SSHFailure | undefined;
       /** The offered key that waits for the person's approval. */
       readonly hostKey?: OfferedKey | undefined;
+      readonly broker: BrokerStatus;
     };
+
+/** The node's broker: off unless the cluster's ssh section enables it. */
+export type BrokerStatus = {
+  readonly state: string;
+  readonly version: string;
+  readonly failure?: SSHFailure | undefined;
+};
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
@@ -106,8 +114,25 @@ export function sshStateOf(answer: unknown): SSHState {
     endpoint: endpointOf(state.endpoint),
     failure: failureOf(state.failure),
     hostKey: offeredKeyOf(state.hostKey),
+    broker: brokerOf(state.broker),
   };
 }
+
+function brokerOf(value: unknown): BrokerStatus {
+  const broker = object(value) ?? {};
+  return { state: text(broker.state) || 'off', version: text(broker.version), failure: failureOf(broker.failure) };
+}
+
+/** The words for each state of a node's broker. */
+export const BROKER_LABELS: Readonly<Record<string, string>> = {
+  off: 'Off (ssh.broker.enabled is not set)',
+  not_bundled: 'Not bundled in this build of the plugin',
+  idle: 'Not running; starts when a view needs it',
+  starting: 'Starting',
+  ready: 'Running',
+  failed: 'Did not start',
+  lost: 'Stopped',
+};
 
 /** The words for each state of a node's SSH connection. */
 export const STATE_LABELS: Readonly<Record<string, string>> = {
