@@ -141,9 +141,16 @@ export function threadsOf(value: unknown): { readonly note?: string | undefined;
 }
 
 /** Why there are no rows: the broker is off, not bundled or did not start. */
-export function unavailableOf(answer: unknown): { readonly state: string; readonly title: string; readonly message: string } | undefined {
+export function unavailableOf(answer: unknown): { readonly state: string; readonly title: string; readonly message: string; readonly needsRetry: boolean; readonly retryAt?: string | undefined } | undefined {
   const a = object(answer);
   if (a.available === true) return undefined;
   const failure = object(a.failure);
-  return { state: text(object(a.broker).state) || 'off', title: text(failure.title) || 'No host view', message: [text(failure.message), text(failure.suggestion)].filter(Boolean).join(' ') };
+  const broker = object(a.broker);
+  return {
+    state: text(broker.state) || 'off',
+    title: text(failure.title) || 'No host view',
+    message: [text(failure.message), text(failure.suggestion)].filter(Boolean).join(' '),
+    needsRetry: broker.needsRetry === true,
+    retryAt: optionalText(broker.retryAt),
+  };
 }

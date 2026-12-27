@@ -1,6 +1,7 @@
 package hostview
 
 import (
+	"strings"
 	"testing"
 
 	v1 "github.com/omniviewdev/systems-broker/api/v1"
@@ -106,5 +107,14 @@ func TestASlotNamesItsShelf(t *testing.T) {
 	got := slotValue(s, &v1.Enclosure{Vendor: &vendor, Product: &product, LogicalIdentifier: &id})
 	if got["shelf"] != "LSI SAS2X36 500a" || got["slot"] != int64(4) || got["label"] != "Slot 04" || got["evidence"] != "enclosure" {
 		t.Fatalf("slot %v", got)
+	}
+}
+
+// Text from the node is cleaned and bounded before a person sees it.
+func TestRowsHoldCleanBoundedText(t *testing.T) {
+	p := &v1.Process{Ref: &v1.ProcessRef{Pid: 1, StartToken: 1}, Name: "x\x1b[2Jy\u202e", Arguments: []string{strings.Repeat("a", 10000)}}
+	row := processRow(p, true)
+	if row["name"] != "x[2Jy" || len([]rune(row["commandLine"].(string))) > maxCommandLine {
+		t.Fatalf("row %v", row["name"])
 	}
 }

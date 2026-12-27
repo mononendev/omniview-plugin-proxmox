@@ -20,6 +20,8 @@ import (
 
 	v1 "github.com/omniviewdev/systems-broker/api/v1"
 	"github.com/omniviewdev/systems-broker/pkg/client"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodetext"
 )
 
 // Guest is a Proxmox VE guest on the node: qemu or lxc, and its vmid.
@@ -94,11 +96,18 @@ func VMIDOfVolume(dm, zvol string) (int, bool) {
 	return 0, false
 }
 
-// Bounds of one view.
+// Bounds of one view, and of the node's text in it.
 const (
-	pageRecords = 1000
-	maxPages    = 32
+	pageRecords    = 1000
+	maxPages       = 32
+	maxName        = 256
+	maxText        = 1024
+	maxCommandLine = 4096
 )
+
+// name and text are the node's words, cleaned and bounded.
+func name(s string) string { return nodetext.Clean(s, maxName) }
+func text(s string) string { return nodetext.Clean(s, maxText) }
 
 // ErrTooMany is a view whose rows do not fit its bound.
 var ErrTooMany = errors.New("hostview: the node has more rows than a view shows")
@@ -143,7 +152,7 @@ func processKey(ref *v1.ProcessRef) string {
 func processRow(p *v1.Process, commandLines bool) map[string]any {
 	row := map[string]any{
 		"id": processKey(p.GetRef()), "pid": int64(p.GetRef().GetPid()), "startToken": strconv.FormatUint(p.GetRef().GetStartToken(), 10),
-		"parentPid": int64(p.GetParentPid()), "name": p.GetName(), "state": p.GetState(), "user": p.GetUserId(),
+		"parentPid": int64(p.GetParentPid()), "name": name(p.GetName()), "state": name(p.GetState()), "user": name(p.GetUserId()),
 	}
 	if p.RssBytes != nil {
 		row["rssBytes"] = int64(p.GetRssBytes())
@@ -158,13 +167,13 @@ func processRow(p *v1.Process, commandLines bool) map[string]any {
 		row["started"] = time.Unix(0, p.GetStartUnixNano()).UTC().Format(time.RFC3339)
 	}
 	if cgroup := strings.TrimPrefix(p.GetCgroup(), "0::"); cgroup != "" {
-		row["group"] = cgroup
+		row["group"] = text(cgroup)
 	}
 	if guest, ok := GuestOfGroup(p.GetCgroup()); ok {
 		row["guest"] = guest.Value()
 	}
 	if commandLines && len(p.GetArguments()) != 0 {
-		row["commandLine"] = strings.Join(p.GetArguments(), " ")
+		row["commandLine"] = nodetext.Clean(strings.Join(p.GetArguments(), " "), maxCommandLine)
 	}
 	return row
 }
@@ -197,8 +206,8 @@ func Services(ctx context.Context, c *client.Client) (map[string]any, error) {
 			continue
 		}
 		row := map[string]any{
-			"name": s.GetName(), "description": s.GetDescription(), "load": s.GetLoadState(),
-			"active": s.GetActiveState(), "sub": s.GetSubState(),
+			"name": name(s.GetName()), "description": text(s.GetDescription()), "load": name(s.GetLoadState()),
+			"active": name(s.GetActiveState()), "sub": name(s.GetSubState()),
 		}
 		if s.GetMainPid() != 0 {
 			row["mainPid"] = int64(s.GetMainPid())
@@ -239,7 +248,7 @@ func Sockets(ctx context.Context, c *client.Client) (map[string]any, error) {
 			owner := map[string]any{"pid": int64(ref.GetPid())}
 			// The owner is named only when the process read has the same lifetime.
 			if p, ok := byKey[processKey(ref)]; ok {
-				owner["name"] = p.GetName()
+				owner["name"] = name(p.GetName())
 				if guest, ok := GuestOfGroup(p.GetCgroup()); ok {
 					owner["guest"] = guest.Value()
 				}
@@ -247,9 +256,9 @@ func Sockets(ctx context.Context, c *client.Client) (map[string]any, error) {
 			owners = append(owners, owner)
 		}
 		rows = append(rows, map[string]any{
-			"id": r.GetId(), "protocol": s.GetProtocol(), "family": s.GetFamily(),
+			"id": text(r.GetId()), "protocol": name(s.GetProtocol()), "family": name(s.GetFamily()),
 			"local": endpoint(s.GetLocalAddress(), s.GetLocalPort()), "remote": endpoint(s.GetRemoteAddress(), s.GetRemotePort()),
-			"state": s.GetState(), "owners": owners, "ownershipComplete": s.GetOwnershipComplete(),
+			"state": name(s.GetState()), "owners": owners, "ownershipComplete": s.GetOwnershipComplete(),
 		})
 	}
 	return answer(meta, map[string]any{"sockets": rows}), nil
@@ -259,7 +268,7 @@ func endpoint(address string, port uint32) string {
 	if strings.Contains(address, ":") {
 		address = "[" + address + "]"
 	}
-	return address + ":" + strconv.FormatUint(uint64(port), 10)
+	return name(address) + ":" + strconv.FormatUint(uint64(port), 10)
 }
 
 // Drives are the node's block devices with their drive, its shelf and slot
@@ -283,21 +292,21 @@ func Drives(ctx context.Context, c *client.Client) (map[string]any, error) {
 	}
 	rows := []any{}
 	for _, d := range topology.Disks {
-		row := map[string]any{"name": d.GetName(), "virtual": d.GetVirtualDevice(), "removable": d.GetRemovable()}
+		row := map[string]any{"name": name(d.GetName()), "virtual": d.GetVirtualDevice(), "removable": d.GetRemovable()}
 		if d.SizeBytes != nil {
 			row["sizeBytes"] = int64(d.GetSizeBytes())
 		}
 		if d.ByPath != nil {
-			row["path"] = d.GetByPath()
+			row["path"] = text(d.GetByPath())
 		}
 		if d.DeviceMapperName != nil {
-			row["volume"] = d.GetDeviceMapperName()
+			row["volume"] = text(d.GetDeviceMapperName())
 		}
 		if d.ZvolName != nil {
-			row["volume"] = d.GetZvolName()
+			row["volume"] = text(d.GetZvolName())
 		}
 		if len(d.GetHolders()) != 0 {
-			row["holders"] = strings.Join(d.GetHolders(), ", ")
+			row["holders"] = text(strings.Join(d.GetHolders(), ", "))
 		}
 		if vmid, ok := VMIDOfVolume(d.GetDeviceMapperName(), d.GetZvolName()); ok {
 			row["vmid"] = int64(vmid)
@@ -319,10 +328,10 @@ func Drives(ctx context.Context, c *client.Client) (map[string]any, error) {
 }
 
 func driveValue(d *v1.DriveRef) map[string]any {
-	out := map[string]any{"key": d.GetKey(), "transport": enumWord(d.GetTransport().String(), "DRIVE_TRANSPORT_")}
+	out := map[string]any{"key": name(d.GetKey()), "transport": enumWord(d.GetTransport().String(), "DRIVE_TRANSPORT_")}
 	for key, value := range map[string]*string{"serial": d.Serial, "model": d.Model, "vendor": d.Vendor, "wwn": d.Wwn} {
 		if value != nil {
-			out[key] = *value
+			out[key] = name(*value)
 		}
 	}
 	return out
@@ -336,14 +345,14 @@ func slotValue(s *v1.DriveSlot, e *v1.Enclosure) map[string]any {
 		out["slot"] = int64(s.GetSlotNumber())
 	}
 	if s.Label != nil {
-		out["label"] = s.GetLabel()
+		out["label"] = name(s.GetLabel())
 	}
 	if e != nil {
 		shelf := strings.TrimSpace(e.GetVendor() + " " + e.GetProduct())
 		if e.LogicalIdentifier != nil {
 			shelf = strings.TrimSpace(shelf + " " + strconv.FormatUint(e.GetLogicalIdentifier(), 16))
 		}
-		out["shelf"] = shelf
+		out["shelf"] = name(shelf)
 	}
 	if s.GetPredictedFailure() || s.GetFaultSensed() {
 		out["fault"] = true
@@ -370,12 +379,12 @@ func Interfaces(ctx context.Context, c *client.Client) ([]map[string]any, error)
 		if i == nil {
 			continue
 		}
-		row := map[string]any{"name": i.GetName(), "up": i.GetUp(), "rxBytes": int64(i.GetRxBytes()), "txBytes": int64(i.GetTxBytes())}
+		row := map[string]any{"name": name(i.GetName()), "up": i.GetUp(), "rxBytes": int64(i.GetRxBytes()), "txBytes": int64(i.GetTxBytes())}
 		if bridge := names[i.GetMasterIndex()]; i.GetMasterIndex() != 0 && bridge != "" {
-			row["bridge"] = bridge
+			row["bridge"] = name(bridge)
 		}
 		if i.GetHardwareAddress() != "" {
-			row["mac"] = i.GetHardwareAddress()
+			row["mac"] = name(i.GetHardwareAddress())
 		}
 		if guest, device, ok := GuestOfInterface(i.GetName()); ok {
 			row["guest"], row["device"] = guest.Value(), "net"+strconv.Itoa(device)
@@ -393,7 +402,7 @@ func answer(meta *v1.Metadata, out map[string]any) map[string]any {
 	if len(meta.GetLimitations()) != 0 {
 		limitations := make([]any, len(meta.GetLimitations()))
 		for i, l := range meta.GetLimitations() {
-			limitations[i] = l
+			limitations[i] = text(l)
 		}
 		out["limitations"] = limitations
 	}

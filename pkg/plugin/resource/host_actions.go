@@ -62,6 +62,15 @@ func nodeHostRead(ctx context.Context, connection, node, action string) (resourc
 	})
 }
 
+// guestBrokerRetry is broker-retry for the node a guest runs on.
+func (k *kind) guestBrokerRetry(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+	g, _, err := k.guestOnNode(ctx, client, request)
+	if err != nil {
+		return resourcev2.Value{}, err
+	}
+	return brokerRetry(request.Route.Connection, g.Node)
+}
+
 // guestHostView is the Host view of a guest on its node.
 func (k *kind) guestHostView(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
 	g, vmid, err := k.guestOnNode(ctx, client, request)

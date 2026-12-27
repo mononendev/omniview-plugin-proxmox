@@ -34,6 +34,12 @@ const (
 	brokerStartTimeout = 2 * time.Minute
 )
 
+// brokerRetryDelays are the waits after one, two, three and more failed
+// starts in a row before a view may start the broker again. A start that a
+// retry would only repeat (a refused login or key, a failed upload) waits for
+// the person's Retry instead.
+var brokerRetryDelays = [...]time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute}
+
 // BrokerState is what a person sees of a node's broker.
 type BrokerState string
 
@@ -60,6 +66,11 @@ type BrokerStatus struct {
 	Since   time.Time
 	Version string
 	Failure *sshaccess.Error
+	// RetryAt is when a view may start the broker again after Failure.
+	RetryAt time.Time
+	// NeedsRetry: Failure would only repeat; nothing starts the broker until
+	// the person asks with Retry.
+	NeedsRetry bool
 }
 
 // BrokerClass values of the broker's own failures, next to sshaccess's.
@@ -115,6 +126,10 @@ type brokerNode struct {
 	current *brokerSession
 	start   *brokerStart
 	status  BrokerStatus
+	// failure is the last start's failure, kept until its retry time or the
+	// person's Retry; failures counts the failed starts in a row.
+	failure  error
+	failures int
 }
 
 type brokerSession struct {
@@ -133,6 +148,9 @@ type brokerSession struct {
 type brokerStart struct {
 	done chan struct{}
 	err  error
+	// cancel ends the start when its last waiting caller left.
+	cancel  context.CancelFunc
+	waiters int
 }
 
 // newBrokers builds the brokers of a cluster whose section enables them.
@@ -195,21 +213,29 @@ func (b *Brokers) Acquire(ctx context.Context, node string) (*BrokerLease, error
 		}
 		f := n.start
 		if f == nil {
+			if n.failure != nil && (n.status.NeedsRetry || b.now().Before(n.status.RetryAt)) {
+				return nil, n.failure
+			}
 			if err := b.makeRoom(n); err != nil {
 				return nil, err
 			}
 			f = b.begin(n)
 		}
+		f.waiters++
 		b.mu.Unlock()
 		select {
 		case <-f.done:
 		case <-ctx.Done():
 		}
 		b.mu.Lock()
+		f.waiters--
 		select {
 		case <-f.done:
 		default:
-			// The start goes on for the next caller; this one leaves.
+			// The start goes on while another caller waits for it.
+			if f.waiters == 0 {
+				f.cancel()
+			}
 			return nil, ctx.Err()
 		}
 		if f.err != nil {
@@ -232,6 +258,20 @@ func (b *Brokers) Status(node string) BrokerStatus {
 		return n.status
 	}
 	return BrokerStatus{State: BrokerIdle}
+}
+
+// Retry lets the next view start node's broker after a failed start, at
+// once: the person asked for it.
+func (b *Brokers) Retry(node string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n, ok := b.nodes[node]; ok && n.failure != nil {
+		n.failure, n.failures = nil, 0
+		n.status = BrokerStatus{State: BrokerIdle, Since: b.now()}
+	}
 }
 
 // Close stops every broker and start, and waits until they are gone.
@@ -294,10 +334,12 @@ func (b *Brokers) makeRoom(starting *brokerNode) error {
 
 // begin starts n's broker in the background. The caller holds b.mu.
 func (b *Brokers) begin(n *brokerNode) *brokerStart {
-	f := &brokerStart{done: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(b.ctx, brokerStartTimeout)
+	f := &brokerStart{done: make(chan struct{}), cancel: cancel}
 	n.start, n.status = f, BrokerStatus{State: BrokerStarting, Since: b.now()}
 	b.wg.Go(func() {
-		session, version, err := b.run(n.name)
+		defer cancel()
+		session, version, err := b.run(ctx, n.name)
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		defer close(f.done)
@@ -310,17 +352,14 @@ func (b *Brokers) begin(n *brokerNode) *brokerStart {
 		}
 		if err != nil {
 			f.err = err
-			failure, _ := errors.AsType[*sshaccess.Error](err)
-			n.status = BrokerStatus{State: BrokerFailed, Since: b.now(), Failure: failure}
-			if failure != nil && failure.Class == ClassBrokerNotBundled {
-				n.status.State = BrokerNotBundled
-			}
 			if b.closed || errors.Is(err, context.Canceled) {
 				n.status = BrokerStatus{State: BrokerIdle, Since: b.now()}
+				return
 			}
-			b.log.Warnw(b.ctx, "broker start failed", "node", n.name, "error_class", string(classOf(err)))
+			b.failed(n, err)
 			return
 		}
+		n.failure, n.failures = nil, 0
 		session.lastUsed = b.now()
 		n.current, n.status = session, BrokerStatus{State: BrokerReady, Since: b.now(), Version: version}
 		b.idleLater(n, session)
@@ -330,8 +369,50 @@ func (b *Brokers) begin(n *brokerNode) *brokerStart {
 	return f
 }
 
+// failed keeps a start's failure and when a view may start again. The
+// caller holds b.mu.
+func (b *Brokers) failed(n *brokerNode, err error) {
+	n.failures++
+	failure, _ := errors.AsType[*sshaccess.Error](err)
+	n.failure = err
+	n.status = BrokerStatus{State: BrokerFailed, Since: b.now(), Failure: failure, NeedsRetry: !passing(err)}
+	if !n.status.NeedsRetry {
+		n.status.RetryAt = b.now().Add(brokerRetryDelays[min(n.failures, len(brokerRetryDelays))-1])
+	}
+	if failure != nil && failure.Class == ClassBrokerNotBundled {
+		n.status.State = BrokerNotBundled
+	}
+	b.log.Warnw(b.ctx, "broker start failed", "node", n.name, "error_class", string(classOf(err)),
+		"needs_retry", n.status.NeedsRetry)
+}
+
+// passing reports whether a failed start may pass by itself: the network,
+// a busy node or a broker that did not come up. A refused login or host key,
+// a missing passphrase, a failed upload and every failure not known to pass
+// would only repeat, and wait for the person.
+func passing(err error) bool {
+	e, ok := errors.AsType[*sshaccess.Error](err)
+	if !ok {
+		return false
+	}
+	switch e.Class {
+	case sshaccess.ClassNetwork, sshaccess.ClassConnectionLost, sshaccess.ClassNotAnswering,
+		sshaccess.ClassSessionLimit, sshaccess.ClassTooManyNodes, ClassBrokerLimit:
+		return true
+	case ClassBrokerStart:
+		if _, refused := errors.AsType[*client.Error](err); refused {
+			return false
+		}
+		stage, ok := errors.AsType[*bootstrap.Error](err)
+		return !ok || stageWords(stage.Stage) != stageWords("upload")
+	default:
+		return false
+	}
+}
+
 // run starts the broker of node: an SSH lease, then the deployment over it.
-func (b *Brokers) run(node string) (*brokerSession, string, error) {
+// ctx bounds the start; it ends when the start's callers all left.
+func (b *Brokers) run(ctx context.Context, node string) (*brokerSession, string, error) {
 	if err := b.bundled(); err != nil {
 		return nil, "", notBundled(node, err)
 	}
@@ -340,25 +421,36 @@ func (b *Brokers) run(node string) (*brokerSession, string, error) {
 		defer func() { <-b.starts }()
 	case <-b.ctx.Done():
 		return nil, "", brokerClosed(node)
+	case <-ctx.Done():
+		return nil, "", context.Canceled
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, brokerStartTimeout)
-	defer cancel()
+	ended := func(err error) error {
+		switch {
+		case b.ctx.Err() != nil:
+			return brokerClosed(node)
+		case errors.Is(ctx.Err(), context.Canceled):
+			return context.Canceled
+		default:
+			return err
+		}
+	}
 	lease, err := b.ssh.Acquire(ctx, node)
 	if err != nil {
-		if b.ctx.Err() != nil {
-			return nil, "", brokerClosed(node)
-		}
-		return nil, "", err
+		return nil, "", ended(err)
 	}
+	// Until it is up, the broker ends with the start: at its deadline, or
+	// when its callers all left.
 	life, stop := context.WithCancel(b.ctx)
+	unlink := context.AfterFunc(ctx, stop)
 	conn, version, err := b.open(ctx, life, node, lease)
+	if err == nil && !unlink() {
+		conn.Close()
+		err = ctx.Err()
+	}
 	if err != nil {
 		stop()
 		lease.Release()
-		if b.ctx.Err() != nil {
-			return nil, "", brokerClosed(node)
-		}
-		return nil, "", err
+		return nil, "", ended(err)
 	}
 	return &brokerSession{conn: conn, lease: lease, cancel: stop}, version, nil
 }
@@ -431,10 +523,9 @@ func (b *Brokers) idleLater(n *brokerNode, s *brokerSession) {
 	})
 }
 
-func bundledBroker() error {
-	_, err := broker.Load()
-	return err
-}
+// bundledBroker reports whether this build has the broker. It writes
+// nothing: only a start writes the broker to the cache.
+func bundledBroker() error { return broker.Bundled() }
 
 // ownerID names this plugin's broker sessions of one cluster, node and
 // account on the node, so that bootstrap's cleanup of stale sessions never
@@ -444,9 +535,23 @@ func ownerID(cluster, node, user string) string {
 	return "omniview-proxmox-" + hex.EncodeToString(digest[:12])
 }
 
+// grantSet is the broker's optional read authority.
+type grantSet struct{ ProcessInventory, DriveTopology bool }
+
+// brokerGrants are the only grants the broker gets, each for the view that
+// reads it:
+//   - ProcessInventory: the threads of a VM's QEMU process (Host view of a
+//     VM), read for the one process the view names;
+//   - DriveTopology: drives with serial, WWN, shelf and slot (Disks and
+//     drives of a node, volumes in the Host view).
+//
+// Live values, processes, services, sockets and interfaces need no grant.
+var brokerGrants = grantSet{ProcessInventory: true, DriveTopology: true}
+
 // openBroker deploys the bundled broker over lease's SSH client and dials it.
-// The broker is read-only: it gets no filesystem roots, no service or
-// process control, no package authority and no remote cache.
+// The broker is read-only: it gets brokerGrants and nothing else: no
+// filesystem roots, no service or process control, no package authority and
+// no remote cache.
 func openBroker(ctx, life context.Context, node, owner string, lease *sshaccess.Lease) (brokerConn, string, error) {
 	bundle, err := broker.Load()
 	if err != nil {
@@ -462,11 +567,8 @@ func openBroker(ctx, life context.Context, node, owner string, lease *sshaccess.
 		ExpectedOS:            broker.Platform,
 		ExpectedArch:          broker.Arch,
 		OwnerID:               owner,
-		AllowDeviceDetails:    true,
-		AllowDriveTopology:    true,
-		AllowProcessDetail:    true,
-		AllowProcessInventory: true,
-		AllowServiceProcesses: true,
+		AllowProcessInventory: brokerGrants.ProcessInventory,
+		AllowDriveTopology:    brokerGrants.DriveTopology,
 	})
 	if err != nil {
 		return nil, "", startFailure(node, err)

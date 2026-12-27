@@ -184,16 +184,31 @@ turns it on, because it means running a program there:
       user: root
       broker:
         enabled: true               # default false
+        command_lines: false        # default false: show people the command lines of processes
 ```
 
-- **Starting and stopping.** The plugin uploads the broker over the node's SSH connection the first
-  time a view needs it, and runs it in a private directory until no view has used it for 5 minutes,
-  the SSH connection ends, or the connection to the cluster stops. Then it ends, and its directory is
-  removed.
-- **What it may read.** The broker gets read-only grants: device details, drive topology, and the
-  detail, open files, threads and service membership of processes. It gets no control of services
-  or processes, no file browsing roots, no package authority, no enclosure commands, and no cache
-  on the node.
+- **What runs on the node.** The plugin uploads one file, the broker, over the node's SSH
+  connection to a private directory in `/tmp` or the account's home directory, checks its SHA-256
+  there, and runs it as the SSH account. The upload uses the account's shell and standard tools
+  such as `uname` and `timeout`; the broker reads `/proc`, `/sys` and systemd over D-Bus.
+- **Starting and stopping.** The broker starts the first time a view needs it and runs until no view
+  has used it for 5 minutes, the SSH connection ends, or the connection to the cluster stops. Then it
+  ends, and its directory is removed. A start whose views were all closed is ended at once.
+- **Failed starts.** A start that may pass by itself (the network, a busy node) is tried again only
+  after 5 s, 15 s, 1 minute, then every 5 minutes, however often a view asks. A refused login, a
+  refused or changed host key, a missing passphrase and a failed upload are never tried again by
+  themselves: the view shows the reason and a **Try again** button, so an open tab cannot lock the
+  account out (fail2ban).
+- **What it may read.** Besides what every account may read, the broker gets two read-only grants,
+  each for one view: process inventory, for the threads of a VM's QEMU process in its **Host view**,
+  and drive topology, for drives with serial number, WWN, shelf and slot. It gets no control of
+  services or processes, no file browsing roots, no package authority, no enclosure commands, and
+  no cache on the node.
+- **Root and the API token.** With `user: root` the broker sees what the read-only API token cannot:
+  every process of the node and of its containers with its user, memory and control group, every
+  socket and its owner, systemd services, drive serial numbers and WWNs, and, with
+  `command_lines: true`, command lines, which can hold passwords and tokens. Use an account with
+  less access when the views need not show all of it.
 - **Limits.** At most 8 brokers run in one cluster, and at most 3 start at once.
 - **State.** The node's **SSH host key** dialog shows the broker's state: off, not bundled,
   not running, starting, running, did not start (and why) or stopped.
@@ -218,6 +233,29 @@ Rules for these values:
 - A missing value is shown as missing, never as zero.
 - The Live tab is for people: agents are not offered the action that reads it, because it starts
   the broker.
+
+**Host views.** A node has a **Host** tab, and a virtual machine and a container have a **Host
+view** tab. Each view reads the broker once when it opens and again on **Refresh**; nothing is
+watched, and no view reads more than its one node or guest.
+
+| View | What it shows |
+|---|---|
+| Processes (node) | Each process with its PID, user, memory, CPU time, threads, control group and the guest that owns it |
+| Services (node) | systemd services with their state, main PID and last exit status |
+| Sockets (node) | The node's sockets with the processes, and their guests, that own them |
+| Disks and drives (node) | Block devices with size, drive (vendor, model, serial), shelf and slot when an enclosure tells them, LVM or ZFS volume and its vmid |
+| Host view (guest) | The guest's processes; for a VM the threads of its QEMU process (vCPU, IO, vhost); its tap or veth interfaces with their network device and bridge; its volumes |
+
+Rules for these views:
+- A process's guest comes from its own control group (`qemu.slice/<vmid>.scope`, `lxc/<vmid>`) in
+  the same read, and a process is named by its PID together with its start time, so a reused PID
+  never shows another process's guest.
+- `tap<vmid>i<n>` and `veth<vmid>i<n>` are the guest's network device `net<n>`; the firewall's
+  `fwbr`, `fwln` and `fwpr` interfaces are not a guest's.
+- Command lines are hidden unless `command_lines: true`; they are then shown to people only.
+- Text from the node is shown without control characters and is cut at a fixed length.
+- Like the Live tab, the views are for people: agents are not offered them, because they start the
+  broker.
 
 The broker is built into the plugin (`linux/amd64`, version-locked to the plugin) and is never
 downloaded. A build without it, such as a plain `go build`, says "not bundled".

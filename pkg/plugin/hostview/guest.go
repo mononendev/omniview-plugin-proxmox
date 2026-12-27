@@ -80,11 +80,11 @@ func qemuThreads(ctx context.Context, c *client.Client, qemu []*v1.Process) map[
 	threads := []any{}
 	counts := map[string]int64{}
 	for _, t := range inventory.GetThreads() {
-		name := t.GetName()
-		kind := threadKind(name)
+		threadName := name(t.GetName())
+		kind := threadKind(threadName)
 		counts[kind]++
-		row := map[string]any{"tid": int64(t.GetThreadId()), "name": name, "kind": kind}
-		if m := vcpuThread.FindStringSubmatch(name); m != nil {
+		row := map[string]any{"tid": int64(t.GetThreadId()), "name": threadName, "kind": kind}
+		if m := vcpuThread.FindStringSubmatch(threadName); m != nil {
 			n, _ := strconv.Atoi(m[1])
 			row["vcpu"] = int64(n)
 		}
@@ -92,7 +92,7 @@ func qemuThreads(ctx context.Context, c *client.Client, qemu []*v1.Process) map[
 			row["cpuSeconds"] = float64(t.GetCpuUserNs()+t.GetCpuSystemNs()) / 1e9
 		}
 		if t.State != nil {
-			row["state"] = t.GetState()
+			row["state"] = name(t.GetState())
 		}
 		threads = append(threads, row)
 	}

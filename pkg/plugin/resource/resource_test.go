@@ -188,10 +188,17 @@ func noCephPVE(extra http.HandlerFunc) http.HandlerFunc {
 // "lab", loaded and started.
 func startedProvider(t *testing.T, handler http.HandlerFunc) (*provider, error) {
 	t.Helper()
+	return startedProviderWith(t, handler, "")
+}
+
+// startedProviderWith is startedProvider with more lines of the cluster's
+// entry, such as its ssh section.
+func startedProviderWith(t *testing.T, handler http.HandlerFunc, entry string) (*provider, error) {
+	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	file := filepath.Join(t.TempDir(), "clusters.yaml")
-	config := "clusters:\n  - id: lab\n    url: " + srv.URL + "\n    token_id: root@pam!t\n    token_secret: s\n"
+	config := "clusters:\n  - id: lab\n    url: " + srv.URL + "\n    token_id: root@pam!t\n    token_secret: s\n" + entry
 	if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

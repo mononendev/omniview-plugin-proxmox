@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,4 +84,60 @@ func TestTheEmbeddedBrokerFitsThisPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("bundled %s, %d bytes", b.Artifact.Name, b.Artifact.Size)
+}
+
+// Reading whether the broker is bundled writes nothing, and every Load
+// writes again what is missing or changed.
+//
+//nolint:paralleltest // Setenv: the cache directory comes from the environment.
+func TestOnlyALoadWritesAndEachLoadRepairs(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	err := Bundled()
+	if errors.Is(err, ErrNotBundled) {
+		t.Skip("this build has no broker; run make broker")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "omniview-proxmox")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Bundled wrote to the cache: %v", err)
+	}
+	b, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(b.Dir, b.Artifact.Name)
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("a removed artifact was not written again: %v", err)
+	}
+}
+
+// A load removes the directories of other broker builds and nothing else.
+func TestALoadRemovesOtherBuilds(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	old := filepath.Join(root, strings.Repeat("ab", 32))
+	other := filepath.Join(root, "notes")
+	for _, dir := range []string{old, other} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := load(fakeBundle("v1", 1), root, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an older build was kept: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("a directory that is no build was removed: %v", err)
+	}
 }

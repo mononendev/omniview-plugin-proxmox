@@ -2,6 +2,7 @@ import { DataTable, LineChart, Notice, SectionCard, Stack, StatStrip, type DataT
 import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useState } from 'react';
 
+import { retryWords, TryAgain } from '../broker/retry';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { formatBytes, formatPercent } from '../utils/format';
@@ -14,16 +15,17 @@ export const POLL_MS = 2_000;
 /** The types with a Live tab. */
 export const LIVE_TYPES: ReadonlySet<string> = new Set([RESOURCE_KEYS.node, RESOURCE_KEYS.virtualMachine, RESOURCE_KEYS.container]);
 
-type LiveRead = { readonly answer?: LiveAnswer | undefined; readonly error?: string | undefined; readonly history: LiveHistory };
+type LiveRead = { readonly answer?: LiveAnswer | undefined; readonly error?: string | undefined; readonly history: LiveHistory; readonly again?: () => void };
 
 /**
- * Polls the `live` action every 2 s while the tab is open and the window visible. It stops for good when the broker is off or not bundled: nothing will change until the configuration does. A failed
- * read is shown and the next poll tries again.
+ * Polls the `live` action every 2 s while the tab is open and the window visible. It stops when the broker is off or not bundled, since nothing changes until the configuration does, and when a failed start
+ * waits for the person's Try again (`again` polls anew). A failed read is shown and the next poll tries again; a failed start that may pass is answered by the backend without a new start until its delay passed.
  */
 export function useLive(entry: Entry): LiveRead {
   const kind = entry.type === RESOURCE_KEYS.node ? 'node' : 'guest';
   const [target] = useState(() => ({ route: entry.record.route, reference: entry.record.record.reference }));
   const [read, setRead] = useState<LiveRead>({ history: EMPTY_HISTORY });
+  const [round, setRound] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
     let timer: number | undefined;
@@ -34,7 +36,7 @@ export function useLive(entry: Entry): LiveRead {
           if (abort.signal.aborted) return;
           const answer = liveOf(valueToJSON(value), kind);
           setRead((previous) => ({ answer, history: answer.kind === 'none' ? previous.history : appendSample(previous.history, answer) }));
-          if (answer.kind === 'none' && (answer.brokerState === 'off' || answer.brokerState === 'not_bundled')) return;
+          if (answer.kind === 'none' && (answer.brokerState === 'off' || answer.brokerState === 'not_bundled' || answer.needsRetry)) return;
         } catch (failure) {
           if (abort.signal.aborted) return;
           setRead((previous) => ({ ...previous, error: parseAppError(failure).detail }));
@@ -47,8 +49,8 @@ export function useLive(entry: Entry): LiveRead {
       abort.abort();
       window.clearTimeout(timer);
     };
-  }, [target, kind]);
-  return read;
+  }, [target, kind, round]);
+  return { ...read, again: () => setRound((n) => n + 1) };
 }
 
 const rate = (value: number | undefined): string | undefined => (value === undefined ? undefined : `${formatBytes(value)}/s`);
@@ -68,16 +70,19 @@ function chart(history: LiveHistory, lines: ReadonlyArray<{ readonly key: string
  * beside the Metrics tab's RRD history and never joined with it; the charts hold only the samples since the tab opened, and a new broker run starts them again.
  */
 export function LiveTab({ entry }: { readonly entry: Entry }) {
-  const { answer, error, history } = useLive(entry);
+  const { answer, error, history, again } = useLive(entry);
   const head = <Notice tone="info">Live samples from the node’s systems broker every 2 s, since you opened this tab, at the node’s time. They are not the Proxmox RRD history of the Metrics tab.</Notice>;
   let body;
   if (answer === undefined) {
     body = <Notice tone="info" live="status">{error ?? 'Reading live values…'}</Notice>;
   } else if (answer.kind === 'none') {
     body = (
-      <Notice tone={answer.brokerState === 'off' ? 'info' : 'warning'} title={answer.failure?.title ?? 'No live values'}>
-        {NO_VALUES[answer.brokerState] ?? [answer.failure?.message, answer.failure?.suggestion].filter(Boolean).join(' ')}
-      </Notice>
+      <Stack gap={8}>
+        <Notice tone={answer.brokerState === 'off' ? 'info' : 'warning'} title={answer.failure?.title ?? 'No live values'}>
+          {NO_VALUES[answer.brokerState] ?? [answer.failure?.message, answer.failure?.suggestion, retryWords(answer.retryAt, answer.needsRetry)].filter(Boolean).join(' ')}
+        </Notice>
+        {answer.brokerState === 'failed' && again !== undefined ? <TryAgain entry={entry} onRetried={again} /> : null}
+      </Stack>
     );
   } else {
     body = answer.kind === 'node' ? <NodeValues live={answer} history={history} /> : <GuestValues live={answer} history={history} />;
@@ -114,7 +119,7 @@ const SENSOR_COLUMNS: ReadonlyArray<DataTableColumn<SensorRow>> = [
   { id: 'kind', header: 'Kind', fit: 'fixed', width: 110, cell: (s) => s.kind },
   { id: 'value', header: 'Value', fit: 'fixed', width: 90, align: 'end', cell: (s) => s.value.toFixed(1) },
   { id: 'critical', header: 'Critical', fit: 'fixed', width: 90, align: 'end', cell: (s) => (s.critical === undefined ? '—' : s.critical.toFixed(1)) },
-  { id: 'alarm', header: 'Alarm', fit: 'fixed', width: 70, cell: (s) => (s.alarm ? 'yes' : 'no') },
+  { id: 'alarm', header: 'Alarm', fit: 'fixed', width: 70, cell: (s) => (s.alarm === undefined ? '—' : s.alarm ? 'yes' : 'no') },
 ];
 
 const IO_COLUMNS: ReadonlyArray<DataTableColumn<IORow>> = [

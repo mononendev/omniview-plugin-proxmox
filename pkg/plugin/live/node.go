@@ -8,13 +8,18 @@ package live
 
 import (
 	"context"
+	"errors"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	v1 "github.com/omniviewdev/systems-broker/api/v1"
+	"github.com/omniviewdev/systems-broker/pkg/client"
 	"github.com/omniviewdev/systems-broker/pkg/observation"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodetext"
 )
 
 // Floor is the shortest interval between two reads of one node or guest: a
@@ -107,7 +112,7 @@ func nodeAnswer(previous, current *observation.NodeHealthSample) map[string]any 
 	if len(current.Unavailable) != 0 {
 		unavailable := make(map[string]any, len(current.Unavailable))
 		for probe, err := range current.Unavailable {
-			unavailable[probe] = err.Error()
+			unavailable[probe] = unavailableWords(err)
 		}
 		out["unavailable"] = unavailable
 	}
@@ -255,7 +260,7 @@ func diskValues(previous, current *observation.ProbeCut, rates observation.NodeH
 		if d == nil {
 			continue
 		}
-		entry := map[string]any{"name": d.GetName()}
+		entry := map[string]any{"name": nodetext.Clean(d.GetName(), maxName)}
 		if was := old[d.GetName()]; was != nil && was.GetMajor() == d.GetMajor() && was.GetMinor() == d.GetMinor() {
 			counter(entry, "readBytesPerSecond", was.GetReadBytes(), d.GetReadBytes(), seconds)
 			counter(entry, "writeBytesPerSecond", was.GetWriteBytes(), d.GetWriteBytes(), seconds)
@@ -301,7 +306,7 @@ func networkValues(previous, current *observation.ProbeCut, rates observation.No
 			continue
 		}
 		k := key{i.GetNamespace(), i.GetIndex(), i.GetName()}
-		entry := map[string]any{"name": i.GetName(), "up": i.GetUp()}
+		entry := map[string]any{"name": nodetext.Clean(i.GetName(), maxName), "up": i.GetUp()}
 		if i.LinkSpeedBitsPerSecond != nil {
 			entry["speedBitsPerSecond"] = int64(i.GetLinkSpeedBitsPerSecond())
 		}
@@ -327,6 +332,23 @@ func networkValues(previous, current *observation.ProbeCut, rates observation.No
 }
 
 // sensorValues are the readings of the node's hardware monitors.
+// maxName bounds a name from the node: a disk, an interface, a sensor.
+const maxName = 128
+
+// unavailableWords says why a probe gave no values, in the plugin's words:
+// the node's own text stays out of the view.
+func unavailableWords(err error) string {
+	if remote, ok := errors.AsType[*client.Error](err); ok {
+		switch remote.Code {
+		case v1.Code_UNSUPPORTED:
+			return "not supported on this node"
+		case v1.Code_PERMISSION_DENIED:
+			return "not permitted to the broker's account"
+		}
+	}
+	return "could not be read"
+}
+
 func sensorValues(cut *observation.ProbeCut) []any {
 	out := []any{}
 	for _, r := range cut.Records {
@@ -334,9 +356,9 @@ func sensorValues(cut *observation.ProbeCut) []any {
 		if s == nil || s.Value == nil {
 			continue
 		}
-		entry := map[string]any{"chip": s.GetChip(), "kind": enumWord(s.GetKind().String(), "SENSOR_KIND_"), "value": s.GetValue()}
+		entry := map[string]any{"chip": nodetext.Clean(s.GetChip(), maxName), "kind": enumWord(s.GetKind().String(), "SENSOR_KIND_"), "value": s.GetValue()}
 		if s.Label != nil {
-			entry["label"] = s.GetLabel()
+			entry["label"] = nodetext.Clean(s.GetLabel(), maxName)
 		}
 		if s.Critical != nil {
 			entry["critical"] = s.GetCritical()
@@ -344,8 +366,14 @@ func sensorValues(cut *observation.ProbeCut) []any {
 		if s.Maximum != nil {
 			entry["maximum"] = s.GetMaximum()
 		}
-		alarm := s.GetAlarm() || s.GetCriticalAlarm() || s.GetMaximumAlarm() || s.GetMinimumAlarm() || s.GetFault()
-		entry["alarm"] = alarm
+		// Only what the chip says: no flag at all is no value, not "no".
+		flags := []*bool{s.Alarm, s.CriticalAlarm, s.CriticalLowAlarm, s.MaximumAlarm, s.MinimumAlarm, s.Fault}
+		for _, flag := range flags {
+			if flag != nil {
+				entry["alarm"] = slices.ContainsFunc(flags, func(f *bool) bool { return f != nil && *f })
+				break
+			}
+		}
 		out = append(out, entry)
 	}
 	return out

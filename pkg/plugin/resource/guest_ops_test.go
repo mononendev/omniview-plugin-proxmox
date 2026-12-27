@@ -157,15 +157,15 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 	want := map[string]kindExpectation{
 		typeNode: {
 			writes: []resourcev2.Operation{resourcev2.OperationAction}, watched: true,
-			actions: "ssh-state,ssh-check-host-key,ssh-trust-host-key,live,host-processes,host-services,host-sockets,host-drives",
+			actions: "ssh-state,ssh-check-host-key,ssh-trust-host-key,live,broker-retry,host-processes,host-services,host-sockets,host-drives",
 		},
 		typeVM: {
 			writes: guestWrites, watched: true, dangerous: []string{"stop", "guest-exec"},
-			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config,update-config,live,host-view",
+			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config,update-config,live,host-view,broker-retry",
 		},
 		typeContainer: {
 			writes: guestWrites, watched: true, dangerous: []string{"stop"},
-			actions: "start,shutdown,reboot,stop,migrate,clone,config,update-config,live,host-view",
+			actions: "start,shutdown,reboot,stop,migrate,clone,config,update-config,live,host-view,broker-retry",
 		},
 		typeSnapshot: {
 			writes:    []resourcev2.Operation{resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete},
@@ -175,7 +175,7 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 	allWrites := []resourcev2.Operation{
 		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
 	}
-	hidden := []string{"config", "pending", "update-config", "ssh-state", "ssh-check-host-key", "ssh-trust-host-key", "live", "host-processes", "host-services", "host-sockets", "host-drives", "host-view"}
+	hidden := []string{"config", "pending", "update-config", "ssh-state", "ssh-check-host-key", "ssh-trust-host-key", "live", "broker-retry", "host-processes", "host-services", "host-sockets", "host-drives", "host-view"}
 	for _, k := range append(append([]*kind{}, staticKinds...), cephKinds...) {
 		exp, ok := want[k.typ]
 		if !ok {
@@ -216,7 +216,7 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 				t.Errorf("%s %s: hidden %v", k.typ, a.ID, a.Hidden)
 			}
 			// An agent must not open an SSH connection, start a broker or approve a host key.
-			if (strings.HasPrefix(a.ID, "ssh-") || strings.HasPrefix(a.ID, "host-") || a.ID == "live") && (a.AgentEligible() || a.Presentation == nil || a.Presentation.Agent == nil || *a.Presentation.Agent) {
+			if (strings.HasPrefix(a.ID, "ssh-") || strings.HasPrefix(a.ID, "host-") || a.ID == "live" || a.ID == "broker-retry") && (a.AgentEligible() || a.Presentation == nil || a.Presentation.Agent == nil || *a.Presentation.Agent) {
 				t.Errorf("%s %s: offered to agents", k.typ, a.ID)
 			}
 			if a.Effect != sdkaction.EffectRead && a.Effect != sdkaction.EffectWrite && a.Effect != sdkaction.EffectDestructive {

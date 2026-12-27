@@ -72,7 +72,7 @@ func nodeKind() *kind {
 	k.writes = &kindWrites{
 		operations: []resourcev2.Operation{resourcev2.OperationAction},
 		descriptors: func() []sdkaction.Descriptor {
-			return append([]sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction, liveAction}, hostActions...)
+			return append([]sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction, liveAction, brokerRetryAction}, hostActions...)
 		},
 		action: k.observeAction(sshAction),
 	}
@@ -93,6 +93,8 @@ func sshAction(ctx context.Context, _ *proxmox.Client, request resourcev2.Action
 	switch request.Action {
 	case actionLive:
 		return nodeLive(ctx, request.Route.Connection, node)
+	case actionBrokerRetry:
+		return brokerRetry(request.Route.Connection, node)
 	case actionHostProcesses, actionHostServices, actionHostSockets, actionHostDrives:
 		return nodeHostRead(ctx, request.Route.Connection, node, request.Action)
 	}
@@ -168,6 +170,12 @@ func brokerValue(status nodeaccess.BrokerStatus) map[string]any {
 	}
 	if status.Failure != nil {
 		out["failure"] = failureValue(status.Failure)
+	}
+	if !status.RetryAt.IsZero() {
+		out["retryAt"] = status.RetryAt.UTC().Format(time.RFC3339)
+	}
+	if status.NeedsRetry {
+		out["needsRetry"] = true
 	}
 	return out
 }

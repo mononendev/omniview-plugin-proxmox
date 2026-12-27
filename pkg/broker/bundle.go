@@ -48,15 +48,23 @@ type Bundle struct {
 	Dir string
 }
 
-// Load returns the embedded broker, written once per process below the user
-// cache directory.
-var Load = sync.OnceValues(func() (*Bundle, error) {
+// Bundled reports whether this build holds a broker that fits the plugin,
+// as Load would find it. It writes nothing.
+var Bundled = sync.OnceValue(func() error {
+	_, _, _, err := read(embedded, moduleVersion())
+	return err
+})
+
+// Load writes the embedded broker below the user cache directory for a
+// start. Each call checks the file again, so a removed or replaced one is
+// written anew, and removes the directories of other broker builds.
+func Load() (*Bundle, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return nil, fmt.Errorf("broker: no cache directory for the bundled broker: %w", err)
 	}
 	return load(embedded, filepath.Join(cache, "omniview-proxmox", "broker"), moduleVersion())
-})
+}
 
 // load reads the manifest and artifact under embedded/ in fsys, checks them
 // against this plugin, and writes the artifact to a private directory below
@@ -64,34 +72,62 @@ var Load = sync.OnceValues(func() (*Bundle, error) {
 // binary was built with; empty skips that check, as in a development
 // workspace.
 func load(fsys fs.FS, root, version string) (*Bundle, error) {
-	data, err := fs.ReadFile(fsys, "embedded/manifest.json")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, ErrNotBundled
-	}
-	if err != nil {
-		return nil, fmt.Errorf("broker: %w", err)
-	}
-	manifest, err := bootstrap.ParseManifest(data, nil, nil)
-	if err != nil {
-		return nil, fmt.Errorf("broker: bundled manifest: %w", err)
-	}
-	artifact, err := pickArtifact(manifest, version)
+	manifest, artifact, binary, err := read(fsys, version)
 	if err != nil {
 		return nil, err
-	}
-	binary, err := fs.ReadFile(fsys, path.Join("embedded", artifact.Name))
-	if err != nil {
-		return nil, fmt.Errorf("broker: bundled artifact: %w", err)
-	}
-	digest := sha256.Sum256(binary)
-	if hex.EncodeToString(digest[:]) != artifact.SHA256 || int64(len(binary)) != artifact.Size {
-		return nil, errors.New("broker: the bundled artifact does not match its manifest")
 	}
 	dir := filepath.Join(root, artifact.SHA256)
 	if err := materialise(dir, artifact.Name, binary); err != nil {
 		return nil, err
 	}
+	removeOtherBuilds(root, artifact.SHA256)
 	return &Bundle{Manifest: manifest, Artifact: artifact, Dir: dir}, nil
+}
+
+// read is the manifest and artifact under embedded/ in fsys, checked
+// against this plugin and each other.
+func read(fsys fs.FS, version string) (bootstrap.Manifest, bootstrap.Artifact, []byte, error) {
+	data, err := fs.ReadFile(fsys, "embedded/manifest.json")
+	if errors.Is(err, fs.ErrNotExist) {
+		return bootstrap.Manifest{}, bootstrap.Artifact{}, nil, ErrNotBundled
+	}
+	if err != nil {
+		return bootstrap.Manifest{}, bootstrap.Artifact{}, nil, fmt.Errorf("broker: %w", err)
+	}
+	manifest, err := bootstrap.ParseManifest(data, nil, nil)
+	if err != nil {
+		return bootstrap.Manifest{}, bootstrap.Artifact{}, nil, fmt.Errorf("broker: bundled manifest: %w", err)
+	}
+	artifact, err := pickArtifact(manifest, version)
+	if err != nil {
+		return bootstrap.Manifest{}, bootstrap.Artifact{}, nil, err
+	}
+	binary, err := fs.ReadFile(fsys, path.Join("embedded", artifact.Name))
+	if err != nil {
+		return bootstrap.Manifest{}, bootstrap.Artifact{}, nil, fmt.Errorf("broker: bundled artifact: %w", err)
+	}
+	digest := sha256.Sum256(binary)
+	if hex.EncodeToString(digest[:]) != artifact.SHA256 || int64(len(binary)) != artifact.Size {
+		return bootstrap.Manifest{}, bootstrap.Artifact{}, nil, errors.New("broker: the bundled artifact does not match its manifest")
+	}
+	return manifest, artifact, binary, nil
+}
+
+// removeOtherBuilds removes the directories of other broker builds below
+// root, named by their SHA-256 like keep. A plugin of another version that
+// still runs writes its own again at its next start. A directory that cannot
+// be removed stays; it costs only space.
+func removeOtherBuilds(root, keep string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if _, err := hex.DecodeString(name); e.IsDir() && name != keep && len(name) == sha256.Size*2 && err == nil {
+			_ = os.RemoveAll(filepath.Join(root, name))
+		}
+	}
 }
 
 // pickArtifact is the manifest's one linux/amd64 artifact, of the module version

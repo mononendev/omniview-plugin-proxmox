@@ -46,10 +46,12 @@ describe('live answers', () => {
   });
 
   it('says why there are no values', () => {
-    expect(liveOf({ available: false, broker: { state: 'failed' }, failure: { title: 'Broker did not start', message: 'm', suggestion: 's' } }, 'node')).toEqual({
+    expect(liveOf({ available: false, broker: { state: 'failed', retryAt: '2026-12-27T18:00:05Z' }, failure: { title: 'Broker did not start', message: 'm', suggestion: 's' } }, 'node')).toEqual({
       kind: 'none',
       brokerState: 'failed',
       failure: { title: 'Broker did not start', message: 'm', suggestion: 's' },
+      needsRetry: false,
+      retryAt: '2026-12-27T18:00:05Z',
     });
   });
 });

@@ -68,7 +68,8 @@ func TestNodeValuesAreRatesBetweenTwoSamplesOfOneRun(t *testing.T) {
 	if latency, _ := disk["readLatencySeconds"].(float64); disk["readBytesPerSecond"] != 100_000.0 || math.Abs(latency-4e-9) > 1e-15 || disk["busy"] != 0.5 {
 		t.Fatalf("disk %v", disk)
 	}
-	if second["unavailable"].(map[string]any)[observation.SensorsProbe] != "no hwmon class" {
+	// The node's own words never reach the view.
+	if second["unavailable"].(map[string]any)[observation.SensorsProbe] != "could not be read" {
 		t.Fatalf("unavailable %v", second["unavailable"])
 	}
 	restarted, err := Node(context.Background(), &memo, read, start.Add(2*Floor))
@@ -181,5 +182,24 @@ func TestGuestValues(t *testing.T) {
 	}
 	if stopped["running"] != false || stopped["cpu"] != nil || stopped["memory"] != nil {
 		t.Fatalf("a stopped guest has values: %v", stopped)
+	}
+}
+
+// A sensor without alarm flags has no alarm value, not "no", and the
+// critical-low alarm counts.
+func TestSensorAlarmsAreOnlyWhatTheChipSays(t *testing.T) {
+	yes, no := true, false
+	value := 40.0
+	cut := &observation.ProbeCut{Records: []*v1.Record{
+		{Value: &v1.Record_Sensor{Sensor: &v1.Sensor{Chip: "a", Value: &value}}},
+		{Value: &v1.Record_Sensor{Sensor: &v1.Sensor{Chip: "b", Value: &value, CriticalLowAlarm: &yes}}},
+		{Value: &v1.Record_Sensor{Sensor: &v1.Sensor{Chip: "c", Value: &value, Alarm: &no}}},
+	}}
+	got := sensorValues(cut)
+	if _, ok := got[0].(map[string]any)["alarm"]; ok {
+		t.Fatalf("a sensor without flags has an alarm value: %v", got[0])
+	}
+	if got[1].(map[string]any)["alarm"] != true || got[2].(map[string]any)["alarm"] != false {
+		t.Fatalf("alarms %v %v", got[1], got[2])
 	}
 }

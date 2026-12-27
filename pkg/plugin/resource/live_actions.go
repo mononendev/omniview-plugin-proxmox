@@ -25,6 +25,29 @@ import (
 // only, like the SSH actions.
 const actionLive = "live"
 
+// actionBrokerRetry lets views start a node's broker again after a failed
+// start, at once. Only a person asks it: it is never offered to agents.
+const actionBrokerRetry = "broker-retry"
+
+var brokerRetryAction = sdkaction.Descriptor{
+	ID: actionBrokerRetry, Label: "Try the broker again", Icon: "refresh", Hidden: true,
+	Description: "Let the next view start the node's systems broker again after a failed start. " +
+		"A refused login, a refused host key and a failed upload are never tried again without it.",
+	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	Presentation: notForAgents(),
+}
+
+// brokerRetry forgets node's failed start and answers the broker's state.
+func brokerRetry(connection, node string) (resourcev2.Value, error) {
+	m, ok := nodeaccess.Lookup(connection)
+	if !ok {
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
+			Message: "The cluster's connection is not started, or it was stopped."}
+	}
+	m.Brokers.Retry(node)
+	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m.Brokers.Status(node))})
+}
+
 var liveAction = sdkaction.Descriptor{
 	ID: actionLive, Label: "Live values", Icon: "activity", Hidden: true,
 	Description: "Read the values the node's systems broker measures now, with the node's time of measurement. " +

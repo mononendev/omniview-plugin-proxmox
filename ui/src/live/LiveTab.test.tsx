@@ -58,3 +58,24 @@ describe('the Live tab', () => {
     expect(screen.getByText('Starting the broker failed. Check /tmp.')).toBeInTheDocument();
   });
 });
+
+describe('a start that waits for the person', () => {
+  it('stops polling, and Try again asks broker-retry and polls anew', async () => {
+    vi.mocked(runtime.callAction).mockImplementation(async ({ request }) =>
+      request.action === 'broker-retry'
+        ? answer({ broker: { state: 'idle' } })
+        : answer({ available: false, broker: { state: 'failed', needsRetry: true }, failure: { title: 'Login refused', message: 'The node refused the key.' } }),
+    );
+    render(<LiveTab entry={vm} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3);
+    });
+    expect(calls()).toEqual(['live']);
+    expect(screen.getByText(/not tried again until you ask/)).toBeInTheDocument();
+    await act(async () => {
+      screen.getByRole('button', { name: /Try again/ }).click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls()).toEqual(['live', 'broker-retry', 'live']);
+  });
+});

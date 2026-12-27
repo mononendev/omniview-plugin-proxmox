@@ -28,7 +28,7 @@ export type LinkRow = {
   readonly drops?: number | undefined;
 };
 
-export type SensorRow = { readonly id: string; readonly chip: string; readonly label: string; readonly kind: string; readonly value: number; readonly critical?: number | undefined; readonly alarm: boolean };
+export type SensorRow = { readonly id: string; readonly chip: string; readonly label: string; readonly kind: string; readonly value: number; readonly critical?: number | undefined; readonly alarm?: boolean | undefined };
 
 export type IORow = {
   readonly device: string;
@@ -89,7 +89,7 @@ export type GuestLive = {
   readonly io: readonly IORow[];
 };
 
-export type LiveAnswer = { readonly kind: 'none'; readonly brokerState: string; readonly failure?: LiveFailure | undefined } | NodeLive | GuestLive;
+export type LiveAnswer = { readonly kind: 'none'; readonly brokerState: string; readonly failure?: LiveFailure | undefined; readonly needsRetry: boolean; readonly retryAt?: string | undefined } | NodeLive | GuestLive;
 
 type Json = Readonly<Record<string, unknown>>;
 const object = (value: unknown): Json => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : {});
@@ -119,7 +119,11 @@ function failureOf(value: unknown): LiveFailure | undefined {
 /** Reads an answer of the `live` action (as JSON). */
 export function liveOf(answer: unknown, kind: 'node' | 'guest'): LiveAnswer {
   const a = object(answer);
-  if (a.available !== true) return { kind: 'none', brokerState: text(object(a.broker).state) || 'off', failure: failureOf(a.failure) };
+  if (a.available !== true) {
+    const broker = object(a.broker);
+    const retryAt = text(broker.retryAt);
+    return { kind: 'none', brokerState: text(broker.state) || 'off', failure: failureOf(a.failure), needsRetry: broker.needsRetry === true, retryAt: retryAt === '' ? undefined : retryAt };
+  }
   const memory = object(a.memory);
   const cpu = object(a.cpu);
   if (kind === 'guest') {
@@ -198,7 +202,7 @@ export function liveOf(answer: unknown, kind: 'node' | 'guest'): LiveAnswer {
     sensors: list(a.sensors).flatMap((s, index) => {
       const value = numberOf(s.value);
       if (value === undefined) return [];
-      return [{ id: `${text(s.chip)}/${text(s.label)}/${index}`, chip: text(s.chip), label: text(s.label), kind: text(s.kind), value, critical: numberOf(s.critical), alarm: s.alarm === true }];
+      return [{ id: `${text(s.chip)}/${text(s.label)}/${index}`, chip: text(s.chip), label: text(s.label), kind: text(s.kind), value, critical: numberOf(s.critical), alarm: typeof s.alarm === 'boolean' ? s.alarm : undefined }];
     }),
     clock: Object.keys(clock).length === 0 ? undefined : { synchronized: clock.synchronized === true, offsetSeconds: numberOf(clock.offsetSeconds), maxErrorSeconds: numberOf(clock.maxErrorSeconds) },
     unavailable: Object.entries(object(a.unavailable)).map(([probe, reason]) => `${probe}: ${text(reason)}`),

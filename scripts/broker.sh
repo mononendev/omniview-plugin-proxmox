@@ -13,6 +13,13 @@ export GOWORK=off GOTOOLCHAIN=local GOFLAGS=
 module=github.com/omniviewdev/systems-broker
 out=pkg/broker/embedded
 
+# A replace would build other source than the version the bundle is labelled
+# with; the bundle is only ever built from the pinned module.
+replaced=$(go list -m -f '{{if .Replace}}{{.Replace.Path}}{{with .Replace.Version}}@{{.}}{{end}}{{end}}' "$module")
+if [[ -n "$replaced" ]]; then
+  echo "broker: go.mod replaces $module with $replaced; the bundle is built only from the pinned version" >&2
+  exit 1
+fi
 go mod download "$module"
 version=$(go list -m -f '{{.Version}}' "$module")
 source=$(go list -m -f '{{.Dir}}' "$module")

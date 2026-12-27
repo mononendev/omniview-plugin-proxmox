@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -201,6 +203,18 @@ type behaviour struct {
 	// exec answers an exec request with output and an exit status, or runs
 	// the interpreter after the output when shell is true. Nil interprets.
 	exec func(command string) (output string, status int, shell bool)
+	// run runs exec requests with /bin/sh on this machine, as a node would.
+	run bool
+}
+
+// RunCommands makes later connections run their exec requests with /bin/sh
+// on this machine as the test's user, with the session's stdio: a local
+// node that bootstrap can deploy the broker to. The command ends when its
+// stdin closes, or with the server.
+func (s *Server) RunCommands() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.behaviour = behaviour{run: true}
 }
 
 // Set changes how later connections behave. stall accepts TCP and never
@@ -238,6 +252,10 @@ func (s *Server) serve(raw net.Conn, config *ssh.ServerConfig, b behaviour) {
 		}
 		channel, reqs, err := nc.Accept()
 		if err != nil {
+			continue
+		}
+		if b.run {
+			s.wg.Go(func() { s.runSession(conn, channel, reqs) })
 			continue
 		}
 		s.wg.Go(func() { s.session(channel, reqs, b.exec) })
@@ -294,6 +312,66 @@ func (s *Server) session(channel ssh.Channel, requests <-chan *ssh.Request, exec
 		sizes := s.Sizes()
 		return sizes[len(sizes)-1]
 	})
+}
+
+// runSession runs one exec request with /bin/sh. Closing the SSH connection
+// kills it.
+func (s *Server) runSession(conn ssh.Conn, channel ssh.Channel, requests <-chan *ssh.Request) {
+	defer func() { _ = channel.Close() }()
+	started := make(chan string, 1)
+	go func() {
+		for r := range requests {
+			ok := r.Type == "exec" || r.Type == "env" || r.Type == "signal"
+			if r.Type == "exec" {
+				var payload struct{ Command string }
+				_ = ssh.Unmarshal(r.Payload, &payload)
+				s.record(&s.commands, payload.Command)
+				started <- payload.Command
+			}
+			if r.WantReply {
+				_ = r.Reply(ok, nil)
+			}
+		}
+	}()
+	var command string
+	select {
+	case command = <-started:
+	case <-time.After(10 * time.Second):
+		return
+	}
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = channel, channel, channel.Stderr()
+	cmd.WaitDelay = 5 * time.Second
+	// Its own process group, so that a dropped connection ends what it started.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		exit(channel, 127)
+		return
+	}
+	ended := make(chan struct{})
+	go func() {
+		select {
+		case <-ended:
+		case <-waitConn(conn):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	}()
+	err := cmd.Wait()
+	close(ended)
+	status := 0
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		status = exitErr.ExitCode()
+	} else if err != nil {
+		status = 255
+	}
+	_ = channel.CloseWrite()
+	exit(channel, status)
+}
+
+func waitConn(conn ssh.Conn) <-chan struct{} {
+	done := make(chan struct{})
+	go func() { _ = conn.Wait(); close(done) }()
+	return done
 }
 
 func (s *Server) record(list *[]string, value string) {

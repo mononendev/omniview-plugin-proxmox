@@ -2,6 +2,7 @@ import { Button, DataTable, Notice, SectionCard, SegmentedControl, Stack, StatSt
 import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewdev/runtime/ui/v2';
 import { useCallback, useEffect, useState } from 'react';
 
+import { retryWords, TryAgain } from '../broker/retry';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { formatBytes } from '../utils/format';
@@ -121,14 +122,17 @@ const THREAD_COLUMNS: ReadonlyArray<DataTableColumn<ThreadRow>> = [
 const COMMAND_LINES_OFF = 'Command lines are hidden: they can hold secrets. Set broker: {command_lines: true} in the cluster’s ssh section to show them to people; agents never get them.';
 
 /** What a read shows before its rows: progress, a failure, the broker's state, the read's limits. */
-function Preamble({ read }: { readonly read: Read }): React.ReactNode | undefined {
+function Preamble({ read, entry, again }: { readonly read: Read; readonly entry: Entry; readonly again: () => void }): React.ReactNode | undefined {
   if (read.answer === undefined) return <Notice tone={read.error === undefined ? 'info' : 'error'} live="status">{read.error ?? 'Reading from the node’s systems broker…'}</Notice>;
   const unavailable = unavailableOf(read.answer);
   if (unavailable !== undefined) {
     return (
-      <Notice tone={unavailable.state === 'off' ? 'info' : 'warning'} title={unavailable.title}>
-        {NO_VIEW[unavailable.state] ?? unavailable.message}
-      </Notice>
+      <Stack gap={8}>
+        <Notice tone={unavailable.state === 'off' ? 'info' : 'warning'} title={unavailable.title}>
+          {NO_VIEW[unavailable.state] ?? [unavailable.message, retryWords(unavailable.retryAt, unavailable.needsRetry)].filter(Boolean).join(' ')}
+        </Notice>
+        {unavailable.state === 'failed' ? <TryAgain entry={entry} onRetried={again} /> : null}
+      </Stack>
     );
   }
   return undefined;
@@ -208,7 +212,7 @@ export function HostTab({ entry }: { readonly entry: Entry }) {
   const [view, setView] = useState<string>(NODE_VIEWS[0].value);
   const action = node ? view : 'host-view';
   const read = useHostRead(entry, action);
-  const preamble = Preamble({ read });
+  const preamble = Preamble({ read, entry, again: read.refresh });
   return (
     <Stack gap={12}>
       <Stack direction="row" gap={8} align="center">
