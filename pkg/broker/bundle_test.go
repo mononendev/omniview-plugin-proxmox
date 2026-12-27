@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // fakeBundle is an embedded/ directory with one artifact of version.
@@ -120,24 +121,81 @@ func TestOnlyALoadWritesAndEachLoadRepairs(t *testing.T) {
 	}
 }
 
-// A load removes the directories of other broker builds and nothing else.
-func TestALoadRemovesOtherBuilds(t *testing.T) {
+// A cache that cannot take the broker is a CacheError naming the directory,
+// never "not bundled", and a load after the repair works.
+func TestACacheProblemIsNoMissingBundle(t *testing.T) {
+	t.Parallel()
+	bundle := fakeBundle("v1", 1)
+	file := filepath.Join(t.TempDir(), "cache")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := load(bundle, file, "v1")
+	if cache, ok := errors.AsType[*CacheError](err); !ok || cache.Dir != file || errors.Is(err, ErrNotBundled) {
+		t.Fatalf("a cache root that is a file: %v", err)
+	}
+	root := t.TempDir()
+	first, err := load(bundle, root, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(first.Dir, first.Artifact.Name)
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(bundle, root, "v1"); !errors.As(err, new(*CacheError)) {
+		t.Fatalf("a directory in place of the broker: %v", err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(bundle, root, "v1"); err != nil {
+		t.Fatalf("a repaired cache: %v", err)
+	}
+}
+
+// A load removes the directories of other broker builds that no plugin
+// loaded for keepBuilds, and nothing else: a plugin of another version that
+// runs beside this one keeps its own. A load marks its own build as used.
+func TestALoadRemovesOnlyOldOtherBuilds(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	old := filepath.Join(root, strings.Repeat("ab", 32))
+	recent := filepath.Join(root, strings.Repeat("cd", 32))
 	other := filepath.Join(root, "notes")
-	for _, dir := range []string{old, other} {
+	for _, dir := range []string{old, recent, other} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := load(fakeBundle("v1", 1), root, "v1"); err != nil {
+	long := time.Now().Add(-keepBuilds - time.Hour)
+	for _, dir := range []string{old, other} {
+		if err := os.Chtimes(dir, long, long); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bundle, err := load(fakeBundle("v1", 1), root, "v1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("an older build was kept: %v", err)
+		t.Fatalf("an old build was kept: %v", err)
 	}
-	if _, err := os.Stat(other); err != nil {
-		t.Fatalf("a directory that is no build was removed: %v", err)
+	for _, dir := range []string{recent, other} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("%s was removed: %v", dir, err)
+		}
+	}
+	if err := os.Chtimes(bundle.Dir, long, long); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(fakeBundle("v1", 1), root, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(bundle.Dir); err != nil || time.Since(info.ModTime()) > time.Minute {
+		t.Fatalf("a load did not mark its build as used: %v", err)
 	}
 }

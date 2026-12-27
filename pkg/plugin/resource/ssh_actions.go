@@ -96,7 +96,7 @@ func sshAction(ctx context.Context, _ *proxmox.Client, request resourcev2.Action
 	case actionBrokerRetry:
 		return brokerRetry(request.Route.Connection, node)
 	case actionHostProcesses, actionHostServices, actionHostSockets, actionHostDrives:
-		return nodeHostRead(ctx, request.Route.Connection, node, request.Action)
+		return nodeHostRead(ctx, request.Route.Connection, node, request)
 	}
 	params, err := actionParams(request.Input)
 	if err != nil {

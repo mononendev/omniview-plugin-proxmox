@@ -15,6 +15,7 @@ import (
 	"github.com/omniviewdev/systems-broker/pkg/observation"
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/hostview"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/live"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -57,13 +58,14 @@ var liveAction = sdkaction.Descriptor{
 	Presentation: notForAgents(),
 }
 
-// liveRead runs read on the broker of node. A broker that is off, not
-// bundled or does not start is part of the answer, not a failure of the
-// action: the page shows why there are no values.
-// brokerReadTimeout bounds one view's reads of a running broker.
+// brokerReadTimeout bounds one read of live values from a running broker.
 const brokerReadTimeout = 10 * time.Second
 
-func liveRead(ctx context.Context, connection, node string, read func(context.Context, *nodeaccess.Access, *nodeaccess.BrokerLease) (map[string]any, error)) (resourcev2.Value, error) {
+// liveRead runs read on the broker of node, for at most timeout once the
+// broker runs. A broker that is off, not bundled or does not start is part
+// of the answer, not a failure of the action: the page shows why there are
+// no values.
+func liveRead(ctx context.Context, connection, node string, timeout time.Duration, read func(context.Context, *nodeaccess.Access, *nodeaccess.BrokerLease) (map[string]any, error)) (resourcev2.Value, error) {
 	m, ok := nodeaccess.Lookup(connection)
 	if !ok {
 		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
@@ -79,10 +81,15 @@ func liveRead(ctx context.Context, connection, node string, read func(context.Co
 	defer lease.Release()
 	// The host's deadline for an action is ten minutes; a read of a running
 	// broker needs seconds, and the broker refuses more than five minutes.
-	readCtx, cancel := context.WithTimeout(ctx, brokerReadTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	answer, err := read(readCtx, m, lease)
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+			resLog().Warnw(ctx, "broker read failed", "node", node, "error_class", "timeout", "timeout_ms", timeout.Milliseconds())
+			return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "TIMEOUT", Title: "Read took too long", Err: err,
+				Message: "The broker on " + node + " did not finish this read in " + timeout.String() + ". Use a filter to read less."}
+		}
 		return resourcev2.Value{}, liveError(node, err)
 	}
 	answer["available"] = true
@@ -95,16 +102,35 @@ func liveError(node string, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	// The log keeps the cause as a class; the broker's own text stays out.
+	class := "other"
+	if remote, ok := errors.AsType[*client.Error](err); ok {
+		class = remote.Code.String()
+	} else if errors.Is(err, hostview.ErrNoCgroupSelector) {
+		class = "no_cgroup_selector"
+	}
+	resLog().Warnw(context.Background(), "broker read failed", "node", node, "error_class", class)
+	if errors.Is(err, hostview.ErrNoCgroupSelector) {
+		return &resourcev2.ResourceOperationError{Code: "UNSUPPORTED", Title: "Broker too old", Err: err,
+			Message: "The broker on " + node + " cannot read the processes of one control group, so it would list every process of the node. " +
+				"Install a release of the plugin whose broker reads them."}
+	}
 	message := "The broker on " + node + " could not read the values."
-	if remote, ok := errors.AsType[*client.Error](err); ok && remote.Code == v1.Code_UNSUPPORTED {
-		message = "The broker on " + node + " cannot read these values on this node."
+	if remote, ok := errors.AsType[*client.Error](err); ok {
+		switch remote.Code {
+		case v1.Code_UNSUPPORTED:
+			message = "The broker on " + node + " cannot read these values on this node."
+		case v1.Code_RESOURCE_EXHAUSTED:
+			return &resourcev2.ResourceOperationError{Code: "TOO_MANY", Title: "Too many to read", Err: err,
+				Message: "The broker on " + node + " has more to send than one read carries. Use a filter to read less."}
+		}
 	}
 	return &resourcev2.ResourceOperationError{Code: "UNAVAILABLE", Title: "Live values not read", Message: message, Err: err}
 }
 
 // nodeLive reads a node's values.
 func nodeLive(ctx context.Context, connection, node string) (resourcev2.Value, error) {
-	return liveRead(ctx, connection, node, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, connection, node, brokerReadTimeout, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
 		return live.Node(ctx, lease.Memo(), func(ctx context.Context) (*observation.NodeHealthSample, error) {
 			return observation.ReadNodeHealth(ctx, lease.Client())
 		}, time.Now())
@@ -135,7 +161,7 @@ func (k *kind) guestLive(ctx context.Context, client *proxmox.Client, request re
 	if err != nil {
 		return resourcev2.Value{}, resourcev2.NewError("INVALID_REQUEST", err.Error())
 	}
-	return liveRead(ctx, request.Route.Connection, g.Node, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, request.Route.Connection, g.Node, brokerReadTimeout, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
 		answer, err := live.Guest(ctx, lease.Memo(), path, func(ctx context.Context, selection *v1.ResourceGroupSelection, fields ...string) (*observation.ResourceGroupSample, error) {
 			return observation.ReadResourceGroups(ctx, lease.Client(), selection, fields...)
 		}, time.Now())

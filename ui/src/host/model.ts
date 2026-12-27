@@ -27,6 +27,8 @@ export type ProcessRow = {
   readonly rssBytes?: number | undefined;
   readonly threads?: number | undefined;
   readonly cpuSeconds?: number | undefined;
+  /** CPUs used over the answer's CPU window, from two of the broker's reads: 1 is one CPU fully busy. */
+  readonly cpuCores?: number | undefined;
   readonly started?: string | undefined;
   readonly group?: string | undefined;
   readonly guest?: GuestRef | undefined;
@@ -41,7 +43,9 @@ export type SocketRow = {
   readonly local: string;
   readonly remote: string;
   readonly state: string;
-  readonly owners: ReadonlyArray<{ readonly pid: number; readonly name?: string | undefined; readonly guest?: GuestRef | undefined }>;
+  /** At most four owners; `moreOwners` counts the rest. A guest is its id, `lxc/201`. */
+  readonly owners: ReadonlyArray<{ readonly pid: number; readonly name?: string | undefined; readonly guest?: string | undefined }>;
+  readonly moreOwners: number;
 };
 
 export type DriveRow = {
@@ -61,12 +65,28 @@ export type InterfaceRow = { readonly name: string; readonly up: boolean; readon
 
 export type ThreadRow = { readonly tid: number; readonly name: string; readonly kind: string; readonly vcpu?: number | undefined; readonly cpuSeconds?: number | undefined; readonly state?: string | undefined };
 
-/** What every view answer carries beside its rows. */
-export type ViewHeader = { readonly time?: string | undefined; readonly limitations: readonly string[]; readonly partial: boolean };
+/**
+ * What every view answer carries beside its rows: a view shows at most 2,000 rows, those that matter first, so `shown` of `matched` says how many of the rows its filter matched it shows.
+ */
+export type ViewHeader = {
+  readonly time?: string | undefined;
+  readonly limitations: readonly string[];
+  readonly partial: boolean;
+  readonly shown?: number | undefined;
+  readonly matched?: number | undefined;
+  readonly cpuWindowSeconds?: number | undefined;
+};
 
 export function headerOf(answer: unknown): ViewHeader {
   const a = object(answer);
-  return { time: optionalText(a.time), limitations: Array.isArray(a.limitations) ? a.limitations.filter((l): l is string => typeof l === 'string') : [], partial: a.partial === true };
+  return {
+    time: optionalText(a.time),
+    limitations: Array.isArray(a.limitations) ? a.limitations.filter((l): l is string => typeof l === 'string') : [],
+    partial: a.partial === true,
+    shown: numberOf(a.shown),
+    matched: numberOf(a.matched),
+    cpuWindowSeconds: numberOf(a.cpuWindowSeconds),
+  };
 }
 
 export function processesOf(value: unknown): readonly ProcessRow[] {
@@ -79,6 +99,7 @@ export function processesOf(value: unknown): readonly ProcessRow[] {
     rssBytes: numberOf(p.rssBytes),
     threads: numberOf(p.threads),
     cpuSeconds: numberOf(p.cpuSeconds),
+    cpuCores: numberOf(p.cpuCores),
     started: optionalText(p.started),
     group: optionalText(p.group),
     guest: guestOf(p.guest),
@@ -97,7 +118,8 @@ export function socketsOf(value: unknown): readonly SocketRow[] {
     local: text(s.local),
     remote: text(s.remote),
     state: text(s.state),
-    owners: list(s.owners).map((o) => ({ pid: numberOf(o.pid) ?? 0, name: optionalText(o.name), guest: guestOf(o.guest) })),
+    owners: list(s.owners).map((o) => ({ pid: numberOf(o.pid) ?? 0, name: optionalText(o.name), guest: optionalText(o.guest) })),
+    moreOwners: numberOf(s.moreOwners) ?? 0,
   }));
 }
 

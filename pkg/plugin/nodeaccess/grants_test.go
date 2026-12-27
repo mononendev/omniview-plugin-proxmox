@@ -53,7 +53,9 @@ func localBroker(t *testing.T, g grantSet) *client.Client {
 // selfRef is this test process as the broker names it.
 func selfRef(t *testing.T, c *client.Client) *v1.ProcessRef {
 	t.Helper()
-	batch, err := c.Processes(context.Background())
+	batch, err := c.Call(context.Background(), &v1.Request{
+		Probe: "processes", Operation: v1.Operation_LIST, Filter: &v1.Filter{Pid: uint32(os.Getpid())},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,12 +83,12 @@ func TestEveryViewWorksWithExactlyTheBrokersGrants(t *testing.T) {
 		t.Fatalf("Live (guest): %v", err)
 	}
 	for name, read := range map[string]func() error{
-		"processes": func() error { _, err := hostview.Processes(ctx, c, true); return err },
-		"services":  func() error { _, err := hostview.Services(ctx, c); return err },
-		"sockets":   func() error { _, err := hostview.Sockets(ctx, c); return err },
-		"drives":    func() error { _, err := hostview.Drives(ctx, c); return err },
+		"processes": func() error { _, err := hostview.Processes(ctx, hostview.Of(c), hostview.Query{}, true); return err },
+		"services":  func() error { _, err := hostview.Services(ctx, hostview.Of(c), hostview.Query{}); return err },
+		"sockets":   func() error { _, err := hostview.Sockets(ctx, hostview.Of(c), hostview.Query{}); return err },
+		"drives":    func() error { _, err := hostview.Drives(ctx, c, hostview.Query{}); return err },
 		"guest": func() error {
-			_, err := hostview.GuestView(ctx, c, hostview.Guest{Type: "qemu", VMID: 100}, false)
+			_, err := hostview.GuestView(ctx, c, hostview.Guest{Type: "qemu", VMID: 100}, hostview.Query{}, false)
 			return err
 		},
 	} {

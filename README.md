@@ -159,8 +159,9 @@ node; it closes a minute after its last shell ends, and keepalives notice a conn
 within about 60 seconds; data that arrives counts as an answer, so a busy shell on a slow link is not
 cut off. A new shell on a connection that received nothing for 5 seconds first checks that it still
 answers. If it gets no answer within 10 seconds, only that shell fails, with **Node not answering**;
-the shells already open keep running until the keepalives decide. At most 8 shells share one node and
-at most 16 nodes are connected at once.
+the shells already open keep running until the keepalives decide. At most 9 sessions share one node:
+shells, and the node's broker when it runs (so 8 shells fit beside a broker, 9 without one). At most
+16 nodes are connected at once.
 Stopping the connection, or quitting Omniview, ends every SSH shell. The Shell button opens the mode
 `shell` names; the Shell menu offers each mode and says why one is not available. A failed shell never
 switches modes by itself: its error names the other mode. `pct enter` needs `root` on the node. A
@@ -193,22 +194,46 @@ turns it on, because it means running a program there:
   such as `uname` and `timeout`; the broker reads `/proc`, `/sys` and systemd over D-Bus.
 - **Starting and stopping.** The broker starts the first time a view needs it and runs until no view
   has used it for 5 minutes, the SSH connection ends, or the connection to the cluster stops. Then it
-  ends, and its directory is removed. A start whose views were all closed is ended at once.
+  ends, and its directory is removed. A start whose views were all closed is ended at once. When
+  Omniview vanishes without closing the connection (a dead network path), the broker misses the
+  plugin's heartbeats and ends by itself after about 45 seconds (56 s measured on the sandbox), and
+  its directory is removed. When every process of the account on the node is killed at once
+  (`kill -9`), nothing is left to remove the broker's file: it stays in `/tmp` or the home directory
+  until the next start of the broker for the same cluster, node and account removes it.
 - **Failed starts.** A start that may pass by itself (the network, a busy node) is tried again only
   after 5 s, 15 s, 1 minute, then every 5 minutes, however often a view asks. A refused login, a
-  refused or changed host key, a missing passphrase and a failed upload are never tried again by
-  themselves: the view shows the reason and a **Try again** button, so an open tab cannot lock the
-  account out (fail2ban).
+  refused or changed host key, a missing passphrase, a failed upload (no directory the account may
+  write and run programs from, for example both mounted `noexec`), a node the broker does not run on
+  (not Linux on amd64, or no `sha256sum` or `shasum`) and a cache on this computer that cannot take the
+  broker are never tried again by themselves: the view shows the reason and a **Try again** button,
+  so an open tab cannot lock the account out (fail2ban).
 - **What it may read.** Besides what every account may read, the broker gets two read-only grants,
   each for one view: process inventory, for the threads of a VM's QEMU process in its **Host view**,
   and drive topology, for drives with serial number, WWN, shelf and slot. It gets no control of
   services or processes, no file browsing roots, no package authority, no enclosure commands, and
-  no cache on the node.
-- **Root and the API token.** With `user: root` the broker sees what the read-only API token cannot:
-  every process of the node and of its containers with its user, memory and control group, every
-  socket and its owner, systemd services, drive serial numbers and WWNs, and, with
-  `command_lines: true`, command lines, which can hold passwords and tokens. Use an account with
-  less access when the views need not show all of it.
+  no cache on the node. The process inventory grant is wider than the view needs, a limit of the
+  present broker, which has no narrower grant: it lets the broker read the open files and connections
+  of any one process the plugin names. The plugin asks only for the threads of the VM's QEMU process.
+- **The broker and the API token.** The broker sees what the read-only API token cannot, including
+  the guests the token may not see: a node's **Host** tab lists the processes, sockets and volumes
+  of every guest on the node, whatever the token's `VM.Audit`. It shows every process of the node and
+  of its containers with its user, memory and control group, every socket, systemd services, drive
+  serial numbers and WWNs, and, with `command_lines: true`, command lines, which can hold passwords
+  and tokens. Give the views only to people who may see all of the node.
+- **Root or another account.** The broker runs as the SSH account; there is no way to give it less.
+  A Proxmox VE node mounts `/proc` without `hidepid`, so an account other than root sees almost the
+  same. Tested on the sandbox (PVE 9.3) with root and the unprivileged account `sbuser`:
+
+  | Feature | Non-root account | Root |
+  |---|---|---|
+  | Node shell | works | works |
+  | Container shell (`pct enter`) | fails: `pct` needs root | works |
+  | Broker start | works (uploads to `/tmp`) | works |
+  | Live tab, node and guest | every value | every value |
+  | Processes, Services, Host view (processes, QEMU threads, interfaces, volumes) | the same rows as root | all |
+  | Sockets | every socket, but no owner (reading another user's open files needs root) | owners and their guests |
+  | Disks and drives | the same as root on the sandbox's virtual disks; physical shelves and slots not tested | all |
+  | API features | not affected | not affected |
 - **Limits.** At most 8 brokers run in one cluster, and at most 3 start at once.
 - **State.** The node's **SSH host key** dialog shows the broker's state: off, not bundled,
   not running, starting, running, did not start (and why) or stopped.
@@ -238,15 +263,27 @@ Rules for these values:
 view** tab. Each view reads the broker once when it opens and again on **Refresh**; nothing is
 watched, and no view reads more than its one node or guest.
 
-| View | What it shows |
-|---|---|
-| Processes (node) | Each process with its PID, user, memory, CPU time, threads, control group and the guest that owns it |
-| Services (node) | systemd services with their state, main PID and last exit status |
-| Sockets (node) | The node's sockets with the processes, and their guests, that own them |
-| Disks and drives (node) | Block devices with size, drive (vendor, model, serial), shelf and slot when an enclosure tells them, LVM or ZFS volume and its vmid |
-| Host view (guest) | The guest's processes; for a VM the threads of its QEMU process (vCPU, IO, vhost); its tap or veth interfaces with their network device and bridge; its volumes |
+| View | What it shows | Order | Filters |
+|---|---|---|---|
+| Processes (node) | Each process with its PID, user, state, CPU cores, memory, CPU time, threads, control group and the guest that owns it | most CPU, then most memory | name, PID, guest, state |
+| Services (node) | systemd services with their state, main PID and last exit status | failed, then running, by name | name, main PID, state |
+| Sockets (node) | The node's sockets with up to four processes, and their guests, that own them | listening (TCP `LISTEN`, then unconnected UDP), by local address | name or address, PID, guest, state |
+| Disks and drives (node) | Block devices with size, drive (vendor, model, serial), shelf and slot when an enclosure tells them, LVM or ZFS volume and its vmid | by name | name, guest |
+| Host view (guest) | The processes of the guest's control group; for a VM the threads of its QEMU process (vCPU, IO, vhost); its tap or veth interfaces with their network device and bridge; its volumes | processes as on the node | name, PID, state |
 
 Rules for these views:
+- A view shows at most 2,000 rows, those first in its order, and says how many of how many it shows
+  ("Showing 2,000 of 30,412 processes"). Its filters are applied before that cut, so a filter finds
+  a row the cut leaves out. The broker itself selects by PID, by socket state, and by a guest's
+  control group; the other filters are applied as the rows arrive. A view whose rows have long texts
+  stops earlier so that the answer fits what Omniview carries, and says so the same way.
+- A guest's Host view asks the broker only for the processes of the guest's control group
+  (`qemu.slice/<vmid>.scope`, `lxc/<vmid>`). A broker that cannot select by control group is
+  reported as too old; its other processes are never shown as the guest's.
+- **CPU cores** is what a process used over one second, measured by the broker between two of its
+  reads when the view opens: 1.00 is one CPU fully busy, and a process younger than that second has
+  none. **CPU time** is all it used since it started.
+- A read that takes longer than 30 s, or more than the broker sends in one read, says "use a filter".
 - A process's guest comes from its own control group (`qemu.slice/<vmid>.scope`, `lxc/<vmid>`) in
   the same read, and a process is named by its PID together with its start time, so a reused PID
   never shows another process's guest.
@@ -258,7 +295,11 @@ Rules for these views:
   broker.
 
 The broker is built into the plugin (`linux/amd64`, version-locked to the plugin) and is never
-downloaded. A build without it, such as a plain `go build`, says "not bundled".
+downloaded. A build without it, such as a plain `go build`, says "not bundled". Before each start the
+plugin writes it to `omniview-proxmox/broker/<sha256>` in the user cache directory
+(`~/.cache` on Linux). A cache it cannot write is reported as such, with its path, and works again
+after **Try again** once it is repaired. Builds of other plugin versions stay there until no plugin
+has used them for 7 days.
 
 ### 4. Check the token from the Omniview machine
 

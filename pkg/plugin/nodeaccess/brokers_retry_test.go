@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/broker"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 )
 
@@ -67,14 +69,19 @@ func TestAFailedStartIsTriedAgainOnlyAfterItsDelay(t *testing.T) {
 	}
 }
 
-// A refused login, a refused host key and a failed upload are never repeated
-// by themselves: only the person's Retry starts again.
+// A refused login, a refused host key, a failed upload and a node that
+// cannot run the broker (another system, no sha256sum or shasum, which ends
+// the deployment before it prepares the upload) are never repeated by
+// themselves: only the person's Retry starts again.
 func TestARefusalWaitsForThePersonsRetry(t *testing.T) {
 	for _, failure := range []error{
 		&sshaccess.Error{Class: sshaccess.ClassAuth, Node: "pve1", Title: "Login refused"},
 		&sshaccess.Error{Class: sshaccess.ClassHostKeyChanged, Node: "pve1", Title: "Host key changed"},
 		&sshaccess.Error{Class: sshaccess.ClassHostKeyUnknown, Node: "pve1", Title: "Unknown host key"},
 		startFailure("pve1", &bootstrap.Error{Stage: "upload", Err: errors.New("noexec")}),
+		startFailure("pve1", &bootstrap.Error{Stage: "discovery", Err: errors.New("target platform linux/arm64 does not match")}),
+		startFailure("pve1", &bootstrap.Error{Stage: "selection", Err: errors.New("no artifact")}),
+		startFailure("pve1", &bootstrap.Error{Stage: "prepare", Err: errors.New("EOF"), Stderr: "sha256sum or shasum is required"}),
 	} {
 		e, c := failingEnv(t, failure)
 		for range 3 {
@@ -89,6 +96,37 @@ func TestARefusalWaitsForThePersonsRetry(t *testing.T) {
 		if e.opens.Load() != 2 {
 			t.Fatalf("%v: Retry did not start again", failure)
 		}
+	}
+}
+
+// A cache this computer cannot write is said as such, with the directory
+// below the home directory written short, and waits for Try again; only a
+// build without the broker is "not bundled".
+func TestACacheProblemIsNotANotBundledBuild(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".cache", "omniview-proxmox", "broker")
+	failure := loadFailure("pve1", &broker.CacheError{Dir: dir, Err: errors.New("is a directory")})
+	if failure.Class != ClassBrokerCache || !strings.Contains(failure.Message, "~/.cache/omniview-proxmox/broker") || strings.Contains(failure.Message, home+"/") {
+		t.Fatalf("%+v", failure)
+	}
+	if loadFailure("pve1", broker.ErrNotBundled).Class != ClassBrokerNotBundled {
+		t.Fatal("a build without the broker is not 'not bundled'")
+	}
+	if upload := startFailure("pve1", &bootstrap.Error{Stage: "prepare", Err: errors.New("EOF")}); !strings.Contains(upload.Suggestion, "noexec") {
+		t.Fatalf("no executable directory: %+v", upload)
+	}
+	e, _ := failingEnv(t, failure)
+	_, _ = e.b.Acquire(context.Background(), "pve1")
+	if s := e.b.Status("pve1"); s.State != BrokerFailed || !s.NeedsRetry {
+		t.Fatalf("status %+v", s)
+	}
+	e.b.Retry("pve1")
+	_, _ = e.b.Acquire(context.Background(), "pve1")
+	if e.opens.Load() != 2 {
+		t.Fatal("Try again did not load the broker again")
 	}
 }
 
@@ -118,6 +156,44 @@ func TestARefusedKeyLogsInOnce(t *testing.T) {
 	}
 	if srv.Accepted() != 1 {
 		t.Fatalf("%d logins for 10 polls", srv.Accepted())
+	}
+}
+
+// A caller that comes while a start whose callers all left still winds down
+// gets a start of its own, not the old one's cancellation.
+func TestANewCallerOfACanceledStartGetsANewStart(t *testing.T) {
+	e := newBrokerEnv(t)
+	release := make(chan struct{})
+	e.b.open = func(ctx, _ context.Context, _ string, _ *sshaccess.Lease) (brokerConn, string, error) {
+		if e.opens.Add(1) == 1 {
+			<-ctx.Done()
+			<-release // the first start takes a moment to wind down
+			return nil, "", ctx.Err()
+		}
+		return newFakeBroker(), "v-test", nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() { _, err := e.b.Acquire(ctx, "pve1"); first <- err }()
+	waitUntil(t, func() bool { return e.opens.Load() == 1 })
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first caller: %v", err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		lease, err := e.b.Acquire(ctx, "pve1")
+		if err == nil {
+			lease.Release()
+		}
+		second <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if err := <-second; err != nil || e.opens.Load() != 2 {
+		t.Fatalf("second caller: %v after %d starts", err, e.opens.Load())
 	}
 }
 

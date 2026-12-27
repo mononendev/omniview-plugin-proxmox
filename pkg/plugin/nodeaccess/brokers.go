@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +80,7 @@ type BrokerStatus struct {
 const (
 	ClassBrokerOff        sshaccess.Class = "broker_off"
 	ClassBrokerNotBundled sshaccess.Class = "broker_not_bundled"
+	ClassBrokerCache      sshaccess.Class = "broker_cache"
 	ClassBrokerStart      sshaccess.Class = "broker_start_failed"
 	ClassBrokerLost       sshaccess.Class = "broker_lost"
 	ClassBrokerLimit      sshaccess.Class = "broker_limit"
@@ -148,9 +152,11 @@ type brokerSession struct {
 type brokerStart struct {
 	done chan struct{}
 	err  error
-	// cancel ends the start when its last waiting caller left.
-	cancel  context.CancelFunc
-	waiters int
+	// cancel ends the start when its last waiting caller left; canceled
+	// is then set, and a new caller waits for the end and starts anew.
+	cancel   context.CancelFunc
+	canceled bool
+	waiters  int
 }
 
 // newBrokers builds the brokers of a cluster whose section enables them.
@@ -212,6 +218,20 @@ func (b *Brokers) Acquire(ctx context.Context, node string) (*BrokerLease, error
 			return &BrokerLease{b: b, n: n, s: s}, nil
 		}
 		f := n.start
+		if f != nil && f.canceled {
+			// Every caller of this start left: it ends for nobody. A new
+			// caller starts again once it has wound down.
+			b.mu.Unlock()
+			select {
+			case <-f.done:
+			case <-ctx.Done():
+			}
+			b.mu.Lock()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
 		if f == nil {
 			if n.failure != nil && (n.status.NeedsRetry || b.now().Before(n.status.RetryAt)) {
 				return nil, n.failure
@@ -235,6 +255,7 @@ func (b *Brokers) Acquire(ctx context.Context, node string) (*BrokerLease, error
 			// The start goes on while another caller waits for it.
 			if f.waiters == 0 {
 				f.cancel()
+				f.canceled = true
 			}
 			return nil, ctx.Err()
 		}
@@ -388,7 +409,9 @@ func (b *Brokers) failed(n *brokerNode, err error) {
 
 // passing reports whether a failed start may pass by itself: the network,
 // a busy node or a broker that did not come up. A refused login or host key,
-// a missing passphrase, a failed upload and every failure not known to pass
+// a missing passphrase, a failed upload, a node that cannot run the broker
+// (its system or architecture, or no sha256sum or shasum, which ends the
+// deployment as it prepares the upload) and every failure not known to pass
 // would only repeat, and wait for the person.
 func passing(err error) bool {
 	e, ok := errors.AsType[*sshaccess.Error](err)
@@ -404,7 +427,7 @@ func passing(err error) bool {
 			return false
 		}
 		stage, ok := errors.AsType[*bootstrap.Error](err)
-		return !ok || stageWords(stage.Stage) != stageWords("upload")
+		return !ok || stageWords(stage.Stage) != stageWords("upload") && stageWords(stage.Stage) != stageWords("discovery")
 	default:
 		return false
 	}
@@ -555,7 +578,7 @@ var brokerGrants = grantSet{ProcessInventory: true, DriveTopology: true}
 func openBroker(ctx, life context.Context, node, owner string, lease *sshaccess.Lease) (brokerConn, string, error) {
 	bundle, err := broker.Load()
 	if err != nil {
-		return nil, "", notBundled(node, err)
+		return nil, "", loadFailure(node, err)
 	}
 	conn, err := bootstrap.ConnectExec(life, &bootstrap.ExecOptions{
 		Open: func(context.Context) (bootstrap.ExecTransport, error) {
@@ -620,6 +643,28 @@ func notBundled(node string, err error) *sshaccess.Error {
 		"Install a release of the plugin, or build it with make broker.", false, err)
 }
 
+// loadFailure words a broker that could not be written to this computer's
+// cache for a start: a build without it is not bundled; a cache that cannot
+// take it says where, with the home directory written as ~.
+func loadFailure(node string, err error) *sshaccess.Error {
+	cache, ok := errors.AsType[*broker.CacheError](err)
+	if !ok {
+		return notBundled(node, err)
+	}
+	dir := "the user cache directory"
+	if cache.Dir != "" {
+		dir = cache.Dir
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if rest, below := strings.CutPrefix(dir, home+string(filepath.Separator)); below {
+				dir = filepath.Join("~", rest)
+			}
+		}
+	}
+	return brokerError(ClassBrokerCache, node, "Broker cache not writable",
+		"The plugin could not write the broker to "+dir+" on this computer before starting it on "+node+".",
+		"Check that this account can write there and that no other file or directory is in the way, then press Try again.", false, err)
+}
+
 func brokerClosed(node string) *sshaccess.Error {
 	return brokerError(ClassBrokerClosed, node, "Connection stopped",
 		"The Omniview connection to this cluster was stopped.", "Connect to the cluster again.", false, nil)
@@ -635,8 +680,12 @@ func startFailure(node string, err error) *sshaccess.Error {
 	if remote, ok := errors.AsType[*client.Error](err); ok {
 		message = "The broker on " + node + " refused the plugin's client (" + remote.Code.String() + ")."
 	}
-	return brokerError(ClassBrokerStart, node, "Broker did not start", message,
-		"Check that the node runs Linux on amd64 and that its SSH account can write to /tmp or its home directory.", true, err)
+	suggestion := "Check that the node runs Linux on amd64 and that its SSH account can write to /tmp or its home directory."
+	if stage, ok := errors.AsType[*bootstrap.Error](err); ok && stageWords(stage.Stage) == stageWords("upload") {
+		suggestion = "The broker needs a directory that the SSH account can write and run programs from: /tmp or its home directory. " +
+			"Check that one of them is not mounted noexec and has free space."
+	}
+	return brokerError(ClassBrokerStart, node, "Broker did not start", message, suggestion, true, err)
 }
 
 func stageWords(stage string) string {

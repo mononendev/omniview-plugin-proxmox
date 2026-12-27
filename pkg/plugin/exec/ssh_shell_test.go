@@ -379,7 +379,7 @@ func isTitled(err error, title string) bool {
 // The text of an error says its title once and ends each sentence once.
 func TestErrorTextSaysTheTitleOnce(t *testing.T) {
 	e := &sshaccess.Error{Class: sshaccess.ClassSessionLimit, Title: "Too many shells on this node",
-		Message: "The plugin opens at most 8 shells on one node's SSH connection.", Suggestion: "Close another shell on pve1, then try again."}
+		Message: "The plugin opens at most 9 sessions on one node's SSH connection: shells, and a broker when one runs.", Suggestion: "Close another shell on pve1, then try again."}
 	for _, err := range []error{sshError(e), shellError(e, e.Title, e.Message, e.Suggestion, true)} {
 		text := err.Error()
 		if strings.Count(text, e.Title) != 1 || strings.Contains(text, "..") || !errors.Is(err, e) {

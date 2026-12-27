@@ -77,8 +77,8 @@ github.com/omniviewdev/grpc-go v1.85.1-0.20261221020036-f971715c210a h1:pWyS42wj
 github.com/omniviewdev/grpc-go v1.85.1-0.20261221020036-f971715c210a/go.mod h1:0rQrOD58yjal/0EaVbGBANindixsCZNQPDV3VKtaKuQ=
 github.com/omniviewdev/plugin-sdk v0.69.0 h1:CMdcFeXsZdnM2F/dOficcS7EY0n9dWpgIHMhcsBCRt8=
 github.com/omniviewdev/plugin-sdk v0.69.0/go.mod h1:tq6QQtWjus4rd5IcxbsT7R12qGipatYPsKlNDnHlrrQ=
-github.com/omniviewdev/systems-broker v0.1.1-0.20261227173628-bf9e23ac13ed h1:WlIQRWqDAPIKi54c7awv+m0BqPcsV2b26zUj1noPhCg=
-github.com/omniviewdev/systems-broker v0.1.1-0.20261227173628-bf9e23ac13ed/go.mod h1:PE/4MrGN4yOu0Ux95Dcc5QcCRZaAmgaAiMl0Pb8Yt4A=
+github.com/omniviewdev/systems-broker v0.1.1-0.20261227184127-492cdf6ed0db h1:2ymIGIp7RrQpEcScv2+PdV5wXXJ7dAojl415gUqCqTo=
+github.com/omniviewdev/systems-broker v0.1.1-0.20261227184127-492cdf6ed0db/go.mod h1:PE/4MrGN4yOu0Ux95Dcc5QcCRZaAmgaAiMl0Pb8Yt4A=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/power-devops/perfstat v0.0.0-20260805114148-88456608a4f6 h1:jL3a8soXdzuTCcRnKhOmtcsVOObdDTFf4O2B403HPRU=
 github.com/power-devops/perfstat v0.0.0-20260805114148-88456608a4f6/go.mod h1:OmDBASR4679mdNQnz2pUhc2G8CO2JrUAVFDRBDP/hJE=

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/omniviewdev/systems-broker/pkg/bootstrap"
 )
@@ -55,13 +56,29 @@ var Bundled = sync.OnceValue(func() error {
 	return err
 })
 
+// CacheError is a cache directory that cannot take the bundled broker: the
+// build holds it, but this computer cannot write it for a start. Each Load
+// tries again, so a repaired cache works at the next start.
+type CacheError struct {
+	// Dir is the cache directory, or empty when there is none.
+	Dir string
+	Err error
+}
+
+func (e *CacheError) Error() string {
+	return "broker: cannot write the bundled broker to the cache " + e.Dir + ": " + e.Err.Error()
+}
+
+func (e *CacheError) Unwrap() error { return e.Err }
+
 // Load writes the embedded broker below the user cache directory for a
 // start. Each call checks the file again, so a removed or replaced one is
-// written anew, and removes the directories of other broker builds.
+// written anew, and removes the directories of old builds of other plugin
+// versions.
 func Load() (*Bundle, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return nil, fmt.Errorf("broker: no cache directory for the bundled broker: %w", err)
+		return nil, &CacheError{Err: err}
 	}
 	return load(embedded, filepath.Join(cache, "omniview-proxmox", "broker"), moduleVersion())
 }
@@ -78,9 +95,13 @@ func load(fsys fs.FS, root, version string) (*Bundle, error) {
 	}
 	dir := filepath.Join(root, artifact.SHA256)
 	if err := materialise(dir, artifact.Name, binary); err != nil {
-		return nil, err
+		return nil, &CacheError{Dir: root, Err: err}
 	}
-	removeOtherBuilds(root, artifact.SHA256)
+	// The directory's time says when a plugin last used this build. A mark
+	// that fails costs at most a write of the build at a later start.
+	now := time.Now()
+	_ = os.Chtimes(dir, now, now)
+	removeOtherBuilds(root, artifact.SHA256, now)
 	return &Bundle{Manifest: manifest, Artifact: artifact, Dir: dir}, nil
 }
 
@@ -113,18 +134,26 @@ func read(fsys fs.FS, version string) (bootstrap.Manifest, bootstrap.Artifact, [
 	return manifest, artifact, binary, nil
 }
 
+// keepBuilds is how long the build of another plugin version stays after
+// its plugin last loaded it: two versions that run side by side keep their
+// own, and a build no plugin uses goes.
+const keepBuilds = 7 * 24 * time.Hour
+
 // removeOtherBuilds removes the directories of other broker builds below
-// root, named by their SHA-256 like keep. A plugin of another version that
-// still runs writes its own again at its next start. A directory that cannot
-// be removed stays; it costs only space.
-func removeOtherBuilds(root, keep string) {
+// root, named by their SHA-256 like keep, that no plugin loaded for
+// keepBuilds before now. A directory that cannot be removed stays; it costs
+// only space.
+func removeOtherBuilds(root, keep string, now time.Time) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if _, err := hex.DecodeString(name); e.IsDir() && name != keep && len(name) == sha256.Size*2 && err == nil {
+		if _, err := hex.DecodeString(name); !e.IsDir() || name == keep || len(name) != sha256.Size*2 || err != nil {
+			continue
+		}
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > keepBuilds {
 			_ = os.RemoveAll(filepath.Join(root, name))
 		}
 	}

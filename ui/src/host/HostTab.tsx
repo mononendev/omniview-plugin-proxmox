@@ -1,4 +1,4 @@
-import { Button, DataTable, Notice, SectionCard, SegmentedControl, Stack, StatStrip, type DataTableColumn } from '@omniviewdev/kit';
+import { Button, DataTable, Notice, SearchField, SectionCard, SegmentedControl, Stack, StatStrip, TextInput, type DataTableColumn } from '@omniviewdev/kit';
 import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewdev/runtime/ui/v2';
 import { useCallback, useEffect, useState } from 'react';
 
@@ -25,33 +25,71 @@ const NODE_VIEWS = [
   { value: 'host-drives', label: 'Disks and drives' },
 ] as const;
 
-type Read = { readonly answer?: unknown; readonly error?: string | undefined; readonly busy: boolean };
+/** A view's filters as typed: a name, a PID, a guest (qemu/300, lxc/201 or a VMID) and a state. */
+export type Filters = { readonly name: string; readonly pid: string; readonly guest: string; readonly state: string };
+const NO_FILTERS: Filters = { name: '', pid: '', guest: '', state: '' };
 
-/** Reads one view once when it opens and again on Refresh; nothing is watched. */
-function useHostRead(entry: Entry, action: string): Read & { readonly refresh: () => void } {
-  const [read, setRead] = useState<Read>({ busy: true });
+/** The filters each view takes, as the backend declares them. */
+const VIEW_FILTERS: Readonly<Record<string, ReadonlyArray<keyof Filters>>> = {
+  'host-processes': ['name', 'pid', 'guest', 'state'],
+  'host-services': ['name', 'pid', 'state'],
+  'host-sockets': ['name', 'pid', 'guest', 'state'],
+  'host-drives': ['name', 'guest'],
+  'host-view': ['name', 'pid', 'state'],
+};
+
+const STATE_HINT: Readonly<Record<string, string>> = { 'host-processes': 'R, S, D', 'host-services': 'failed', 'host-sockets': 'LISTEN', 'host-view': 'R, S, D' };
+
+/** What a view's rows are, and the order its cut keeps. */
+const ROWS: Readonly<Record<string, { readonly noun: string; readonly order: string }>> = {
+  'host-processes': { noun: 'processes', order: 'those using the most CPU first, then the most memory' },
+  'host-services': { noun: 'services', order: 'failed ones first, then running ones' },
+  'host-sockets': { noun: 'sockets', order: 'listening ones first' },
+  'host-drives': { noun: 'block devices', order: 'by name' },
+  'host-view': { noun: 'processes', order: 'those using the most CPU first, then the most memory' },
+};
+
+/** The action input of the filters a view takes; empty ones are left out. */
+export function filterInput(action: string, filters: Filters): Record<string, string | number> {
+  const input: Record<string, string | number> = {};
+  for (const key of VIEW_FILTERS[action] ?? []) {
+    const value = filters[key].trim();
+    if (value !== '') input[key] = key === 'pid' ? Number(value) : value;
+  }
+  return input;
+}
+
+type Read = { readonly answer?: unknown; readonly error?: string | undefined; readonly busy: boolean };
+type Done = { readonly key: string; readonly round: number; readonly answer?: unknown; readonly error?: string | undefined };
+
+/**
+ * Reads one view once when it opens and again on Refresh; nothing is watched. An answer belongs to the view and filters it was read for: another view or other filters show "Reading…", never the
+ * previous view's rows. A Refresh keeps the rows until the new answer replaces them.
+ */
+function useHostRead(entry: Entry, action: string, input: Record<string, string | number>): Read & { readonly refresh: () => void } {
   const [round, setRound] = useState(0);
+  const [done, setDone] = useState<Done | undefined>(undefined);
   const route = entry.record.route;
   const reference = entry.record.record.reference;
+  const key = JSON.stringify([action, input]);
   useEffect(() => {
     const abort = new AbortController();
-    callAction({ pluginID: PLUGIN_ID, request: { route, action, input: jsonToValue({}), reference }, signal: abort.signal })
-      .then((value) => !abort.signal.aborted && setRead({ answer: valueToJSON(value), busy: false }))
-      .catch((failure: unknown) => !abort.signal.aborted && setRead({ error: parseAppError(failure).detail, busy: false }));
+    callAction({ pluginID: PLUGIN_ID, request: { route, action, input: jsonToValue(input), reference }, signal: abort.signal })
+      .then((value) => !abort.signal.aborted && setDone({ key, round, answer: valueToJSON(value) }))
+      .catch((failure: unknown) => !abort.signal.aborted && setDone({ key, round, error: parseAppError(failure).detail }));
     return () => abort.abort();
-    // The view reads the object the page names, again only on Refresh or another view.
+    // The view reads the object the page names, again only on Refresh, another view or other filters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [action, round]);
-  const refresh = useCallback(() => {
-    setRead((previous) => ({ ...previous, busy: true }));
-    setRound((n) => n + 1);
-  }, []);
-  return { ...read, refresh };
+  }, [key, round]);
+  const refresh = useCallback(() => setRound((n) => n + 1), []);
+  if (done?.key !== key) return { busy: true, refresh };
+  return { answer: done.answer, error: done.error, busy: done.round !== round, refresh };
 }
 
 const text = (value: string | number | undefined): string => (value === undefined || value === '' ? '—' : String(value));
 const size = (value: number | undefined): string => (value === undefined ? '—' : formatBytes(value));
 const seconds = (value: number | undefined): string => (value === undefined ? '—' : `${value.toFixed(1)} s`);
+const count = (n: number): string => n.toLocaleString('en-US');
 
 function processColumns(commandLines: boolean): ReadonlyArray<DataTableColumn<ProcessRow>> {
   const columns: Array<DataTableColumn<ProcessRow>> = [
@@ -59,6 +97,8 @@ function processColumns(commandLines: boolean): ReadonlyArray<DataTableColumn<Pr
     { id: 'name', header: 'Name', fit: 'id', cell: (p) => p.name, text: (p) => p.name, sortKey: (p) => p.name },
     { id: 'guest', header: 'Guest', fit: 'fixed', width: 110, cell: (p) => text(p.guest?.id), text: (p) => p.guest?.id ?? '', sortKey: (p) => p.guest?.id ?? '' },
     { id: 'user', header: 'User', fit: 'fixed', width: 90, cell: (p) => p.user, sortKey: (p) => p.user },
+    { id: 'state', header: 'State', fit: 'fixed', width: 70, cell: (p) => text(p.state), sortKey: (p) => p.state },
+    { id: 'cores', header: 'CPU cores', fit: 'fixed', width: 100, align: 'end', cell: (p) => (p.cpuCores === undefined ? '—' : p.cpuCores.toFixed(2)), sortKey: (p) => p.cpuCores, sortKind: 'number' },
     { id: 'rss', header: 'Memory', fit: 'fixed', width: 100, align: 'end', cell: (p) => size(p.rssBytes), sortKey: (p) => p.rssBytes, sortKind: 'number' },
     { id: 'cpu', header: 'CPU time', fit: 'fixed', width: 100, align: 'end', cell: (p) => seconds(p.cpuSeconds), sortKey: (p) => p.cpuSeconds, sortKind: 'number' },
     { id: 'threads', header: 'Threads', fit: 'fixed', width: 80, align: 'end', cell: (p) => text(p.threads), sortKey: (p) => p.threads, sortKind: 'number' },
@@ -76,18 +116,18 @@ const SERVICE_COLUMNS: ReadonlyArray<DataTableColumn<ServiceRow>> = [
   { id: 'description', header: 'Description', fit: 'flex', cell: (s) => s.description, text: (s) => s.description },
 ];
 
+function ownersText(s: SocketRow): string {
+  if (s.owners.length === 0) return '—';
+  const owners = s.owners.map((o) => `${o.name ?? '?'} (${o.pid})${o.guest === undefined ? '' : ` ${o.guest}`}`).join(', ');
+  return s.moreOwners > 0 ? `${owners} and ${count(s.moreOwners)} more` : owners;
+}
+
 const SOCKET_COLUMNS: ReadonlyArray<DataTableColumn<SocketRow>> = [
   { id: 'protocol', header: 'Protocol', fit: 'fixed', width: 80, cell: (s) => s.protocol, sortKey: (s) => s.protocol },
   { id: 'local', header: 'Local', fit: 'id', cell: (s) => s.local, text: (s) => s.local, sortKey: (s) => s.local },
   { id: 'remote', header: 'Remote', fit: 'flex', cell: (s) => s.remote, text: (s) => s.remote },
   { id: 'state', header: 'State', fit: 'fixed', width: 110, cell: (s) => s.state, sortKey: (s) => s.state },
-  {
-    id: 'owners',
-    header: 'Owners',
-    fit: 'flex',
-    cell: (s) => (s.owners.length === 0 ? '—' : s.owners.map((o) => `${o.name ?? '?'} (${o.pid})${o.guest === undefined ? '' : ` ${o.guest.id}`}`).join(', ')),
-    text: (s) => s.owners.map((o) => o.name ?? '').join(' '),
-  },
+  { id: 'owners', header: 'Owners', fit: 'flex', cell: ownersText, text: (s) => s.owners.map((o) => o.name ?? '').join(' ') },
 ];
 
 const DRIVE_COLUMNS: ReadonlyArray<DataTableColumn<DriveRow>> = [
@@ -121,7 +161,13 @@ const THREAD_COLUMNS: ReadonlyArray<DataTableColumn<ThreadRow>> = [
 
 const COMMAND_LINES_OFF = 'Command lines are hidden: they can hold secrets. Set broker: {command_lines: true} in the cluster’s ssh section to show them to people; agents never get them.';
 
-/** What a read shows before its rows: progress, a failure, the broker's state, the read's limits. */
+/** What the two CPU columns are. */
+function cpuWords(answer: unknown): string {
+  const window = headerOf(answer).cpuWindowSeconds ?? 1;
+  return `CPU cores is what a process used over ${window} s when the view was read: 1.00 is one CPU fully busy; a process that started within that time has none. CPU time is all it used since it started.`;
+}
+
+/** What a read shows before its rows: progress, a failure, the broker's state. */
 function Preamble({ read, entry, again }: { readonly read: Read; readonly entry: Entry; readonly again: () => void }): React.ReactNode | undefined {
   if (read.answer === undefined) return <Notice tone={read.error === undefined ? 'info' : 'error'} live="status">{read.error ?? 'Reading from the node’s systems broker…'}</Notice>;
   const unavailable = unavailableOf(read.answer);
@@ -138,13 +184,66 @@ function Preamble({ read, entry, again }: { readonly read: Read; readonly entry:
   return undefined;
 }
 
-function Limits({ answer }: { readonly answer: unknown }) {
+/** The read's limits, and how many of the matching rows the view shows. */
+function Limits({ answer, action }: { readonly answer: unknown; readonly action: string }) {
   const header = headerOf(answer);
-  if (header.limitations.length === 0 && !header.partial) return null;
+  const rows = ROWS[action];
+  const cut = header.shown !== undefined && header.matched !== undefined && header.shown < header.matched && rows !== undefined;
   return (
-    <Notice tone="warning" title={header.partial ? 'Partial read' : 'Read limits'}>
-      {header.limitations.join(' ')}
-    </Notice>
+    <>
+      {cut ? (
+        <Notice tone="info" title="Too many to show">
+          {`Showing ${count(header.shown ?? 0)} of ${count(header.matched ?? 0)} ${rows.noun}, ${rows.order}. Use a filter to see the others.`}
+        </Notice>
+      ) : null}
+      {header.limitations.length === 0 && !header.partial ? null : (
+        <Notice tone="warning" title={header.partial ? 'Partial read' : 'Read limits'}>
+          {header.limitations.join(' ')}
+        </Notice>
+      )}
+    </>
+  );
+}
+
+/** The filters of a view: typed as a draft, read on Enter or Apply. */
+function FilterBar({ action, applied, onApply, answer }: { readonly action: string; readonly applied: Filters; readonly onApply: (filters: Filters) => void; readonly answer: unknown }) {
+  const [draft, setDraft] = useState<Filters>(applied);
+  const keys = VIEW_FILTERS[action] ?? [];
+  const header = headerOf(answer);
+  const apply = () => onApply(draft);
+  const set = (key: keyof Filters) => (value: string) => setDraft((d) => ({ ...d, [key]: value }));
+  const active = Object.values(applied).some((v) => v.trim() !== '');
+  return (
+    <Stack direction="row" gap={8} align="center">
+      {keys.includes('name') ? (
+        <SearchField
+          size="row"
+          label="Filter by name"
+          value={draft.name}
+          onValueChange={set('name')}
+          onSubmit={apply}
+          count={header.shown === undefined || header.matched === undefined ? '' : `${count(header.shown)} of ${count(header.matched)}`}
+        />
+      ) : null}
+      {keys.includes('pid') ? <TextInput label="PID" placeholder="PID" width="short" mono value={draft.pid} maxLength={10} allows={(t) => /^[0-9]*$/.test(t)} onValueChange={set('pid')} onCommit={apply} /> : null}
+      {keys.includes('guest') ? <TextInput label="Guest" placeholder="qemu/300" width="short" mono value={draft.guest} maxLength={20} onValueChange={set('guest')} onCommit={apply} /> : null}
+      {keys.includes('state') ? <TextInput label="State" placeholder={STATE_HINT[action] ?? 'State'} width="short" value={draft.state} maxLength={32} onValueChange={set('state')} onCommit={apply} /> : null}
+      <Button size="row" onClick={apply}>
+        Apply
+      </Button>
+      {active ? (
+        <Button
+          size="row"
+          variant="ghost"
+          onClick={() => {
+            setDraft(NO_FILTERS);
+            onApply(NO_FILTERS);
+          }}
+        >
+          Clear
+        </Button>
+      ) : null}
+    </Stack>
   );
 }
 
@@ -156,7 +255,7 @@ function NodeView({ action, answer }: { readonly action: string; readonly answer
       const commandLines = a.commandLines === true;
       return (
         <Stack gap={12}>
-          {commandLines ? null : <Notice tone="info">{COMMAND_LINES_OFF}</Notice>}
+          <Notice tone="info">{[cpuWords(answer), commandLines ? '' : COMMAND_LINES_OFF].filter(Boolean).join(' ')}</Notice>
           <DataTable label="Processes" rows={rows} getRowKey={(p) => p.id} columns={processColumns(commandLines)} maxHeight={560} />
         </Stack>
       );
@@ -177,8 +276,8 @@ function GuestView({ answer }: { readonly answer: unknown }) {
   const threads = a.threads === undefined ? undefined : threadsOf(a.threads);
   return (
     <Stack gap={12}>
-      <SectionCard title="Processes" meta={`on node ${typeof a.node === 'string' ? a.node : ''}, by their control group`}>
-        {commandLines ? null : <Notice tone="info">{COMMAND_LINES_OFF}</Notice>}
+      <SectionCard title="Processes" meta={`on node ${typeof a.node === 'string' ? a.node : ''}, from the guest’s control group`}>
+        <Notice tone="info">{[cpuWords(answer), commandLines ? '' : COMMAND_LINES_OFF].filter(Boolean).join(' ')}</Notice>
         <DataTable label="Processes" rows={processes} getRowKey={(p) => p.id} columns={processColumns(commandLines)} maxHeight={320} />
       </SectionCard>
       {threads === undefined ? null : (
@@ -205,26 +304,38 @@ function GuestView({ answer }: { readonly answer: unknown }) {
 
 /**
  * The Host tab: for a node, its processes, services, sockets and drives; for a guest, what its node runs for it. Each view is read once from the node's systems broker when it opens and again on
- * Refresh. The broker starts only for these reads, never for an agent.
+ * Refresh or Apply. It shows at most 2,000 rows, those that matter first; its filters are applied before that cut. The broker starts only for these reads, never for an agent.
  */
 export function HostTab({ entry }: { readonly entry: Entry }) {
   const node = entry.type === RESOURCE_KEYS.node;
   const [view, setView] = useState<string>(NODE_VIEWS[0].value);
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const action = node ? view : 'host-view';
-  const read = useHostRead(entry, action);
+  const read = useHostRead(entry, action, filterInput(action, filters));
   const preamble = Preamble({ read, entry, again: read.refresh });
   return (
     <Stack gap={12}>
       <Stack direction="row" gap={8} align="center">
-        {node ? <SegmentedControl label="View" options={NODE_VIEWS.map(({ value, label }) => ({ value, label }))} value={view} onValueChange={setView} /> : null}
+        {node ? (
+          <SegmentedControl
+            label="View"
+            options={NODE_VIEWS.map(({ value, label }) => ({ value, label }))}
+            value={view}
+            onValueChange={(next) => {
+              setView(next);
+              setFilters(NO_FILTERS);
+            }}
+          />
+        ) : null}
         <Button size="row" variant="ghost" icon="refresh" {...(read.busy ? { disabledReason: 'Reading…' } : {})} onClick={read.refresh}>
           Refresh
         </Button>
       </Stack>
+      <FilterBar key={action} action={action} applied={filters} onApply={setFilters} answer={read.answer} />
       {preamble ?? (
         <>
           {read.error === undefined ? null : <Notice tone="error">{read.error}</Notice>}
-          <Limits answer={read.answer} />
+          <Limits answer={read.answer} action={action} />
           {node ? <NodeView action={action} answer={read.answer} /> : <GuestView answer={read.answer} />}
         </>
       )}
