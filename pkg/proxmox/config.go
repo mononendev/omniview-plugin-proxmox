@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 // Cluster is one configured Proxmox VE API endpoint: a cluster or a
@@ -43,9 +45,10 @@ type Cluster struct {
 	// ConsolePasswordFile is a file holding ConsoleUser's password,
 	// read (and trimmed) at each console login.
 	ConsolePasswordFile string `yaml:"console_password_file"`
-	// SSH enables SSH shells on the cluster's nodes and containers. Nil
-	// leaves SSH off.
-	SSH *SSH `yaml:"ssh"`
+	// SSH enables SSH on the cluster's nodes: shells here, and the Ceph
+	// plugin's SSH, which reads the same section. Nil leaves SSH off. The
+	// section decodes strictly and is validated as it decodes.
+	SSH *sshsection.Section `yaml:"ssh"`
 }
 
 // SameAPI reports whether c and o reach the same API with the same
@@ -137,11 +140,6 @@ func (c Cluster) validate() error {
 	}
 	if _, err := c.apiBase(); err != nil {
 		return fmt.Errorf("cluster %q: %w", c.ID, err)
-	}
-	if c.SSH != nil {
-		if err := c.SSH.validate(); err != nil {
-			return fmt.Errorf("cluster %q: %w", c.ID, err)
-		}
 	}
 	return nil
 }

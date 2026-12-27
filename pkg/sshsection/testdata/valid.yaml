@@ -1,0 +1,37 @@
+# Sections that every plugin reading clusters.yaml must accept, with the same
+# meaning. Each document is one `ssh` section; its first comment names it.
+# Keep this file identical in every repository that has the sshsection package.
+---
+# only the account
+user: root
+---
+# every key of the section
+user: root
+port: 2222
+agent: false
+identity_files: [~/.ssh/pve_ed25519, /keys/id_ecdsa]
+ssh_config: ~/.ssh/config
+known_hosts_files: [~/.config/omniview-proxmox/known_hosts, ~/.ssh/known_hosts]
+host_keys:
+  pve1: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB5eTRXwh1tz3OBtfpxoxvGyz0E7NtBAcsdOg81eCq5F root@pve1"]
+  bastion.example.org: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ+R/6p5wsYK/9V1tmmLcVLCYlUbTo6oNcuAE7HCkaP/"]
+shell: termproxy
+nodes:
+  pve1: {address: 192.0.2.11, port: 22, user: admin}
+  pve2: {alias: pve2-admin}
+  pve3: {address: pve3.example.org, jump: [bastion.example.org:2222, "jump@192.0.2.1"]}
+---
+# no identity files: agent only
+user: root
+identity_files: []
+---
+# an IPv6 address and the API console as the default
+user: root
+shell: termproxy
+nodes:
+  pve1: {address: "2001:db8::11"}
+---
+# a jump host that is an ssh_config Host, and four jump hosts
+user: root
+nodes:
+  pve1: {jump: [a, b, c, d]}

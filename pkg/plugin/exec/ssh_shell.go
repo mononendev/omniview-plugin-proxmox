@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -259,7 +261,7 @@ func (s *sshSession) ended(exit sshshell.Exit, err error, out *headWriter, lease
 	case err == nil && exit.Status == 0:
 		return nil
 	case err == nil:
-		if target.GuestType != "" && ran < earlyExit {
+		if target.GuestType != "" && ran < pctWindow {
 			if failure := pctFailure(exit.Status, out.head(), target, user); failure != nil {
 				return failure
 			}
@@ -285,33 +287,78 @@ func (s *sshSession) note(line string) {
 	}
 }
 
-// pctFailure explains a `pct enter` that failed right away, from its exit
-// status and the start of its output, which is matched locally and never
-// shown in the error.
+// pctWindow is how soon after the start `pct enter` must fail for its
+// output to be read as pct's own failure. A shell that runs longer was used.
+const pctWindow = 5 * time.Second
+
+// The lines `pct enter` prints when it fails before the container's shell
+// starts. A failure is classified only when every line of the output is one
+// of these, for this container, so what a person ran in the container is
+// never read as pct's failure.
+var (
+	pctMissing     = regexp.MustCompile(`(?i)^(?:.*` + regexp.QuoteMeta(pctPath) + `: (?:command )?not found|.*` + regexp.QuoteMeta(pctPath) + `: no such file or directory|.*no such file or directory: ` + regexp.QuoteMeta(pctPath) + `)$`)
+	pctNotRunning  = regexp.MustCompile(`^CT (\d+) not running$`)
+	pctNoConfig    = regexp.MustCompile(`^Configuration file 'nodes/[A-Za-z0-9-]+/lxc/(\d+)\.conf' does not exist$`)
+	pctNoACL       = regexp.MustCompile(`^(?:ipcc_send_rec\[\d+\] failed: .+|Unable to load access control list: .+)$`)
+	pctOutputLines = 8
+)
+
+// pctFailure explains a `pct enter` that failed before the container's
+// shell started, from its exit status and its output, which is matched
+// locally and never shown in the error. Anything else, a shell the person
+// ended included, is not an error.
 func pctFailure(status int, head []byte, target proxmox.TermTarget, user string) error {
-	text := strings.ToLower(string(head))
+	var lines []string
+	for line := range strings.SplitSeq(string(head), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 || len(lines) > pctOutputLines {
+		return nil
+	}
+	vmid := strconv.Itoa(target.VMID)
+	every := func(match func(string) bool) bool {
+		return !slices.ContainsFunc(lines, func(l string) bool { return !match(l) })
+	}
+	ofThisContainer := func(re *regexp.Regexp) func(string) bool {
+		return func(l string) bool {
+			m := re.FindStringSubmatch(l)
+			return m != nil && m[1] == vmid
+		}
+	}
 	cause := fmt.Errorf("pct enter exited with status %d", status)
 	switch {
-	case status == 127:
+	case status == 127 && every(pctMissing.MatchString):
 		return shellError(cause, "pct not found",
 			"The node has no "+pctPath+", so it cannot enter the container. It is not a Proxmox VE node, or the account cannot run the program.",
 			useTermproxy, false)
-	case user != "root":
+	case user != "root" && every(pctNoACL.MatchString):
 		return shellError(cause, "Not allowed to enter the container",
 			fmt.Sprintf("pct enter needs root on the node; the SSH account is %s.", user),
 			"Set user: root for this node in the ssh section of clusters.yaml. "+useTermproxy, false)
-	case strings.Contains(text, "not running"):
+	case every(ofThisContainer(pctNotRunning)):
 		return shellError(cause, "Container not running", fmt.Sprintf("Container %d is not running.", target.VMID),
 			"Start the container, then open the shell again.", true)
-	case strings.Contains(text, "does not exist"):
+	case every(ofThisContainer(pctNoConfig)):
 		return shellError(cause, "Container not on this node", fmt.Sprintf("Container %d is not on %s.", target.VMID, target.Node),
 			"It may have moved. Refresh the list, then open the shell again.", true)
 	}
 	return nil
 }
 
-// lostError explains a session whose connection ended under it.
+// lostWait bounds how long a shell whose connection went waits for the
+// manager to say why: stopped, or lost.
+const lostWait = 2 * time.Second
+
+// lostError explains a session whose connection ended under it. The manager
+// records why before it closes a connection it stops, and right after it
+// sees one lost, so the session waits for that record.
 func lostError(lease *nodeaccess.Lease, node string) error {
+	select {
+	case <-lease.Ended():
+	case <-time.After(lostWait):
+	}
 	cause := lease.Err()
 	if errors.Is(cause, nodeaccess.ErrClosed) {
 		return shellError(cause, "Connection stopped", "The Omniview connection to this cluster was stopped, which ended the shell.",

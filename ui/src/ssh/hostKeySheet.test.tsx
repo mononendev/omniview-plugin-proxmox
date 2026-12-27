@@ -103,4 +103,12 @@ describe('the SSH host key dialog', () => {
     render(<HostKeySheet entry={node} onClose={vi.fn()} />);
     expect(await screen.findByText('The API token cannot read /cluster/status: it needs Sys.Audit on /.')).toBeInTheDocument();
   });
+
+  it('sends the person to the jump host itself to compare a jump host’s key', async () => {
+    const jumpKey = { ...offered, hop: 'jump host root@192.0.2.1:22', jump: true };
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer({ ...unknown, hostKey: jumpKey }));
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    expect(await screen.findByText(/^On a local login on the jump host root@192\.0\.2\.1:22, run ssh-keygen/)).toBeInTheDocument();
+    expect(screen.queryByText(/Console \(API\)/)).not.toBeInTheDocument();
+  });
 });

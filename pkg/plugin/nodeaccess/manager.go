@@ -23,7 +23,7 @@ import (
 	"github.com/omniviewdev/systems-broker/pkg/sshauth"
 	"github.com/omniviewdev/systems-broker/pkg/sshroute"
 
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 // Limits of one manager.
@@ -60,7 +60,7 @@ type Config struct {
 	// Cluster is the cluster ID, for log lines.
 	Cluster string
 	// SSH is the cluster's ssh section; nil means SSH is not configured.
-	SSH *proxmox.SSH
+	SSH *sshsection.Section
 	// API reads node addresses.
 	API StatusSource
 }
@@ -69,7 +69,7 @@ type Config struct {
 type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
-	ssh    *proxmox.SSH
+	ssh    *sshsection.Section
 	api    StatusSource
 	log    logging.Logger
 	dials  chan struct{}
@@ -107,14 +107,28 @@ type connection struct {
 	// ended is closed, and err set, when the connection is over.
 	ended chan struct{}
 	err   error
+	once  sync.Once
+}
+
+// end records why c is over, once: the first cause wins. Close ends its
+// connections before it closes them, so a shell that sees its connection go
+// always reads that the connection was stopped, never that it was lost.
+func (c *connection) end(err error) {
+	c.once.Do(func() {
+		c.err = err
+		close(c.ended)
+	})
 }
 
 // flight is one dial that every caller waiting for the node shares.
 type flight struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	err     error
+	done   chan struct{}
+	cancel context.CancelFunc
+	err    error
+	// canceled is set when every waiter left: a caller that comes later
+	// starts a new dial instead of joining this one.
+	canceled bool
+	waiters  int
 }
 
 type pendingKey struct {
@@ -155,7 +169,7 @@ func (m *Manager) User(node string) string {
 // DefaultShell is the shell mode the cluster's Shell button opens.
 func (m *Manager) DefaultShell() string {
 	if m.ssh == nil {
-		return proxmox.ShellTermproxy
+		return sshsection.ShellTermproxy
 	}
 	return m.ssh.DefaultShell()
 }
@@ -205,7 +219,7 @@ func (m *Manager) Acquire(ctx context.Context, name string) (*Lease, error) {
 	if m.ssh == nil {
 		return nil, NotConfigured(name)
 	}
-	if !proxmox.ValidNodeName(name) {
+	if !sshsection.ValidNodeName(name) {
 		return nil, newError(ClassInvalidNode, name, "Invalid node", "The node name is not valid.", "Open the shell from a node of the cluster.", false, nil)
 	}
 	m.mu.Lock()
@@ -230,7 +244,7 @@ func (m *Manager) Acquire(ctx context.Context, name string) (*Lease, error) {
 			return &Lease{m: m, n: n, c: c}, nil
 		}
 		f := n.flight
-		if f == nil {
+		if f == nil || f.canceled {
 			if err := m.makeRoom(name); err != nil {
 				return nil, err
 			}
@@ -249,6 +263,7 @@ func (m *Manager) Acquire(ctx context.Context, name string) (*Lease, error) {
 		default:
 			// Only ctx ended: stop the dial if nobody else waits for it.
 			if f.waiters == 0 {
+				f.canceled = true
 				f.cancel()
 			}
 			return nil, ctx.Err()
@@ -321,6 +336,14 @@ func (m *Manager) start(n *node) *flight {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		defer close(f.done)
+		if n.flight != f {
+			// A later dial replaced this canceled one and owns the node.
+			if err == nil {
+				m.wg.Go(func() { _ = conn.Close() })
+			}
+			f.err = context.Canceled
+			return
+		}
 		n.flight, n.since = nil, m.now()
 		if endpoint != nil {
 			n.endpoint = endpoint
@@ -367,19 +390,20 @@ func (m *Manager) watch(n *node, c *connection) {
 	err := c.conn.Wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var lost *Error
 	switch {
 	case m.closed:
-		c.err = ErrClosed
+		c.end(ErrClosed)
 	case err != nil:
 		message := "The SSH connection to " + n.name + " was lost."
 		if errors.Is(err, sshroute.ErrKeepaliveTimeout) {
 			message = "The SSH connection to " + n.name + " stopped answering keepalives and was closed."
 		}
-		c.err = newError(ClassConnectionLost, n.name, "Connection lost", message, "Open the shell again.", true, err)
+		lost = newError(ClassConnectionLost, n.name, "Connection lost", message, "Open the shell again.", true, err)
+		c.end(lost)
 	default:
-		c.err = newError(ClassConnectionLost, n.name, "Connection closed", "The SSH connection to "+n.name+" was closed.", "Open the shell again.", true, nil)
+		c.end(newError(ClassConnectionLost, n.name, "Connection closed", "The SSH connection to "+n.name+" was closed.", "Open the shell again.", true, nil))
 	}
-	close(c.ended)
 	if n.current != c {
 		return
 	}
@@ -388,8 +412,8 @@ func (m *Manager) watch(n *node, c *connection) {
 		c.idle.Stop()
 		c.idle = nil
 	}
-	if err != nil && !m.closed {
-		n.state, n.failure = StateLost, c.err.(*Error)
+	if lost != nil {
+		n.state, n.failure = StateLost, lost
 		m.log.Warnw(m.ctx, "ssh connection lost", "node", n.name, "keepalive", errors.Is(err, sshroute.ErrKeepaliveTimeout))
 		return
 	}
@@ -435,6 +459,7 @@ func (m *Manager) Close() {
 	m.cancel()
 	for _, n := range m.nodes {
 		if n.current != nil {
+			n.current.end(ErrClosed)
 			m.drop(n, StateIdle)
 		}
 		n.pending = nil
@@ -442,4 +467,3 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 	m.wg.Wait()
 }
-

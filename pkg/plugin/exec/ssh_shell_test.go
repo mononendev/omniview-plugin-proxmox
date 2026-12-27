@@ -17,13 +17,14 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 // sshNode is node pve1 served by an in-process SSH server, and the manager
 // of its connection.
 type sshNode struct {
 	srv *nodeaccesstest.Server
-	ssh *proxmox.SSH
+	ssh *sshsection.Section
 	m   *nodeaccess.Manager
 }
 
@@ -40,9 +41,9 @@ func newSSHNode(t *testing.T, trusted bool) *sshNode {
 	if err := os.WriteFile(knownHosts, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &proxmox.SSH{
+	cfg := &sshsection.Section{
 		User: "root", Agent: new(false), IdentityFiles: []string{keyPath}, KnownHostsFiles: []string{knownHosts},
-		Nodes: map[string]proxmox.SSHNode{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
+		Nodes: map[string]sshsection.Node{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
 	}
 	n := &sshNode{srv: srv, ssh: cfg, m: nodeaccess.NewManager(nodeaccess.Config{Cluster: "c", SSH: cfg, API: noStatus{}})}
 	t.Cleanup(n.m.Close)
@@ -54,11 +55,11 @@ func (n *sshNode) managers(*types.PluginContext) (*nodeaccess.Manager, bool) { r
 type noStatus struct{}
 
 func (noStatus) ClusterStatus(context.Context) ([]proxmox.ClusterNode, error) { return nil, nil }
-func (noStatus) APIHost() string                                                { return "" }
+func (noStatus) APIHost() string                                              { return "" }
 
 func (n *sshNode) handler(t *testing.T, key string) sdkexec.TTYHandlerFunc {
 	t.Helper()
-	return handlerIn(t, handlers(nil, n.managers), key, proxmox.ShellSSH)
+	return handlerIn(t, handlers(nil, n.managers), key, sshsection.ShellSSH)
 }
 
 var (
@@ -174,7 +175,7 @@ func TestSSHContainerShellFailures(t *testing.T) {
 
 func TestSSHFailuresNameTheAPIConsole(t *testing.T) {
 	t.Run("not started", func(t *testing.T) {
-		s := startSession(t, handlerIn(t, handlers(nil, noManagers), keyNode, proxmox.ShellSSH), sdkexec.SessionOptions{ResourceData: pve1})
+		s := startSession(t, handlerIn(t, handlers(nil, noManagers), keyNode, sshsection.ShellSSH), sdkexec.SessionOptions{ResourceData: pve1})
 		if execErr := stoppedWithExecError(t, s); execErr.Title != "Connection not started" {
 			t.Fatalf("ExecError = %+v", execErr)
 		}
@@ -183,7 +184,7 @@ func TestSSHFailuresNameTheAPIConsole(t *testing.T) {
 		m := nodeaccess.NewManager(nodeaccess.Config{Cluster: "c", API: noStatus{}})
 		t.Cleanup(m.Close)
 		managers := func(*types.PluginContext) (*nodeaccess.Manager, bool) { return m, true }
-		s := startSession(t, handlerIn(t, handlers(nil, managers), keyNode, proxmox.ShellSSH), sdkexec.SessionOptions{ResourceData: pve1})
+		s := startSession(t, handlerIn(t, handlers(nil, managers), keyNode, sshsection.ShellSSH), sdkexec.SessionOptions{ResourceData: pve1})
 		execErr := stoppedWithExecError(t, s)
 		if execErr.Title != "SSH not configured" || !strings.Contains(execErr.Suggestion, "Console (API)") {
 			t.Fatalf("ExecError = %+v", execErr)
@@ -288,12 +289,52 @@ func TestTermproxyFailureNamesSSHWhenConfigured(t *testing.T) {
 	f := &fakePVE{t: t, termproxy: func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	}}
-	s := startSession(t, handlerIn(t, handlers(f.clients(), n.managers), keyNode, proxmox.ShellTermproxy), sdkexec.SessionOptions{ResourceData: pve1})
+	s := startSession(t, handlerIn(t, handlers(f.clients(), n.managers), keyNode, sshsection.ShellTermproxy), sdkexec.SessionOptions{ResourceData: pve1})
 	execErr := stoppedWithExecError(t, s)
 	if execErr.Title != "Permission denied" || !strings.HasSuffix(execErr.Suggestion, useSSH) {
 		t.Fatalf("ExecError = %+v", execErr)
 	}
 	if n.srv.Accepted() != 0 {
 		t.Fatal("termproxy fell back to SSH")
+	}
+}
+
+// A shell the person ended is never an error, whatever its status and
+// output, unless the output is only pct's own failure for this container.
+func TestContainerShellThePersonEndedIsNotAnError(t *testing.T) {
+	for _, c := range []struct {
+		name, motd, exit string
+	}{
+		{"a command that is not installed, then exit 127", "", "exit 127"},
+		{"a motd that says something does not exist, then exit 1", "warning: /etc/foo does not exist\r\n", "exit 1"},
+		{"another container's pct message, then exit 2", "CT 999 not running\r\n", "exit 2"},
+		{"pct's path in a session, then exit 127", "sh: /usr/sbin/pct: not found\r\n", "exit 127"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newSSHNode(t, true)
+			n.srv.Set(false, 0, func(string) (string, int, bool) { return c.motd, 0, true })
+			s := startSession(t, n.handler(t, keyContainer), sdkexec.SessionOptions{ResourceData: container})
+			readUntil(t, s, "ready")
+			if _, err := s.master.Write([]byte("htop\r" + c.exit + "\r")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.stopped(t); err != nil {
+				t.Fatalf("a shell the person ended was reported as a failure: %v", err)
+			}
+		})
+	}
+}
+
+// Stopping the connection says so, every time: the manager records the stop
+// before it closes the connections the shells run on.
+func TestStoppingIsNeverReportedAsALostConnection(t *testing.T) {
+	for range 40 {
+		n := newSSHNode(t, true)
+		s := startSession(t, n.handler(t, keyNode), sdkexec.SessionOptions{ResourceData: pve1})
+		readUntil(t, s, "ready")
+		n.m.Close()
+		if execErr := stoppedWithExecError(t, s); execErr.Title != "Connection stopped" {
+			t.Fatalf("ExecError = %+v", execErr)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 type fakeAPI struct {
@@ -39,7 +41,7 @@ func (f *fakeAPI) APIHost() string { return f.host }
 type env struct {
 	srv        *nodeaccesstest.Server
 	knownHosts string
-	ssh        *proxmox.SSH
+	ssh        *sshsection.Section
 	m          *Manager
 }
 
@@ -56,9 +58,9 @@ func newEnv(t *testing.T, trusted bool) *env {
 	if err := os.WriteFile(knownHosts, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &proxmox.SSH{
+	cfg := &sshsection.Section{
 		User: "root", Agent: new(false), IdentityFiles: []string{keyPath}, KnownHostsFiles: []string{knownHosts},
-		Nodes: map[string]proxmox.SSHNode{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
+		Nodes: map[string]sshsection.Node{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
 	}
 	e := &env{srv: srv, knownHosts: knownHosts, ssh: cfg}
 	e.m = NewManager(Config{Cluster: "c", SSH: cfg, API: &fakeAPI{}})
@@ -323,7 +325,7 @@ func TestOpenNodeLimitEvictsAnIdleNode(t *testing.T) {
 	e := newEnv(t, true)
 	other := nodeaccesstest.Start(t, keyOf(t, e.ssh))
 	appendLine(t, e.knownHosts, other.KnownHostsLine())
-	e.ssh.Nodes["pve2"] = proxmox.SSHNode{Address: "127.0.0.1", Port: other.Port}
+	e.ssh.Nodes["pve2"] = sshsection.Node{Address: "127.0.0.1", Port: other.Port}
 	e.m.maxOpen = 1
 	first := acquire(t, e.m, "pve1")
 	if _, err := e.m.Acquire(context.Background(), "pve2"); class(err) != ClassTooManyNodes {
@@ -503,10 +505,10 @@ func TestAddressOrder(t *testing.T) {
 		{"cluster status", "", &fakeAPI{nodes: []proxmox.ClusterNode{{Name: "pve1", IP: "10.0.0.1"}}}, "10.0.0.1", SourceClusterStatus, ""},
 		{"api url for the local node", "", &fakeAPI{nodes: []proxmox.ClusterNode{{Name: "pve1", Local: 1}}, host: "pve.example"}, "pve.example", SourceAPIURL, ""},
 		{"missing privilege", "", &fakeAPI{err: forbidden}, "pve1", SourceNodeName, "Sys.Audit on /"},
-		{"unlisted node", "", &fakeAPI{nodes: []proxmox.ClusterNode{{Name: "pve2", IP: "10.0.0.2"}}}, "pve1", SourceNodeName, "does not list pve1"},
+		{"listed without ip", "", &fakeAPI{nodes: []proxmox.ClusterNode{{Name: "pve1"}}}, "pve1", SourceNodeName, "no ip for pve1"},
 	}
 	for _, c := range cases {
-		m := NewManager(Config{Cluster: "c", SSH: &proxmox.SSH{User: "root"}, API: c.api})
+		m := NewManager(Config{Cluster: "c", SSH: &sshsection.Section{User: "root"}, API: c.api})
 		source, _, note, host, err := m.address(context.Background(), "pve1", c.configured)
 		m.Close()
 		if err != nil || host != c.host || source != c.source || !strings.Contains(note, c.note) {
@@ -515,6 +517,17 @@ func TestAddressOrder(t *testing.T) {
 		if c.configured != "" && c.api.calls.Load() != 0 {
 			t.Errorf("%s: read the API although the address is configured", c.name)
 		}
+	}
+}
+
+// A node that the cluster's status does not list is refused, never looked
+// up by its name: a hostile reference cannot make the plugin dial a name.
+func TestUnlistedNodeIsRefused(t *testing.T) {
+	m := NewManager(Config{Cluster: "c", SSH: &sshsection.Section{User: "root"},
+		API: &fakeAPI{nodes: []proxmox.ClusterNode{{Name: "pve2", IP: "10.0.0.2"}}}})
+	defer m.Close()
+	if _, err := m.Acquire(context.Background(), "pve1"); class(err) != ClassUnknownNode {
+		t.Fatalf("Acquire = %v, want unknown node", err)
 	}
 }
 
@@ -560,7 +573,7 @@ func (m *Manager) isClosed() bool {
 	return m.closed
 }
 
-func keyOf(t *testing.T, cfg *proxmox.SSH) ssh.PublicKey {
+func keyOf(t *testing.T, cfg *sshsection.Section) ssh.PublicKey {
 	t.Helper()
 	data, err := os.ReadFile(cfg.IdentityFiles[0])
 	if err != nil {
@@ -595,5 +608,106 @@ func waitFor(t *testing.T, ok func() bool) {
 			t.Fatal("condition not met in time")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// The section's agent, identity, known-hosts and pin settings govern every
+// hop, jump hosts too, over what ssh_config says for them.
+func TestSectionSettingsApplyToJumpHosts(t *testing.T) {
+	dir := nodeaccesstest.PrivateDir(t)
+	config := filepath.Join(dir, "config")
+	if err := os.WriteFile(config, []byte("Host bastion\n  HostName 192.0.2.1\n  IdentityFile /elsewhere/id\n  UserKnownHostsFile /elsewhere/known_hosts\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pin := publicKeyLine(t)
+	section := &sshsection.Section{
+		User: "root", Agent: new(false), IdentityFiles: []string{"/k/id"}, KnownHostsFiles: []string{filepath.Join(dir, "known_hosts")}, SSHConfig: config,
+		HostKeys: map[string][]string{"bastion": {pin}},
+		Nodes:    map[string]sshsection.Node{"pve1": {Address: "192.0.2.11", Jump: []string{"admin@bastion:2222"}}},
+	}
+	m := NewManager(Config{Cluster: "c", SSH: section, API: &fakeAPI{}})
+	defer m.Close()
+	p, err := m.plan(context.Background(), "pve1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, hop := range append(slices.Clone(p.jumps), p.target) {
+		if hop.AgentSocket != "none" || !slices.Equal(hop.IdentityFiles, section.IdentityFiles) || !slices.Equal(hop.KnownHostsFiles, section.KnownHostsFiles) {
+			t.Errorf("hop %d %s: agent %q, identities %q, known hosts %q", i, hop.Name, hop.AgentSocket, hop.IdentityFiles, hop.KnownHostsFiles)
+		}
+	}
+	if j := p.jumps[0]; j.User != "admin" || j.Port != 2222 || j.Host != "192.0.2.1" || len(p.pins[0]) != 1 || p.pins[1] != nil {
+		t.Fatalf("jump %+v, pins %v", j, p.pins)
+	}
+}
+
+// publicKeyLine is a public key line, as host_keys holds one.
+func publicKeyLine(t *testing.T) string {
+	t.Helper()
+	signer, _ := nodeaccesstest.Key(t, nodeaccesstest.PrivateDir(t))
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey())))
+}
+
+// cancelingAPI cancels the caller, as a person closing the tab while the API
+// answers, and then answers.
+type cancelingAPI struct {
+	cancel context.CancelFunc
+	nodes  []proxmox.ClusterNode
+}
+
+func (a *cancelingAPI) ClusterStatus(context.Context) ([]proxmox.ClusterNode, error) {
+	a.cancel()
+	return a.nodes, nil
+}
+
+func (*cancelingAPI) APIHost() string { return "" }
+
+func TestCancelDuringTheAddressLookupIsNotAConfigurationFailure(t *testing.T) {
+	dir := nodeaccesstest.PrivateDir(t)
+	config := filepath.Join(dir, "config")
+	if err := os.WriteFile(config, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	section := &sshsection.Section{User: "root", Agent: new(false), SSHConfig: config,
+		Nodes: map[string]sshsection.Node{"pve1": {Jump: []string{"root@127.0.0.1:1"}}}}
+	m := NewManager(Config{Cluster: "c", SSH: section, API: &cancelingAPI{cancel: cancel, nodes: []proxmox.ClusterNode{{Name: "pve1", IP: "127.0.0.1"}}}})
+	defer m.Close()
+	if _, err := m.Acquire(ctx, "pve1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Acquire = %v, want canceled", err)
+	}
+	waitFor(t, func() bool {
+		state, _ := m.State(context.Background(), "pve1")
+		return state.State == StateIdle
+	})
+	if state, _ := m.State(context.Background(), "pve1"); state.Failure != nil {
+		t.Fatalf("a canceled shell left the failure %v", state.Failure)
+	}
+}
+
+// A caller that comes after every waiter of a dial left does not join that
+// canceled dial: it starts its own, and gets a connection.
+func TestACallerAfterACanceledDialStartsANewOne(t *testing.T) {
+	e := newEnv(t, true)
+	e.srv.Set(true, 0, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := e.m.Acquire(ctx, "pve1")
+		first <- err
+	}()
+	waitFor(t, func() bool { return e.srv.Accepted() == 1 })
+	e.srv.Set(false, 0, nil)
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first Acquire = %v", err)
+	}
+	lease := acquire(t, e.m, "pve1")
+	defer lease.Release()
+	if lease.Err() != nil {
+		t.Fatal("the new lease is already over")
+	}
+	if state, _ := e.m.State(context.Background(), "pve1"); state.State != StateConnected {
+		t.Fatalf("state = %s after the canceled dial ended", state.State)
 	}
 }

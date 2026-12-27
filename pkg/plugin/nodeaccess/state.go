@@ -8,7 +8,7 @@ import (
 
 	"github.com/omniviewdev/systems-broker/pkg/sshauth"
 
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 // NodeState is what the person sees about a node's SSH connection.
@@ -33,7 +33,7 @@ func (m *Manager) State(ctx context.Context, name string) (NodeState, error) {
 	if m.ssh == nil {
 		return NodeState{}, NotConfigured(name)
 	}
-	if !proxmox.ValidNodeName(name) {
+	if !sshsection.ValidNodeName(name) {
 		return NodeState{}, newError(ClassInvalidNode, name, "Invalid node", "The node name is not valid.", "", false, nil)
 	}
 	m.mu.Lock()

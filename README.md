@@ -88,9 +88,13 @@ cluster is up. For a fallback, add a second entry with its own `id` and another 
 
 With an `ssh` section, node and container shells can also open over SSH: a node's login shell, and
 `pct enter <vmid>` on the container's node for a container. Without the section the plugin opens no
-SSH connection. Every SSH setting of a cluster lives in this one section, so other readers of the
-file (the Ceph plugin reads the same `clusters.yaml`) can accept it as an optional key and skip it.
-Unknown keys are rejected, here too.
+SSH connection. Every SSH setting of a cluster lives in this one section, and it means the same to
+both plugins that read `clusters.yaml`: this one, for shells, and the Ceph plugin, for its own SSH
+to the same nodes. Its keys, their meaning and its strict parser are the package `pkg/sshsection`,
+which the Ceph plugin keeps as an unchanged copy, with the examples it must accept and refuse in
+`pkg/sshsection/testdata`. Unknown keys are rejected, here too, and so is the whole file. A version
+of either plugin from before the section refuses a file that has one: update both plugins before
+you add it.
 
 ```yaml
     ssh:
@@ -102,8 +106,9 @@ Unknown keys are rejected, here too.
       known_hosts_files:            # default: OpenSSH's (~/.ssh/known_hosts and the system file)
         - ~/.config/omniview-proxmox/known_hosts
         - ~/.ssh/known_hosts
-      host_keys:                    # optional pins: only these keys are accepted for that node
+      host_keys:                    # optional pins: only these keys are accepted for that host
         pve1: ["ssh-ed25519 AAAA… root@pve1"]   # the content of /etc/ssh/ssh_host_ed25519_key.pub
+        bastion.example.org: ["ssh-ed25519 AAAA…"]   # a jump host, named as in its jump reference
       shell: ssh                    # what the Shell button opens on nodes and containers: ssh (default) or termproxy
       nodes:                        # optional, by Proxmox VE node name
         pve1: {address: 192.0.2.11, port: 22, user: admin}
@@ -114,21 +119,27 @@ Unknown keys are rejected, here too.
 The node's address comes from the first of these that has one, and the host-key dialog shows which:
 `alias` (the ssh_config `HostName`), `address`, the node's `ip` in `GET /cluster/status` (its cluster
 network address, which needs `Sys.Audit` on `/`; the dialog says when the token lacks it), the host
-of `url` for the node that answers the API, and last the node name itself, resolved by this computer
-and not verified. For an alias node the section still wins where it sets something, as options given
-to `ssh` do: the account is always `user` (the node's, else the section's), and `port`,
-`identity_files`, `known_hosts_files` and `agent: false` replace the alias's values when set.
+of `url` for the node that answers the API, and last, only when `/cluster/status` cannot be read,
+the node name itself, resolved by this computer and not verified. A node that `/cluster/status` does
+not list is refused unless `address` or `alias` names it. For an alias node the section still wins
+where it sets something, as options given to `ssh` do: the account is always `user` (the node's, else
+the section's), and `port`, `identity_files`, `known_hosts_files` and `agent: false` replace the
+alias's values when set. `agent`, `identity_files`, `known_hosts_files` and `host_keys` govern the
+jump hosts too, over what ssh_config says for them; a jump host's account and port come from its
+jump reference or ssh_config.
 
 Keys come from the agent and from `identity_files`. The plugin never asks for a passphrase: a terminal
 tab is not a safe place to type one, because other Omniview windows receive the terminal's events.
 Load an encrypted key into the agent (`ssh-add`) instead; a shell that needs one says so. A password
 or keyboard-interactive login is refused the same way.
 
-Host keys are checked against `known_hosts_files`. A node whose key is not there yet is refused with
-**Host key not approved**. Open the node's page, choose **SSH host key…** from its menu, compare the
-fingerprint shown with the one the node prints on its own console (**Shell › Console (API)**, or a
-local login) with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (the dialog names the file for
-the key type), and approve it; Omniview asks once more in its own confirmation window. The key is
+Host keys, of nodes and jump hosts, are checked against `known_hosts_files`. A host whose key is not
+there yet is refused with **Host key not approved**. Open the node's page, choose **SSH host key…**
+from its menu, compare the fingerprint shown with the one the host prints itself, on the node's own
+console (**Shell › Console (API)**, or a local login) or a local login on a jump host, with
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (the dialog names the file for the key type), and
+approve it; Omniview asks once more in its own confirmation window. The key approved, and written,
+is exactly the one shown, named for the host that offered it. The key is
 appended to the first `known_hosts_files` entry, which must be a file of mode 0600 in a directory only
 you can write (0700); the dialog shows the `chmod` that fixes it otherwise. A changed or revoked key,
 or one that does not match `host_keys`, is always refused and has no approval: check it on the node,
@@ -140,7 +151,14 @@ node; it closes a minute after its last shell ends, and a dropped connection is 
 within 45 seconds. At most 8 shells share one node and at most 16 nodes are connected at once.
 Stopping the connection, or quitting Omniview, ends every SSH shell. The Shell button opens the mode
 `shell` names; the Shell menu offers each mode and says why one is not available. A failed shell never
-switches modes by itself: its error names the other mode. `pct enter` needs `root` on the node.
+switches modes by itself: its error names the other mode. `pct enter` needs `root` on the node. A
+container shell is an error only when `pct enter` itself failed before the container's shell started
+(not root, `pct` missing, the container stopped or on another node); a shell you end, with any status,
+is not.
+
+Connection data and logs carry no SSH account, address or file path. The node's **SSH host key**
+dialog shows the account, address and known-hosts file it uses, and an error about an unsafe or
+encrypted local key file names that file.
 
 ### 4. Check the token from the Omniview machine
 

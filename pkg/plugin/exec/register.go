@@ -14,6 +14,7 @@ import (
 	sdkexec "github.com/omniviewdev/plugin-sdk/pkg/v1/exec"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 const (
@@ -96,9 +97,9 @@ func modeHandler(managers managerFunc, termproxy, ssh sdkexec.TTYHandlerFunc) sd
 		resize <-chan sdkexec.SessionResizeInput,
 	) error {
 		switch opts.Params[ParamMode] {
-		case proxmox.ShellSSH:
+		case sshsection.ShellSSH:
 			return ssh(ctx, opts, tty, stopCh, resize)
-		case proxmox.ShellTermproxy:
+		case sshsection.ShellTermproxy:
 			return termproxy(ctx, opts, tty, stopCh, resize)
 		}
 		suggestion := "Choose Console (API) from the Shell menu."

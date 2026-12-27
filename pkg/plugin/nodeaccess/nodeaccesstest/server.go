@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -22,6 +23,9 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
+// errUnauthorized refuses a user key the server does not know.
+var errUnauthorized = errors.New("key not authorized")
+
 // Server is an SSH server on 127.0.0.1. Every session gets a terminal and
 // runs the interpreter (see Shell). Exec requests record their command line.
 type Server struct {
@@ -31,7 +35,7 @@ type Server struct {
 	HostKey  ssh.Signer
 	Port     uint16
 
-	mu       sync.Mutex
+	mu sync.Mutex
 	behaviour
 	stall    bool
 	conns    []net.Conn
@@ -63,7 +67,7 @@ func Start(t *testing.T, authorized ...ssh.PublicKey) *Server {
 					return &ssh.Permissions{}, nil
 				}
 			}
-			return nil, fmt.Errorf("key not authorized")
+			return nil, errUnauthorized
 		},
 	}
 	s.config.AddHostKey(hostKey)

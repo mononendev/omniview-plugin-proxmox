@@ -21,6 +21,7 @@ import (
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 // SettingConfigFiles is the plugin setting listing cluster config files.
@@ -37,8 +38,8 @@ const (
 	dataInsecure   = "insecure_skip_verify"
 	dataConfigFile = proxmox.ConnectionDataConfigFile
 	// dataSSH says whether the cluster has an ssh section, and dataShell is
-	// the shell mode its Shell button opens. No SSH path, user or key is
-	// sent to the UI.
+	// the shell mode its Shell button opens. Connection data holds no SSH
+	// path, user or key; the node's SSH actions show what one node uses.
 	dataSSH   = "ssh_enabled"
 	dataShell = "shell_default"
 )
@@ -184,16 +185,16 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 
 // shellDefault is the mode a cluster's Shell button opens: its ssh
 // section's choice, else the API console.
-func shellDefault(ssh *proxmox.SSH) string {
+func shellDefault(ssh *sshsection.Section) string {
 	if ssh == nil {
-		return proxmox.ShellTermproxy
+		return sshsection.ShellTermproxy
 	}
 	return ssh.DefaultShell()
 }
 
 // sshSection reads the cluster's ssh section from its config file, as the
 // connection starts.
-func sshSection(conn *types.Connection) (*proxmox.SSH, error) {
+func sshSection(conn *types.Connection) (*sshsection.Section, error) {
 	file, _ := conn.Data[dataConfigFile].(string)
 	if file == "" {
 		return nil, fmt.Errorf("connection %q has no %s", conn.ID, dataConfigFile)

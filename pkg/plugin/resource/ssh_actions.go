@@ -30,15 +30,15 @@ func notForAgents() *sdkaction.Presentation {
 
 var sshStateAction = sdkaction.Descriptor{
 	ID: actionSSHState, Label: "SSH state", Icon: "key-round", Hidden: true,
-	Description:  "Read how the node is reached over SSH and whether a host key waits for approval. Never connects over SSH.",
-	Scope:        sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	Description: "Read how the node is reached over SSH and whether a host key waits for approval. Never connects over SSH.",
+	Scope:       sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
 	Presentation: notForAgents(),
 }
 
 var sshCheckAction = sdkaction.Descriptor{
 	ID: actionSSHCheck, Label: "Check SSH host key", Icon: "key-round", Hidden: true,
-	Description:  "Connect to the node over SSH to learn whether its host key is trusted, and read the state.",
-	Scope:        sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	Description: "Connect to the node over SSH to learn whether its host key is trusted, and read the state.",
+	Scope:       sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
 	OpenWorld:    true,
 	Presentation: notForAgents(),
 }
@@ -68,9 +68,11 @@ var sshTrustAction = sdkaction.Descriptor{
 func nodeKind() *kind {
 	k := clusterKind(typeNode, "Nodes", "node", proxmox.ResourceTypeNode, "node")
 	k.writes = &kindWrites{
-		operations:  []resourcev2.Operation{resourcev2.OperationAction},
-		descriptors: func() []sdkaction.Descriptor { return []sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction} },
-		action:      k.observeAction(sshAction),
+		operations: []resourcev2.Operation{resourcev2.OperationAction},
+		descriptors: func() []sdkaction.Descriptor {
+			return []sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction}
+		},
+		action: k.observeAction(sshAction),
 	}
 	return k
 }
@@ -181,6 +183,8 @@ func operationError(err error) error {
 		code = "CONFLICT"
 	case nodeaccess.ClassInvalidNode:
 		code = "INVALID_REQUEST"
+	case nodeaccess.ClassUnknownNode:
+		code = "NOT_FOUND"
 	case nodeaccess.ClassLocalFile, nodeaccess.ClassApprovalFailed, nodeaccess.ClassConfig:
 		code = "PROVIDER_ERROR"
 	}

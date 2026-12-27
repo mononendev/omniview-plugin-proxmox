@@ -21,6 +21,7 @@ import (
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 // body is a resource body as the host passes it.
@@ -153,7 +154,7 @@ func noManagers(*types.PluginContext) (*nodeaccess.Manager, bool) { return nil, 
 // session names mode termproxy, as the UI's Console (API) item does.
 func handlerFor(t *testing.T, key string, clients clientFunc) sdkexec.TTYHandlerFunc {
 	t.Helper()
-	return handlerIn(t, handlers(clients, noManagers), key, proxmox.ShellTermproxy)
+	return handlerIn(t, handlers(clients, noManagers), key, sshsection.ShellTermproxy)
 }
 
 func handlerIn(t *testing.T, all []sdkexec.Handler, key, mode string) sdkexec.TTYHandlerFunc {

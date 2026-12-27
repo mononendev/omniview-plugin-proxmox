@@ -1,0 +1,91 @@
+# Sections that every plugin reading clusters.yaml must refuse. Each document
+# is one `ssh` section; its first comment names what is wrong.
+# Keep this file identical in every repository that has the sshsection package.
+---
+# no account
+port: 22
+---
+# an unknown key
+user: root
+password: x
+---
+# the singular key identity_file is not a key of the section
+user: root
+identity_file: ~/.ssh/id_ed25519
+---
+# an unknown key of a node
+user: root
+nodes:
+  pve1: {address: a.example, via: pve2}
+---
+# a user with a realm
+user: root@pam
+---
+# an unknown shell mode
+user: root
+shell: auto
+---
+# no known-hosts file
+user: root
+known_hosts_files: []
+---
+# an alias with an address
+user: root
+nodes:
+  pve1: {alias: x, address: 192.0.2.1}
+---
+# an alias with jump hosts
+user: root
+nodes:
+  pve1: {alias: x, jump: [j]}
+---
+# an alias pattern
+user: root
+nodes:
+  pve1: {alias: 'pve*'}
+---
+# a node name that is not a DNS label
+user: root
+nodes:
+  'pve 1': {address: 192.0.2.1}
+---
+# an address with a space
+user: root
+nodes:
+  pve1: {address: 'a b'}
+---
+# five jump hosts
+user: root
+nodes:
+  pve1: {jump: [a, b, c, d, e]}
+---
+# two jump hosts in one entry
+user: root
+nodes:
+  pve1: {jump: ['a,b']}
+---
+# a pin that is a fingerprint, not a key
+user: root
+host_keys:
+  pve1: ["SHA256:abc"]
+---
+# a pin list without keys
+user: root
+host_keys:
+  pve1: []
+---
+# a port out of range
+user: root
+port: 70000
+---
+# an empty identity file path
+user: root
+identity_files: ['']
+---
+# a node user with a space
+user: root
+nodes:
+  pve1: {user: 'a b'}
+---
+# a list where the section is a map
+- user: root

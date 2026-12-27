@@ -13,12 +13,13 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/sshsection"
 )
 
 type noStatus struct{}
 
 func (noStatus) ClusterStatus(context.Context) ([]proxmox.ClusterNode, error) { return nil, nil }
-func (noStatus) APIHost() string                                                { return "" }
+func (noStatus) APIHost() string                                              { return "" }
 
 func runSSHAction(t *testing.T, connection, action string, input map[string]any) (map[string]any, error) {
 	t.Helper()
@@ -55,9 +56,9 @@ func TestSSHActionsApproveAHostKeyThroughState(t *testing.T) {
 	if err := os.WriteFile(knownHosts, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := nodeaccess.NewManager(nodeaccess.Config{Cluster: "ssh-actions", API: noStatus{}, SSH: &proxmox.SSH{
+	m := nodeaccess.NewManager(nodeaccess.Config{Cluster: "ssh-actions", API: noStatus{}, SSH: &sshsection.Section{
 		User: "root", Agent: new(false), IdentityFiles: []string{keyPath}, KnownHostsFiles: []string{knownHosts},
-		Nodes: map[string]proxmox.SSHNode{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
+		Nodes: map[string]sshsection.Node{"pve1": {Address: "127.0.0.1", Port: srv.Port}},
 	}})
 	nodeaccess.Register("ssh-actions", m)
 	t.Cleanup(func() { nodeaccess.Unregister("ssh-actions", m) })

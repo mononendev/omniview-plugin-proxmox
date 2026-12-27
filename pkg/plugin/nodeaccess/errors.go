@@ -21,26 +21,27 @@ import (
 type Class string
 
 const (
-	ClassNotConfigured   Class = "ssh_not_configured"
-	ClassClosed          Class = "connection_closed"
-	ClassInvalidNode     Class = "invalid_node"
-	ClassConfig          Class = "ssh_config"
-	ClassLocalFile       Class = "local_file"
-	ClassNetwork         Class = "network"
-	ClassJump            Class = "jump_failed"
-	ClassHostKeyUnknown  Class = "host_key_unknown"
-	ClassHostKeyChanged  Class = "host_key_changed"
-	ClassHostKeyRevoked  Class = "host_key_revoked"
-	ClassHostKeyRefused  Class = "host_key_refused"
-	ClassAuth            Class = "auth_failed"
-	ClassPassphrase      Class = "passphrase_required"
-	ClassPassword        Class = "password_required"
-	ClassSessionLimit    Class = "session_limit"
-	ClassTooManyNodes    Class = "too_many_nodes"
-	ClassConnectionLost  Class = "connection_lost"
-	ClassNoApproval      Class = "no_pending_key"
-	ClassApprovalFailed  Class = "approval_failed"
-	ClassUnknownFailure  Class = "ssh_failed"
+	ClassNotConfigured  Class = "ssh_not_configured"
+	ClassClosed         Class = "connection_closed"
+	ClassInvalidNode    Class = "invalid_node"
+	ClassUnknownNode    Class = "unknown_node"
+	ClassConfig         Class = "ssh_config"
+	ClassLocalFile      Class = "local_file"
+	ClassNetwork        Class = "network"
+	ClassJump           Class = "jump_failed"
+	ClassHostKeyUnknown Class = "host_key_unknown"
+	ClassHostKeyChanged Class = "host_key_changed"
+	ClassHostKeyRevoked Class = "host_key_revoked"
+	ClassHostKeyRefused Class = "host_key_refused"
+	ClassAuth           Class = "auth_failed"
+	ClassPassphrase     Class = "passphrase_required"
+	ClassPassword       Class = "password_required"
+	ClassSessionLimit   Class = "session_limit"
+	ClassTooManyNodes   Class = "too_many_nodes"
+	ClassConnectionLost Class = "connection_lost"
+	ClassNoApproval     Class = "no_pending_key"
+	ClassApprovalFailed Class = "approval_failed"
+	ClassUnknownFailure Class = "ssh_failed"
 )
 
 // Error is a failure to reach a node over SSH, worded for the person who
@@ -121,27 +122,37 @@ func localFileError(node string, permission *sshauth.PermissionError) *Error {
 		"Fix it with: "+permission.Fix, false, permission)
 }
 
-// classify words a failed dial. hop is the hop that failed, as far as the
-// observation tells.
-func (m *Manager) classify(ctx context.Context, node string, p *plan, seen observation, hop int, err error) error {
+// classify words a failed dial. reached is the furthest hop whose host key
+// was checked. A host-key failure names the hop and the key of the one
+// callback that refused, which travel in the error together: the key shown
+// for approval is always the key the stored offer will write.
+func (m *Manager) classify(ctx context.Context, node string, p *plan, reached int, prompt *sshauth.Prompt, err error) error {
 	if m.ctx.Err() != nil {
 		return closedError(node)
 	}
 	if ctx.Err() != nil && !errors.Is(err, sshroute.ErrDialTimeout) {
 		return ctx.Err()
 	}
+	hop := reached
+	var refusal *hostKeyRefusal
+	if errors.As(err, &refusal) {
+		hop = refusal.hop
+	}
 	label, jump := p.hopLabel(hop)
 	t := p.hop(hop)
-	key := func() *HostKey {
-		if seen.key == nil {
+	where := "the node's own console (Shell > Console (API), or a local login)"
+	if jump {
+		where = "the jump host itself (a local login there)"
+	}
+	refused := func() *HostKey {
+		if refusal == nil {
 			return nil
 		}
 		return &HostKey{
-			Node: node, Hop: label, Jump: jump, Host: t.Host, Address: t.Address(),
-			Algorithm: seen.key.Type(), Fingerprint: ssh.FingerprintSHA256(seen.key), Verify: verifyCommand(seen.key.Type()),
+			Node: node, Hop: label, Jump: jump, Host: t.Host, Address: t.Address(), Algorithm: refusal.key.Type(),
+			Fingerprint: ssh.FingerprintSHA256(refusal.key), Verify: verifyCommand(refusal.key.Type()),
 		}
 	}
-	compare := " Compare it on the node's own console (Shell > Console (API), or a local login) with: "
 
 	var (
 		unknown      *sshauth.UnknownHostError
@@ -154,59 +165,58 @@ func (m *Manager) classify(ctx context.Context, node string, p *plan, seen obser
 	)
 	switch {
 	case errors.As(err, &unknown):
-		k := key()
-		if k == nil {
-			k = &HostKey{Node: node, Hop: label, Jump: jump, Address: unknown.Remote, Algorithm: unknown.Algorithm,
-				Fingerprint: unknown.Fingerprint, Verify: verifyCommand(unknown.Algorithm)}
+		// Everything shown comes from the error that Trust will write.
+		k := &HostKey{
+			Node: node, Hop: label, Jump: jump, Host: unknown.Host, Address: unknown.Remote, Algorithm: unknown.Algorithm,
+			Fingerprint: unknown.Fingerprint, KnownHostsFile: unknown.KnownHostsPath, Verify: verifyCommand(unknown.Algorithm),
 		}
-		k.Host, k.KnownHostsFile = unknown.Host, unknown.KnownHostsPath
 		e := newError(ClassHostKeyUnknown, node, "Host key not approved",
 			fmt.Sprintf("%s offered the %s host key %s, which is not in %s.", label, k.Algorithm, k.Fingerprint, knownHostsHint(t)),
-			"Approve it from the node's page: Shell menu > SSH host key."+compare+k.Verify+".", false, err)
+			"Approve it from the node's page: Shell menu > SSH host key. Compare it on "+where+" with: "+k.Verify+".", false, err)
 		e.HostKey = k
 		return e
 	case errors.As(err, &changed) && len(changed.Want) > 0:
-		k := key()
+		k := refused()
 		message := label + " offered a host key that differs from the one recorded"
 		if k != nil {
 			k.KnownHostsFile, k.KnownHostsLine = changed.Want[0].Filename, changed.Want[0].Line
 			message = fmt.Sprintf("%s offered the %s host key %s, which differs from the key recorded", label, k.Algorithm, k.Fingerprint)
 		}
 		e := newError(ClassHostKeyChanged, node, "Host key changed",
-			fmt.Sprintf("%s in %s line %d. Someone may be intercepting the connection, or the node was reinstalled.",
+			fmt.Sprintf("%s in %s line %d. Someone may be intercepting the connection, or the host was reinstalled.",
 				message, changed.Want[0].Filename, changed.Want[0].Line),
-			"The plugin never accepts a changed key. Check the key on the node's own console; if the change is expected, "+
+			"The plugin never accepts a changed key. Check the key on "+where+"; if the change is expected, "+
 				"remove the old line from that file yourself, then open the shell again.", false, err)
 		e.HostKey = k
 		return e
 	case errors.As(err, &revoked):
 		e := newError(ClassHostKeyRevoked, node, "Host key revoked",
 			fmt.Sprintf("%s offered a host key that %s line %d marks @revoked.", label, revoked.Revoked.Filename, revoked.Revoked.Line),
-			"The plugin never accepts a revoked key. Give the node a new host key.", false, err)
-		e.HostKey = key()
+			"The plugin never accepts a revoked key. Give the host a new host key.", false, err)
+		e.HostKey = refused()
 		return e
 	case errors.Is(err, sshauth.ErrPinnedHostKeyMismatch):
 		e := newError(ClassHostKeyChanged, node, "Host key does not match the pin",
-			label+" offered a host key that is not among ssh.host_keys."+node+" in clusters.yaml.",
-			"The plugin never accepts another key for a pinned node. Check the key on the node's own console and update the pin "+
+			label+" offered a host key that is not among ssh.host_keys."+t.Name+" in clusters.yaml.",
+			"The plugin never accepts another key for a pinned host. Check the key on "+where+" and update the pin "+
 				"only if the change is expected.", false, err)
-		e.HostKey = key()
+		e.HostKey = refused()
 		return e
-	case seen.rejected && seen.hop == hop:
+	case refusal != nil:
 		e := newError(ClassHostKeyRefused, node, "Host key refused",
 			label+" offered a host key the plugin does not accept: an insecure algorithm, or a host certificate that no trusted authority signed.",
-			"Check the node's sshd HostKey settings and the @cert-authority lines of "+knownHostsHint(t)+".", false, err)
-		e.HostKey = key()
+			"Check the host's sshd HostKey settings and the @cert-authority lines of "+knownHostsHint(t)+".", false, err)
+		e.HostKey = refused()
 		return e
 	case errors.As(err, &permission):
 		return localFileError(node, permission)
 	case errors.As(err, &incompatible):
 		return configError(node, "ssh_config", err)
-	case seen.prompt != nil && seen.prompt.Kind == sshauth.Passphrase:
+	case prompt != nil && prompt.Kind == sshauth.Passphrase:
 		return newError(ClassPassphrase, node, "SSH key is encrypted",
-			seen.prompt.Message+": the key has a passphrase, and the plugin does not ask for one in a terminal, where other windows can read what is typed.",
+			prompt.Message+": the key has a passphrase, and the plugin does not ask for one in a terminal, where other windows can read what is typed.",
 			"Load the key into your SSH agent (ssh-add) and keep agent on, or list an unencrypted key under identity_files.", false, err)
-	case seen.prompt != nil:
+	case prompt != nil:
 		return newError(ClassPassword, node, "Key not accepted",
 			label+" accepted none of the offered keys and asked for a password or a code; the plugin signs in with keys only.",
 			authSuggestion(t), false, err)
