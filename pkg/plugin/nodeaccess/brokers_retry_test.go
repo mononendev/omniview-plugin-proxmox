@@ -3,6 +3,8 @@ package nodeaccess
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,7 +81,7 @@ func TestARefusalWaitsForThePersonsRetry(t *testing.T) {
 		&sshaccess.Error{Class: sshaccess.ClassHostKeyChanged, Node: "pve1", Title: "Host key changed"},
 		&sshaccess.Error{Class: sshaccess.ClassHostKeyUnknown, Node: "pve1", Title: "Unknown host key"},
 		startFailure("pve1", &bootstrap.Error{Stage: "upload", Err: errors.New("noexec")}),
-		startFailure("pve1", &bootstrap.Error{Stage: "discovery", Err: errors.New("target platform linux/arm64 does not match")}),
+		startFailure("pve1", &bootstrap.Error{Stage: "discovery", Err: fmt.Errorf("target platform linux/arm64 does not match: %w", bootstrap.ErrUnsupportedTarget)}),
 		startFailure("pve1", &bootstrap.Error{Stage: "selection", Err: errors.New("no artifact")}),
 		startFailure("pve1", &bootstrap.Error{Stage: "prepare", Err: errors.New("EOF"), Stderr: "sha256sum or shasum is required"}),
 	} {
@@ -127,6 +129,17 @@ func TestACacheProblemIsNotANotBundledBuild(t *testing.T) {
 	_, _ = e.b.Acquire(context.Background(), "pve1")
 	if e.opens.Load() != 2 {
 		t.Fatal("Try again did not load the broker again")
+	}
+}
+
+// A discovery that failed in transport, such as a session the node refused
+// or a connection that dropped, may pass: only a target that answered as an
+// unsupported platform waits for the person.
+func TestADiscoveryTransportFailureMayPass(t *testing.T) {
+	for _, cause := range []error{errors.New("ssh: rejected: administratively prohibited (open failed)"), io.EOF} {
+		if !passing(startFailure("pve1", &bootstrap.Error{Stage: "discovery", Err: cause})) {
+			t.Errorf("%v waits for the person", cause)
+		}
 	}
 }
 

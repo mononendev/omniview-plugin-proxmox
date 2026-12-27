@@ -114,8 +114,8 @@ func TestThirtyThousandProcessesAreOrderedAndCut(t *testing.T) {
 	}) || rows[0]["cpuCores"] != 9.96 {
 		t.Fatalf("not by CPU, then memory: first %v", rows[0])
 	}
-	if _, ok := out["limitations"]; ok {
-		t.Fatalf("a process without a CPU rate yet is no read limit: %v", out["limitations"])
+	if l, _ := out["limitations"].([]any); len(l) != 1 || l[0] != "CPU could not be measured for 3 processes: they started within the measurement, or another view read them just before." {
+		t.Fatalf("the broker's words for processes without a CPU rate: %v", out["limitations"])
 	}
 	if !slices.Equal(f.calls, []string{"call:processes", "snapshot:processes"}) || f.requests[0].GetLimit() != 1 || !f.requests[0].GetRequireFresh() {
 		t.Fatalf("the CPU rate needs a first collection before the read: %v", f.calls)

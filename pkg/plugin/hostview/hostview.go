@@ -778,9 +778,15 @@ func answer(meta *v1.Metadata, q Query, out map[string]any) map[string]any {
 	}
 	limitations := []any{}
 	for _, l := range meta.GetLimitations() {
-		if !strings.HasPrefix(l, "cpu_cores baseline unavailable") {
-			limitations = append(limitations, text(l))
+		if n, ok := strings.CutPrefix(l, "cpu_cores baseline unavailable: "); ok {
+			// The broker measures a rate between two of its own samples of a
+			// process at least 250 ms apart.
+			if count, err := strconv.ParseUint(n, 10, 32); err == nil {
+				l = "CPU could not be measured for " + strconv.FormatUint(count, 10) +
+					" processes: they started within the measurement, or another view read them just before."
+			}
 		}
+		limitations = append(limitations, text(l))
 	}
 	if len(limitations) != 0 {
 		out["limitations"] = limitations

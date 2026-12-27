@@ -410,9 +410,10 @@ func (b *Brokers) failed(n *brokerNode, err error) {
 // passing reports whether a failed start may pass by itself: the network,
 // a busy node or a broker that did not come up. A refused login or host key,
 // a missing passphrase, a failed upload, a node that cannot run the broker
-// (its system or architecture, or no sha256sum or shasum, which ends the
-// deployment as it prepares the upload) and every failure not known to pass
-// would only repeat, and wait for the person.
+// (it answered as another system or architecture, or has no sha256sum or
+// shasum, which ends the deployment as it prepares the upload) and every
+// failure not known to pass would only repeat, and wait for the person. A
+// discovery that failed in transport may pass.
 func passing(err error) bool {
 	e, ok := errors.AsType[*sshaccess.Error](err)
 	if !ok {
@@ -427,7 +428,18 @@ func passing(err error) bool {
 			return false
 		}
 		stage, ok := errors.AsType[*bootstrap.Error](err)
-		return !ok || stageWords(stage.Stage) != stageWords("upload") && stageWords(stage.Stage) != stageWords("discovery")
+		switch {
+		case !ok:
+			return true
+		case stage.Stage == "discovery":
+			// Only a node that answered as another platform repeats; a
+			// session refused or lost on the way may pass.
+			return !errors.Is(err, bootstrap.ErrUnsupportedTarget)
+		case stage.Stage == "selection":
+			return false
+		default:
+			return stageWords(stage.Stage) != stageWords("upload")
+		}
 	default:
 		return false
 	}
