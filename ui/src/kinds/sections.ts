@@ -5,7 +5,7 @@ import type { Entry } from '../data/entries';
 import { formatBytes, formatPercent, numberOf } from '../utils/format';
 import { changesOf, pendingText, type PendingEntry } from '../guest/pending';
 
-import { none, ratioCell, statusCell, USAGE_THRESHOLDS } from './cells';
+import { none, RATIO_COLUMN_WIDTH, ratioCell, statusCell, USAGE_THRESHOLDS } from './cells';
 import type { KindDefinition } from './definition';
 import { kindOf } from './index';
 
@@ -49,11 +49,12 @@ export function guestsSection(node: string, guests: readonly Entry[], nameOf: (e
     columns: [
       { id: 'guest', header: 'Guest', cell: (row) => objectRef(row.entry.id, row.entry.type, row.name) },
       { id: 'status', header: 'Status', width: 112, cell: (row) => statusCell(row.entry.data, 'status') },
-      { id: 'cpu', header: 'CPU', width: 128, cell: (row) => (row.running ? ratioCell(numberOf(row.entry.data.cpu), 'CPU', USAGE_THRESHOLDS) : none()) },
+      { id: 'cpu', header: 'CPU', width: RATIO_COLUMN_WIDTH, cell: (row) => (row.running ? ratioCell(numberOf(row.entry.data.cpu), 'CPU', USAGE_THRESHOLDS) : none()) },
       {
         id: 'memory',
         header: 'Memory',
-        width: 128,
+        // The bar, and an amount as long as `104.4 GiB / 128.0 GiB` beside it.
+        width: 232,
         cell: ({ entry, running: up }) => {
           const used = numberOf(entry.data.mem);
           const total = numberOf(entry.data.maxmem);

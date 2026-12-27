@@ -1,4 +1,4 @@
-import { CellView, type DataTableColumn } from '@omniviewdev/kit';
+import { CellView, formatUnit, type DataTableColumn } from '@omniviewdev/kit';
 import type { ContextV1, FrameV1, ListPageDefinition, ListPageV1, ListPageViewV1, ListSource } from '@omniviewdev/runtime/ui/pages/v1';
 import { typeVisualKey, type VisualKey } from '@omniviewdev/runtime/ui/v2';
 import { useLayoutEffect, useMemo } from 'react';
@@ -78,7 +78,7 @@ function cellText(cell: ReturnType<KindColumn['cell']>): string {
     case 'status':
       return cell.label;
     case 'ratio':
-      return cell.text ?? '';
+      return cell.text ?? formatUnit(cell.value, 'ratio');
     case 'number':
     case 'quantity':
       return String(cell.value);

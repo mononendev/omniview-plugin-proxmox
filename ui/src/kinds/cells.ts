@@ -1,6 +1,6 @@
 import type { Cell, StatusRole } from '@omniviewdev/kit';
 
-import { fieldValue, formatPercent, numberOf, present, statusRole, stringify, type NativeObject } from '../utils/format';
+import { fieldValue, numberOf, present, statusRole, stringify, type NativeObject } from '../utils/format';
 
 /** The cell of a missing value: the kit draws the dash, with the reason as its tip. */
 export const none = (reason?: string): Cell => (reason === undefined ? { kind: 'none' } : { kind: 'none', reason });
@@ -23,10 +23,13 @@ export function bytesCell(data: NativeObject, field: string): Cell {
   return value === undefined ? none() : { kind: 'quantity', value, unit: 'bytes' };
 }
 
-/** A fraction 0–1, drawn as a ratio bar and a percentage; zones colour it (`thresholds`). */
+/** The width of a table column of ratio cells: the bar at its least width, the percentage beside it and the cell's padding. A fixed column does not clip, so a narrower one draws over the next. */
+export const RATIO_COLUMN_WIDTH = 128;
+
+/** A fraction 0–1, drawn as a ratio bar and a percentage; zones colour it (`thresholds`). The kit writes the percentage: a `text` of ours would reserve 18 characters beside the bar. */
 export function ratioCell(value: number | undefined, label: string, thresholds?: readonly { readonly at: number; readonly tone: 'success' | 'warning' | 'error' }[]): Cell {
   if (value === undefined) return none();
-  return { kind: 'ratio', value, label, text: formatPercent(value), ...(thresholds === undefined ? {} : { thresholds }) };
+  return { kind: 'ratio', value, label, ...(thresholds === undefined ? {} : { thresholds }) };
 }
 
 /** Usage zones: green to 60 %, amber to 85 %, red above. */
