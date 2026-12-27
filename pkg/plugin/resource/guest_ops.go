@@ -38,35 +38,35 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 	if request.TypeTarget != nil {
 		return resourcev2.Value{}, resourcev2.NewError("UNSUPPORTED", "Guest actions act on one guest, not on a type.")
 	}
-	id := request.Reference.Address.ID
+	ref := request.Reference
 	switch request.Action {
 	case actionConfig:
-		return k.readConfig(ctx, client, id)
+		return k.readConfig(ctx, client, ref)
 	case actionUpdateConfig:
-		return k.updateConfig(ctx, client, id, request.Input)
+		return k.updateConfig(ctx, client, ref, request.Input)
 	case actionMigrate:
-		return k.migrate(ctx, client, id, request.Input)
+		return k.migrate(ctx, client, ref, request.Input)
 	case actionClone:
-		return k.clone(ctx, client, id, request.Input)
+		return k.clone(ctx, client, ref, request.Input)
 	case actionGuestExec:
 		if k.guestType == "qemu" {
-			return k.guestExec(ctx, client, id, request.Input)
+			return k.guestExec(ctx, client, ref, request.Input)
 		}
 	}
 	if request.Action == actionPending && k.guestType == "qemu" {
-		g, err := k.find(ctx, client, id)
+		g, err := k.find(ctx, client, ref)
 		if err != nil {
 			return resourcev2.Value{}, err
 		}
 		entries, err := client.VMPending(ctx, g)
 		if err != nil {
-			return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read pending configuration of " + k.noun + " " + id, err: err}
+			return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read pending configuration of " + k.noun + " " + g.ID, err: err}
 		}
 		return resourcev2.ValueFromNative(map[string]any{"entries": entries})
 	}
 	for _, a := range k.actions() {
 		if a.id == request.Action {
-			return k.lifecycle(ctx, client, id, a)
+			return k.lifecycle(ctx, client, ref, a)
 		}
 	}
 	return resourcev2.Value{}, &resourcev2.ResourceOperationError{
@@ -77,9 +77,9 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 }
 
 // lifecycle runs a status action and waits, bounded, for its task.
-func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, id string, a guestAction) (resourcev2.Value, error) {
-	what := a.id + " " + k.noun + " " + id
-	g, err := k.find(ctx, client, id)
+func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, a guestAction) (resourcev2.Value, error) {
+	what := a.id + " " + k.noun + " " + ref.Address.ID
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
@@ -99,14 +99,14 @@ func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, id string,
 }
 
 // readConfig is the read-only config action.
-func (k *kind) readConfig(ctx context.Context, client *proxmox.Client, id string) (resourcev2.Value, error) {
-	g, err := k.find(ctx, client, id)
+func (k *kind) readConfig(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (resourcev2.Value, error) {
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
 	config, digest, err := client.GuestConfig(ctx, g)
 	if err != nil {
-		return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + id, err: err}
+		return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + g.ID, err: err}
 	}
 	return resourcev2.ValueFromNative(map[string]any{"config": config, "digest": digest, "node": g.Node})
 }
@@ -178,18 +178,18 @@ func (k *kind) create(ctx context.Context, client *proxmox.Client, request resou
 // updateConfig applies the input, an object of config keys to values, to the
 // guest's config. A null or "" value deletes the key; "digest" is passed
 // through to reject concurrent changes.
-func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, id string, input resourcev2.Value) (resourcev2.Value, error) {
+func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, input resourcev2.Value) (resourcev2.Value, error) {
 	set, del, digest, err := configChanges(input)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
-	g, err := k.find(ctx, client, id)
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
 	if len(set) > 0 || len(del) > 0 {
 		if err := client.UpdateGuestConfig(ctx, g, set, del, digest); err != nil {
-			return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + id, err: err}
+			return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + g.ID, err: err}
 		}
 	}
 	return resourcev2.ValueFromNative(map[string]any{"message": "Updated the configuration of " + g.Label() + "."})
@@ -199,9 +199,8 @@ func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, id stri
 // replication and HA entries, and returns its last listing. A guest that is
 // not stopped is refused.
 func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (resourcev2.Record, error) {
-	id := ref.Address.ID
-	what := "delete " + k.noun + " " + id
-	g, err := k.find(ctx, client, id)
+	what := "delete " + k.noun + " " + ref.Address.ID
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Record{}, err
 	}
@@ -215,19 +214,33 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 	if _, err := waitTask(ctx, client, g.Node, upid); err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
 	}
-	return record(ref, proxmox.Entry{ID: g.ID, Raw: g.Raw})
+	last := proxmox.Entry{ID: g.ID, Raw: g.Raw}
+	if ref.Incarnation != nil {
+		// find verified it.
+		last.Incarnation = *ref.Incarnation
+	}
+	return k.record(ref, last)
 }
 
-// find locates a guest of this kind on its current node.
-func (k *kind) find(ctx context.Context, client *proxmox.Client, id string) (proxmox.GuestRef, error) {
+// find locates the referenced guest of this kind on its current node. When
+// the reference names an incarnation, another guest that has the ID by now
+// is refused, so that no write reaches a guest the user did not choose.
+func (k *kind) find(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (proxmox.GuestRef, error) {
+	id := ref.Address.ID
 	if !strings.HasPrefix(id, k.guestType+"/") {
 		return proxmox.GuestRef{}, &proxmox.GuestNotFoundError{ID: id}
 	}
 	g, err := client.FindGuest(ctx, id)
-	if err == nil {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.String("proxmox.node", g.Node))
+	if err != nil {
+		return proxmox.GuestRef{}, err
 	}
-	return g, err
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("proxmox.node", g.Node))
+	if ref.Incarnation != nil {
+		if err := client.VerifyGuest(ctx, g, *ref.Incarnation); err != nil {
+			return proxmox.GuestRef{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + id, err: err}
+		}
+	}
+	return g, nil
 }
 
 // configChanges splits an update input into the keys to set (as Proxmox

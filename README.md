@@ -246,6 +246,13 @@ concurrent change). The resource catalog exposes these operations to MCP clients
 the form `qemu/<vmid>` or `lxc/<vmid>` and a `node` field in the input. Guest agent commands
 require the QEMU guest agent. A command can continue after its timeout.
 
+Omniview offers actions, delete and shells only for an object it can tell from a recreated one with
+the same ID. For a VM that is the SMBIOS UUID in its config, for a snapshot the time it was taken.
+Before each action, delete or shell the plugin reads it again and refuses a VM or snapshot that was
+replaced since it was listed. Proxmox gives containers no such identity, so a container recreated
+with the same VMID counts as the same one. A guest whose config has not been read yet (it needs
+`VM.Audit`) shows without actions.
+
 Writes wait up to a minute for their Proxmox task and report its failure; a task still running then
 is reported as such. Config changes Proxmox cannot apply to a running guest stay pending until its
 next start, as in the Proxmox web UI. The VM detail page's **Overview** shows the current

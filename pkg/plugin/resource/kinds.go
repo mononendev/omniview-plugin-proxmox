@@ -180,7 +180,7 @@ func (k *kind) get(ctx context.Context, client *proxmox.Client, request resource
 		case err != nil:
 			return resourcev2.Record{}, err
 		}
-		return record(request.Reference, e)
+		return k.record(request.Reference, e)
 	}
 	entries, err := k.fetch(ctx, client)
 	if err != nil {
@@ -188,7 +188,7 @@ func (k *kind) get(ctx context.Context, client *proxmox.Client, request resource
 	}
 	for _, e := range entries {
 		if e.ID == id {
-			return record(request.Reference, e)
+			return k.record(request.Reference, e)
 		}
 	}
 	return resourcev2.Record{}, k.notFound(id)
@@ -226,7 +226,7 @@ func (k *kind) enumerate(
 	target := request.Target
 	records := make([]resourcev2.Record, 0, end-start)
 	for _, e := range entries[start:end] {
-		rec, err := record(reference(target.Provider, target.Authority, target.Type, e.ID), e)
+		rec, err := k.record(reference(target.Provider, target.Authority, target.Type, e.ID), e)
 		if err != nil {
 			return resourcev2.SourcePage{}, err
 		}
@@ -252,8 +252,31 @@ func reference(provider, authority, typ, id string) resourcev2.ResourceReference
 	}}
 }
 
-// record wraps a native entry, keeping its integers exact.
-func record(ref resourcev2.ResourceReference, e proxmox.Entry) (resourcev2.Record, error) {
+// incarnation is the entry's incarnation in references. The host offers
+// actions, delete and a shell only on an object that has one, so a kind with
+// nothing native to tell a recreated object by uses the ID. A guest whose
+// config was never read has none: it is not known which guest it is.
+func (k *kind) incarnation(e proxmox.Entry) *string {
+	switch {
+	case e.Incarnation != "":
+		return &e.Incarnation
+	case k.guestType != "":
+		return nil
+	default:
+		return &e.ID
+	}
+}
+
+// sameIncarnation says whether an object of incarnation got is the one a
+// request meant; a request that names none means whichever has the ID.
+func sameIncarnation(requested, got *string) bool {
+	return requested == nil || got != nil && *requested == *got
+}
+
+// record wraps a native entry, keeping its integers exact. The reference
+// gets the entry's own incarnation, whatever the request named.
+func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resourcev2.Record, error) {
+	ref.Incarnation = k.incarnation(e)
 	body, err := resourcev2.JSONToValue(e.Raw)
 	if err != nil {
 		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
@@ -277,6 +300,15 @@ func (k *kind) notFound(id string) error {
 	}
 }
 
+// replaced refuses a request for an object whose ID another one has now.
+func (k *kind) replaced(id string) *resourcev2.ResourceOperationError {
+	return &resourcev2.ResourceOperationError{
+		Code:    "CONFLICT",
+		Title:   "Replaced",
+		Message: "The " + k.noun + " " + id + " was replaced by another one with the same ID. Nothing was done.",
+	}
+}
+
 // ClassifyError maps Proxmox API failures to structured errors.
 func (k *kind) ClassifyError(err error) error {
 	var opErr *resourcev2.ResourceOperationError
@@ -289,6 +321,7 @@ func (k *kind) ClassifyError(err error) error {
 		apiErr      *proxmox.APIError
 		taskErr     *proxmox.TaskError
 		notFoundErr *proxmox.GuestNotFoundError
+		replacedErr *proxmox.GuestReplacedError
 	)
 	isWrite := errors.As(err, &writeErr)
 	switch {
@@ -296,6 +329,10 @@ func (k *kind) ClassifyError(err error) error {
 		notFound := k.notFound(notFoundErr.ID).(*resourcev2.ResourceOperationError)
 		notFound.Err = err
 		return notFound
+	case errors.As(err, &replacedErr):
+		replaced := k.replaced(replacedErr.ID)
+		replaced.Err = err
+		return replaced
 	case isWrite && proxmox.IsStatus(err, http.StatusForbidden):
 		suggestion := "Grant the token PVEVMAdmin on /vms (or the guest's path)."
 		if writeErr.privilege == privAudit {

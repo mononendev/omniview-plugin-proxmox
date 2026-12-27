@@ -16,6 +16,7 @@ import (
 	"time"
 
 	logging "github.com/omniviewdev/plugin-sdk/log"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 	"github.com/omniviewdev/plugin-sdk/pkg/types"
 	sdkexec "github.com/omniviewdev/plugin-sdk/pkg/v1/exec"
 
@@ -40,12 +41,21 @@ const (
 
 var serialIface = regexp.MustCompile(`^serial[0-3]$`)
 
-// targetFunc resolves the console target from the session's resource data.
+// targetFunc resolves the console target from the session's resource
+// reference or, without one, its resource data. A referenced guest has no
+// Node yet: locateGuest finds it.
 type targetFunc func(opts sdkexec.SessionOptions) (proxmox.TermTarget, error)
 
-// nodeTarget resolves a node shell from a Node object (`node`, or `id`
-// node/<name>).
+// nodeTarget resolves a node shell from a Node reference (node/<name>) or
+// object (`node`, or `id` node/<name>).
 func nodeTarget(opts sdkexec.SessionOptions) (proxmox.TermTarget, error) {
+	if opts.Reference != nil {
+		node, ok := strings.CutPrefix(opts.Reference.Address.ID, "node/")
+		if !ok || node == "" {
+			return proxmox.TermTarget{}, errors.New("resource reference is not a node")
+		}
+		return proxmox.TermTarget{Node: node}, nil
+	}
 	data := proxmox.ResourceData(opts.ResourceData)
 	node := nodeOf(data)
 	if node == "" {
@@ -60,21 +70,32 @@ func nodeTarget(opts sdkexec.SessionOptions) (proxmox.TermTarget, error) {
 }
 
 // guestTarget resolves a guest console from a VirtualMachine or Container
-// object (`node`, `vmid`, or `id` <type>/<vmid>).
+// reference (<type>/<vmid>) or object (`node`, `vmid`, or `id`
+// <type>/<vmid>).
 func guestTarget(guestType string) targetFunc {
 	return func(opts sdkexec.SessionOptions) (proxmox.TermTarget, error) {
-		data := proxmox.ResourceData(opts.ResourceData)
-		node := nodeOf(data)
-		if node == "" {
-			return proxmox.TermTarget{}, errors.New("resource data has no node")
-		}
-		vmid, ok := intOf(data["vmid"])
-		if !ok {
-			id, _ := data["id"].(string)
-			vmid, ok = intOf(strings.TrimPrefix(id, guestType+"/"))
-		}
-		if !ok || vmid <= 0 {
-			return proxmox.TermTarget{}, errors.New("resource data has no vmid")
+		var (
+			node string
+			vmid int
+			ok   bool
+		)
+		if opts.Reference != nil {
+			vmid, ok = intOf(strings.TrimPrefix(opts.Reference.Address.ID, guestType+"/"))
+			if !ok || vmid <= 0 {
+				return proxmox.TermTarget{}, errors.New("resource reference has no vmid")
+			}
+		} else {
+			data := proxmox.ResourceData(opts.ResourceData)
+			if node = nodeOf(data); node == "" {
+				return proxmox.TermTarget{}, errors.New("resource data has no node")
+			}
+			if vmid, ok = intOf(data["vmid"]); !ok {
+				id, _ := data["id"].(string)
+				vmid, ok = intOf(strings.TrimPrefix(id, guestType+"/"))
+			}
+			if !ok || vmid <= 0 {
+				return proxmox.TermTarget{}, errors.New("resource data has no vmid")
+			}
 		}
 		target := proxmox.TermTarget{Node: node, GuestType: guestType, VMID: vmid}
 		if guestType == guestQemu {
@@ -87,6 +108,41 @@ func guestTarget(guestType string) targetFunc {
 			}
 		}
 		return target, nil
+	}
+}
+
+// locateGuest returns the node the referenced guest runs on now, refusing
+// another guest that has its ID by now.
+func locateGuest(ctx context.Context, client *proxmox.Client, ref *resourcev2.ResourceReference) (string, error) {
+	g, err := client.FindGuest(ctx, ref.Address.ID)
+	if err != nil {
+		return "", err
+	}
+	if ref.Incarnation != nil {
+		if err := client.VerifyGuest(ctx, g, *ref.Incarnation); err != nil {
+			return "", err
+		}
+	}
+	return g.Node, nil
+}
+
+// classifyLocateError maps a failed guest lookup to an ExecError.
+func classifyLocateError(err error) error {
+	cause := classedError{err}
+	var (
+		notFound *proxmox.GuestNotFoundError
+		replaced *proxmox.GuestReplacedError
+	)
+	switch {
+	case errors.As(err, &notFound):
+		return shellError(cause, "Guest not found", "The guest no longer exists in this cluster.",
+			"Refresh the list.", false)
+	case errors.As(err, &replaced):
+		return shellError(cause, "Guest replaced", "Another guest has this ID now.",
+			"Refresh the list, then open the shell again.", false)
+	default:
+		return shellError(cause, "Could not find the guest", cause.Error(),
+			"The guest's node is read with the connection's API token, which needs VM.Audit on the guest.", true)
 	}
 }
 
@@ -212,6 +268,19 @@ func (s *shellSession) connect(ctx *types.PluginContext, opts sdkexec.SessionOpt
 
 	setupCtx, cancel := context.WithTimeout(ctx.Context, setupTimeout)
 	defer cancel()
+	if target.Node == "" {
+		target.Node, err = locateGuest(setupCtx, client, opts.Reference)
+		if err != nil {
+			if ctx.Context.Err() != nil {
+				s.log().Debugw(s.lc(), "shell open canceled", "stage", "locate", "outcome", "canceled")
+				s.finish(nil)
+				return
+			}
+			s.log().Warnw(s.lc(), "shell guest lookup failed", append([]any{"stage", "locate", "kind", target.GuestType}, errFields(err)...)...)
+			s.finish(classifyLocateError(err))
+			return
+		}
+	}
 	term, err := client.OpenTerminal(setupCtx, target)
 	if err != nil {
 		if ctx.Context.Err() != nil {

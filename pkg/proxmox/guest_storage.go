@@ -2,7 +2,6 @@ package proxmox
 
 import (
 	"context"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -12,7 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// guestConfigTTL is how long a guest's storage usage is reused before its
+// guestConfigTTL is how long a guest's details are reused before its
 // config is read again. Proxmox has no bulk config endpoint and no change
 // feed, so each refresh is one request per guest; disk changes show up
 // within this interval, migrations at once.
@@ -26,33 +25,42 @@ const configReadConcurrency = 4
 // (unused) disks.
 var volumeKey = regexp.MustCompile(`^(ide|sata|scsi|virtio|mp|unused)\d+$|^(efidisk0|tpmstate0|rootfs)$`)
 
-// Guest identifies a QEMU or LXC guest for GuestStorage.
+// Guest identifies a QEMU or LXC guest for GuestDetails.
 type Guest struct {
 	// ID is the cluster resource ID, qemu/100 or lxc/200.
 	ID   string
 	Node string
 }
 
-type guestStorage struct {
-	node    string
-	storage []string
-	readAt  time.Time
+// GuestDetail is what a guest's config says beyond its /cluster/resources
+// entry.
+type GuestDetail struct {
+	// Storage holds the storage IDs (storage.cfg names, such as local-lvm)
+	// with the guest's volumes.
+	Storage []string
+	// Incarnation is the guest's guestIncarnation.
+	Incarnation string
 }
 
-// guestStorageCache keeps each guest's storage usage between reads.
-type guestStorageCache struct {
+type cachedGuest struct {
+	node   string
+	detail GuestDetail
+	readAt time.Time
+}
+
+// guestDetailCache keeps each guest's details between config reads.
+type guestDetailCache struct {
 	mu     sync.Mutex
-	guests map[string]guestStorage
+	guests map[string]cachedGuest
 }
 
-// GuestStorage returns the storage IDs (storage.cfg names, such as
-// local-lvm) holding each guest's volumes, keyed by guest ID. It reads a
+// GuestDetails returns each guest's details, keyed by guest ID. It reads a
 // guest's config when it has none cached, the guest moved to another node,
 // or the cached one is older than guestConfigTTL. A guest whose config
 // cannot be read keeps its previous result, or is absent from the map when
 // there is none. Cached guests of the listed types (qemu, lxc) that are not
 // in guests are forgotten.
-func (c *Client) GuestStorage(ctx context.Context, guests []Guest) map[string][]string {
+func (c *Client) GuestDetails(ctx context.Context, guests []Guest) map[string]GuestDetail {
 	ctx, span := Tracer().Start(ctx, "proxmox.guest_storage")
 	lockStart := time.Now()
 	c.storage.mu.Lock()
@@ -62,7 +70,7 @@ func (c *Client) GuestStorage(ctx context.Context, guests []Guest) map[string][]
 		span.End()
 	}()
 	if c.storage.guests == nil {
-		c.storage.guests = map[string]guestStorage{}
+		c.storage.guests = map[string]cachedGuest{}
 	}
 
 	now := time.Now()
@@ -83,7 +91,7 @@ func (c *Client) GuestStorage(ctx context.Context, guests []Guest) map[string][]
 		attribute.Int64("lock_wait_ms", durationMs(lockWait)),
 	)
 
-	read := make([]*guestStorage, len(stale))
+	read := make([]*cachedGuest, len(stale))
 	sem := make(chan struct{}, configReadConcurrency)
 	var wg sync.WaitGroup
 	for i, g := range stale {
@@ -92,9 +100,11 @@ func (c *Client) GuestStorage(ctx context.Context, guests []Guest) map[string][]
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			storage, err := c.guestConfigStorage(ctx, g)
+			config, _, err := c.GuestConfig(ctx, GuestRef{ID: g.ID, Node: g.Node})
 			if err == nil {
-				read[i] = &guestStorage{node: g.Node, storage: storage, readAt: now}
+				read[i] = &cachedGuest{node: g.Node, readAt: now, detail: GuestDetail{
+					Storage: configStorage(config), Incarnation: guestIncarnation(g.ID, config),
+				}}
 				return
 			}
 			// The guest keeps its previous result (or none); a failed config
@@ -110,13 +120,13 @@ func (c *Client) GuestStorage(ctx context.Context, guests []Guest) map[string][]
 		}
 	}
 
-	out := make(map[string][]string, len(guests))
+	out := make(map[string]GuestDetail, len(guests))
 	listed := map[string]bool{}
 	for _, g := range guests {
 		typ, _, _ := strings.Cut(g.ID, "/")
 		listed[typ] = true
 		if cached, ok := c.storage.guests[g.ID]; ok {
-			out[g.ID] = cached.storage
+			out[g.ID] = cached.detail
 		}
 	}
 	for id := range c.storage.guests {
@@ -128,15 +138,51 @@ func (c *Client) GuestStorage(ctx context.Context, guests []Guest) map[string][]
 	return out
 }
 
-// guestConfigStorage reads GET /nodes/{node}/{qemu|lxc}/{vmid}/config and
-// returns the sorted, distinct storage IDs its volumes are on.
-func (c *Client) guestConfigStorage(ctx context.Context, g Guest) ([]string, error) {
-	typ, vmid, _ := strings.Cut(g.ID, "/")
-	var config map[string]any
-	path := "/nodes/" + url.PathEscape(g.Node) + "/" + url.PathEscape(typ) + "/" + url.PathEscape(vmid) + "/config"
-	if err := c.get(ctx, path, nil, &config); err != nil {
-		return nil, err
+// guestIncarnation tells a guest from an earlier one with the same ID by the
+// SMBIOS UUID in its config, which Proxmox generates for every new or cloned
+// VM and keeps through migrations, rollbacks and config changes. Containers
+// have no such identity, nor does a VM without a UUID: theirs is the ID, so a
+// recreated one counts as the same guest.
+func guestIncarnation(id string, config map[string]any) string {
+	smbios, _ := config["smbios1"].(string)
+	for option := range strings.SplitSeq(smbios, ",") {
+		if uuid, ok := strings.CutPrefix(option, "uuid="); ok && uuid != "" {
+			return strings.ToLower(uuid)
+		}
 	}
+	return id
+}
+
+// GuestReplacedError is a guest whose ID now belongs to another guest than
+// the one meant.
+type GuestReplacedError struct {
+	ID string
+}
+
+func (e *GuestReplacedError) Error() string {
+	return "guest " + e.ID + " was replaced by another guest with the same ID"
+}
+
+// VerifyGuest reads the guest's config and fails with a *GuestReplacedError
+// when it is not the guest of this incarnation. The guest's cached details
+// are then dropped, so that the next list shows the new one.
+func (c *Client) VerifyGuest(ctx context.Context, g GuestRef, incarnation string) error {
+	config, _, err := c.GuestConfig(ctx, g)
+	if err != nil {
+		return err
+	}
+	if guestIncarnation(g.ID, config) == incarnation {
+		return nil
+	}
+	c.storage.mu.Lock()
+	delete(c.storage.guests, g.ID)
+	c.storage.mu.Unlock()
+	return &GuestReplacedError{ID: g.ID}
+}
+
+// configStorage returns the sorted, distinct storage IDs the volumes of a
+// guest config are on.
+func configStorage(config map[string]any) []string {
 	storage := []string{}
 	for key, value := range config {
 		s, ok := value.(string)
@@ -148,7 +194,7 @@ func (c *Client) guestConfigStorage(ctx context.Context, g Guest) ([]string, err
 		}
 	}
 	slices.Sort(storage)
-	return storage, nil
+	return storage
 }
 
 // volumeStorage returns the storage ID of a config volume value such as

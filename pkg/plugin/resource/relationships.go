@@ -94,9 +94,9 @@ func (p *provider) GetRelationships(
 }
 
 // addRefs writes refsField into each entry of the types that declare
-// relationships. A guest's storage comes from its config; a guest whose
-// config cannot be read is listed without storage rather than failing the
-// list.
+// relationships, and sets the incarnation of guests. A guest's storage and
+// incarnation come from its config; a guest whose config cannot be read is
+// listed without them rather than failing the list.
 func addRefs(ctx context.Context, client *proxmox.Client, entryType string, entries []proxmox.Entry) error {
 	if entryType != "qemu" && entryType != "lxc" && entryType != "storage" {
 		return nil
@@ -116,9 +116,9 @@ func addRefs(ctx context.Context, client *proxmox.Client, entryType string, entr
 			guests = append(guests, proxmox.Guest{ID: e.ID, Node: head.Node})
 		}
 	}
-	var storage map[string][]string
+	var details map[string]proxmox.GuestDetail
 	if len(guests) > 0 {
-		storage = client.GuestStorage(ctx, guests)
+		details = client.GuestDetails(ctx, guests)
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("addrefs_requests", len(guests)))
 
@@ -127,12 +127,13 @@ func addRefs(ctx context.Context, client *proxmox.Client, entryType string, entr
 		if nodes[i] != "" {
 			ref.Node = "node/" + nodes[i]
 		}
-		if names, ok := storage[entries[i].ID]; ok {
-			ids := make([]string, len(names))
-			for j, name := range names {
+		if detail, ok := details[entries[i].ID]; ok {
+			ids := make([]string, len(detail.Storage))
+			for j, name := range detail.Storage {
 				ids[j] = "storage/" + nodes[i] + "/" + name
 			}
 			ref.Storage = &ids
+			entries[i].Incarnation = detail.Incarnation
 		}
 		raw, err := withField(entries[i].Raw, refsField, ref)
 		if err != nil {
