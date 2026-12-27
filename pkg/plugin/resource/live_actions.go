@@ -37,7 +37,10 @@ var liveAction = sdkaction.Descriptor{
 // liveRead runs read on the broker of node. A broker that is off, not
 // bundled or does not start is part of the answer, not a failure of the
 // action: the page shows why there are no values.
-func liveRead(ctx context.Context, connection, node string, read func(context.Context, *nodeaccess.BrokerLease) (map[string]any, error)) (resourcev2.Value, error) {
+// brokerReadTimeout bounds one view's reads of a running broker.
+const brokerReadTimeout = 10 * time.Second
+
+func liveRead(ctx context.Context, connection, node string, read func(context.Context, *nodeaccess.Access, *nodeaccess.BrokerLease) (map[string]any, error)) (resourcev2.Value, error) {
 	m, ok := nodeaccess.Lookup(connection)
 	if !ok {
 		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
@@ -51,7 +54,11 @@ func liveRead(ctx context.Context, connection, node string, read func(context.Co
 		return resourcev2.Value{}, err
 	}
 	defer lease.Release()
-	answer, err := read(ctx, lease)
+	// The host's deadline for an action is ten minutes; a read of a running
+	// broker needs seconds, and the broker refuses more than five minutes.
+	readCtx, cancel := context.WithTimeout(ctx, brokerReadTimeout)
+	defer cancel()
+	answer, err := read(readCtx, m, lease)
 	if err != nil {
 		return resourcev2.Value{}, liveError(node, err)
 	}
@@ -74,29 +81,38 @@ func liveError(node string, err error) error {
 
 // nodeLive reads a node's values.
 func nodeLive(ctx context.Context, connection, node string) (resourcev2.Value, error) {
-	return liveRead(ctx, connection, node, func(ctx context.Context, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, connection, node, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
 		return live.Node(ctx, lease.Memo(), func(ctx context.Context) (*observation.NodeHealthSample, error) {
 			return observation.ReadNodeHealth(ctx, lease.Client())
 		}, time.Now())
 	})
 }
 
-// guestLive reads the values of a guest's control group on its node.
-func (k *kind) guestLive(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+// guestOnNode finds the referenced guest, its node and its vmid.
+func (k *kind) guestOnNode(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (proxmox.GuestRef, int, error) {
 	g, err := k.find(ctx, client, request.Reference)
 	if err != nil {
-		return resourcev2.Value{}, err
+		return g, 0, err
 	}
 	_, id, _ := strings.Cut(g.ID, "/")
 	vmid, err := strconv.Atoi(id)
 	if err != nil {
-		return resourcev2.Value{}, resourcev2.NewError("INVALID_REQUEST", "The guest has no numeric ID.")
+		return g, 0, resourcev2.NewError("INVALID_REQUEST", "The guest has no numeric ID.")
+	}
+	return g, vmid, nil
+}
+
+// guestLive reads the values of a guest's control group on its node.
+func (k *kind) guestLive(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+	g, vmid, err := k.guestOnNode(ctx, client, request)
+	if err != nil {
+		return resourcev2.Value{}, err
 	}
 	path, err := live.GroupPath(k.guestType, vmid)
 	if err != nil {
 		return resourcev2.Value{}, resourcev2.NewError("INVALID_REQUEST", err.Error())
 	}
-	return liveRead(ctx, request.Route.Connection, g.Node, func(ctx context.Context, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, request.Route.Connection, g.Node, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
 		answer, err := live.Guest(ctx, lease.Memo(), path, func(ctx context.Context, selection *v1.ResourceGroupSelection, fields ...string) (*observation.ResourceGroupSample, error) {
 			return observation.ReadResourceGroups(ctx, lease.Client(), selection, fields...)
 		}, time.Now())
