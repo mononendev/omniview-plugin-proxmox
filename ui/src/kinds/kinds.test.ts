@@ -30,7 +30,7 @@ describe('the cells of a table', () => {
       node: { kind: 'text', text: 'pve1' },
       status: { kind: 'status', label: 'running', role: 'running' },
       maxcpu: { kind: 'number', value: 4 },
-      cpu: { kind: 'ratio', value: 0.5, label: 'CPU', text: '50.0 %', thresholds: [{ at: 0.6, tone: 'warning' }, { at: 0.85, tone: 'error' }] },
+      cpu: { kind: 'ratio', value: 0.5, label: 'CPU', thresholds: [{ at: 0.6, tone: 'warning' }, { at: 0.85, tone: 'error' }] },
       mem: { kind: 'quantity', value: 2 * GIB, unit: 'bytes' },
       maxmem: { kind: 'quantity', value: 4 * GIB, unit: 'bytes' },
       maxdisk: { kind: 'quantity', value: 32 * GIB, unit: 'bytes' },
@@ -48,7 +48,7 @@ describe('the cells of a table', () => {
     const node = entryOf(RESOURCE_KEYS.node, 'node/pve2', { node: 'pve2', status: 'offline', maxcpu: 8 });
     expect(cells(RESOURCE_KEYS.node, node)).toMatchObject({ node: { kind: 'text', text: 'pve2' }, status: { kind: 'status', label: 'offline', role: 'error' }, maxcpu: { kind: 'number', value: 8 }, cpu: { kind: 'none' } });
     const storage = entryOf(RESOURCE_KEYS.storage, 'storage/pve1/local', { storage: 'local', node: 'pve1', status: 'available', plugintype: 'dir', disk: 90 * GIB, maxdisk: 100 * GIB });
-    expect(cells(RESOURCE_KEYS.storage, storage)).toMatchObject({ status: { role: 'healthy' }, disk: { kind: 'quantity', unit: 'bytes' }, usage: { kind: 'ratio', value: 0.9, text: '90.0 %' } });
+    expect(cells(RESOURCE_KEYS.storage, storage)).toMatchObject({ status: { role: 'healthy' }, disk: { kind: 'quantity', unit: 'bytes' }, usage: { kind: 'ratio', value: 0.9 } });
   });
 
   it('draw a Ceph OSD and the cluster', () => {

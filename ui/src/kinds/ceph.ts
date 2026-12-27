@@ -2,7 +2,7 @@ import { RESOURCE_KEYS } from '../constants';
 import { monitorCount } from '../utils/cephStatus';
 import { fieldValue, numberOf, type NativeObject } from '../utils/format';
 
-import { boolCell, bytesCell, countCell, none, ratioCell, stateOfField, statusCell, textCell } from './cells';
+import { boolCell, bytesCell, countCell, none, RATIO_COLUMN_WIDTH, ratioCell, stateOfField, statusCell, textCell } from './cells';
 import type { Entry } from '../data/entries';
 import type { KindColumn, KindDefinition } from './definition';
 
@@ -108,7 +108,7 @@ export const cephPoolKind: KindDefinition = {
       id: 'percentUsed',
       header: 'Used %',
       fit: 'fixed',
-      width: 112,
+      width: RATIO_COLUMN_WIDTH,
       cell: (entry) => ratioCell(numberOf(entry.data.percent_used), 'Pool used'),
       sort: 'number',
       sortValue: (entry) => numberOf(entry.data.percent_used),

@@ -4,7 +4,7 @@ import type { Entry } from '../data/entries';
 import { nameOfGuest, numberOf } from '../utils/format';
 import { parseStorageId, refsOf } from '../utils/refs';
 
-import { bytesCell, countCell, none, statusCell, tagsCell, textCell, usageCell } from './cells';
+import { bytesCell, countCell, none, RATIO_COLUMN_WIDTH, statusCell, tagsCell, textCell, usageCell } from './cells';
 import type { KindColumn } from './definition';
 
 /** Storage a guest uses, by name; storage on another node than the guest's is shown with that node. */
@@ -33,7 +33,7 @@ export const GUEST_COLUMNS: readonly KindColumn[] = [
   { id: 'node', header: 'Node', fit: 'flex', cell: (entry) => textCell(entry.data, 'node'), sort: 'text', sortValue: (entry) => String(entry.data.node ?? '') },
   { id: 'status', header: 'Status', fit: 'fixed', width: 120, cell: (entry) => (isTemplateEntry(entry) ? { kind: 'status', label: 'template', role: 'info' } : statusCell(entry.data, 'status')), sort: 'text', sortValue: (entry) => String(entry.data.status ?? '') },
   { id: 'maxcpu', header: 'vCPUs', fit: 'fixed', width: 72, align: 'end', cell: (entry) => countCell(entry.data, 'maxcpu'), sort: 'number', sortValue: (entry) => numberOf(entry.data.maxcpu) },
-  { id: 'cpu', header: 'CPU', fit: 'fixed', width: 112, cell: (entry) => usageCell(entry.data, 'cpu', 'CPU'), sort: 'number', sortValue: (entry) => numberOf(entry.data.cpu) },
+  { id: 'cpu', header: 'CPU', fit: 'fixed', width: RATIO_COLUMN_WIDTH, cell: (entry) => usageCell(entry.data, 'cpu', 'CPU'), sort: 'number', sortValue: (entry) => numberOf(entry.data.cpu) },
   { id: 'mem', header: 'Memory', fit: 'fixed', width: 100, align: 'end', cell: (entry) => bytesCell(entry.data, 'mem'), sort: 'number', sortValue: (entry) => numberOf(entry.data.mem) },
   { id: 'maxmem', header: 'Max memory', fit: 'fixed', width: 110, align: 'end', cell: (entry) => bytesCell(entry.data, 'maxmem'), sort: 'number', sortValue: (entry) => numberOf(entry.data.maxmem) },
   { id: 'maxdisk', header: 'Disk', fit: 'fixed', width: 100, align: 'end', cell: (entry) => bytesCell(entry.data, 'maxdisk'), sort: 'number', sortValue: (entry) => numberOf(entry.data.maxdisk) },

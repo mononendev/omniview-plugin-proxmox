@@ -1,7 +1,7 @@
 import { RESOURCE_KEYS } from '../constants';
 import { numberOf, present, stringify } from '../utils/format';
 
-import { bytesCell, ratioCell, stateOfField, statusCell, textCell, USAGE_THRESHOLDS } from './cells';
+import { bytesCell, RATIO_COLUMN_WIDTH, ratioCell, stateOfField, statusCell, textCell, USAGE_THRESHOLDS } from './cells';
 import type { KindDefinition } from './definition';
 
 export const storageKind: KindDefinition = {
@@ -31,7 +31,7 @@ export const storageKind: KindDefinition = {
       id: 'usage',
       header: 'Usage',
       fit: 'fixed',
-      width: 112,
+      width: RATIO_COLUMN_WIDTH,
       cell: ({ data }) => {
         const used = numberOf(data.disk);
         const size = numberOf(data.maxdisk);

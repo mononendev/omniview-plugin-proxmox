@@ -92,8 +92,6 @@ export type ChartSpec = {
   readonly min?: number;
 };
 
-const percent = (value: number): string => formatPercent(value);
-
 /** The charts of a type, in the order they are drawn. */
 export function chartSpecs(type: string): readonly ChartSpec[] {
   const node = type === RESOURCE_KEYS.node;
@@ -102,7 +100,7 @@ export function chartSpecs(type: string): readonly ChartSpec[] {
       id: 'cpu',
       title: 'CPU',
       lines: node ? [{ metric: 'cpu', label: 'CPU', tone: 'blue', area: true }, { metric: 'iowait', label: 'IO wait', tone: 'warning' }] : [{ metric: 'cpu', label: 'CPU', tone: 'blue', area: true }],
-      format: percent,
+      format: formatPercent,
       min: 0,
     },
     { id: 'memory', title: 'Memory', lines: [{ metric: 'memory', label: 'Used', tone: 'blue', area: true }, { metric: 'memory_total', label: 'Total', tone: 'muted', dashed: true }], format: formatBytes, min: 0 },

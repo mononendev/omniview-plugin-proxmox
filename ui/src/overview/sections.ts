@@ -2,17 +2,15 @@ import type { StatItem } from '@omniviewdev/kit';
 import type { DetailListRow, DetailSection } from '@omniviewdev/runtime/ui/pages/v1';
 
 import { objectRef } from '../kinds/sections';
-import { none, ratioCell, statusCell, USAGE_THRESHOLDS } from '../kinds/cells';
+import { none, RATIO_COLUMN_WIDTH, ratioCell, statusCell, USAGE_THRESHOLDS } from '../kinds/cells';
 import { RESOURCE_KEYS } from '../constants';
 import { type CephStatusSummary } from '../utils/cephStatus';
 import type { ClusterOverview, GuestBreakdown, GuestLoad, Issue } from '../utils/clusterOverview';
 import type { Capacity } from '../utils/clusterSummary';
-import { formatBytes, formatDuration, statusRole } from '../utils/format';
+import { formatBytes, formatDuration, formatPercent, statusRole } from '../utils/format';
 
 // The sections of a connection's overview (its `home`): what the old Summary page showed, as the host's typed sections. Everything comes from the four watched `/cluster/resources` types, plus `ceph status`
 // on clusters where connecting found Ceph.
-
-const percent = (fraction: number): number => Math.round(fraction * 100);
 
 export const capacityText = ({ used, total }: Capacity): string => `${formatBytes(used)} of ${formatBytes(total)}`;
 
@@ -38,7 +36,7 @@ export function issueRows(issues: readonly Issue[]): readonly DetailListRow[] {
   }));
 }
 
-export const ALL_WELL = 'All nodes online, all storage available and under 85 % full, every guest running or stopped.';
+export const ALL_WELL = 'All nodes online, all storage available and under 85% full, every guest running or stopped.';
 
 function guestParts(guests: GuestBreakdown): string {
   const parts = [`${guests.stopped} stopped`];
@@ -64,19 +62,19 @@ export function capacityStats(overview: ClusterOverview, ceph: CephStatusSummary
   const items: StatItem[] = [
     {
       label: 'CPU',
-      value: summary.cpu === undefined ? null : `${percent(summary.cpu)} %`,
+      value: summary.cpu === undefined ? null : formatPercent(summary.cpu),
       note: `${summary.cores.used.toFixed(1)} of ${summary.cores.total} cores busy · ${allocated.vcpus} vCPUs on running guests${summary.cores.total > 0 ? ` (${(allocated.vcpus / summary.cores.total).toFixed(1)}× cores)` : ''}`,
       tone: toneOf(summary.cpu, USAGE_THRESHOLDS),
     },
     {
       label: 'Memory',
-      value: summary.memory === undefined ? null : `${percent(summary.memory)} %`,
+      value: summary.memory === undefined ? null : formatPercent(summary.memory),
       note: `${capacityText(summary.memoryBytes)} · ${formatBytes(allocated.memory)} assigned to running guests`,
       tone: toneOf(summary.memory, USAGE_THRESHOLDS),
     },
     {
       label: 'Storage',
-      value: storageFraction === undefined ? null : `${percent(storageFraction)} %`,
+      value: storageFraction === undefined ? null : formatPercent(storageFraction),
       note: `${capacityText(storage)} · ${overview.storageEntries.filter((entry) => entry.available).length} available storages, shared ones counted once`,
       tone: toneOf(storageFraction, USAGE_THRESHOLDS),
     },
@@ -84,7 +82,7 @@ export function capacityStats(overview: ClusterOverview, ceph: CephStatusSummary
   if (ceph !== undefined) {
     items.push({
       label: `Ceph ${ceph.health.status}`,
-      value: cephFraction === undefined ? null : `${percent(cephFraction)} %`,
+      value: cephFraction === undefined ? null : formatPercent(cephFraction),
       note: [ceph.capacity === undefined ? 'Capacity unknown' : capacityText(ceph.capacity), cephNote(ceph)].filter((part) => part !== '').join(' · '),
       tone: statusRole(ceph.health.status) === 'error' ? 'error' : statusRole(ceph.health.status) === 'attention' ? 'warning' : toneOf(cephFraction, CEPH_THRESHOLDS),
     });
@@ -115,7 +113,7 @@ function sectionsOf(overview: ClusterOverview): readonly DetailSection[] {
     columns: [
       { id: 'guest', header: 'Guest', cell: (load: GuestLoad) => objectRef(load.entry.id, load.resourceKey, load.name) },
       { id: 'node', header: 'Node', width: 112, cell: (load: GuestLoad) => ({ kind: 'text', text: String(load.entry.node ?? '') }) },
-      { id: 'usage', header: 'Usage', width: 128, cell: (load: GuestLoad) => ratioCell(fraction(load), title, USAGE_THRESHOLDS) },
+      { id: 'usage', header: 'Usage', width: RATIO_COLUMN_WIDTH, cell: (load: GuestLoad) => ratioCell(fraction(load), title, USAGE_THRESHOLDS) },
       { id: 'amount', header: 'Amount', width: 150, align: 'end', cell: (load: GuestLoad) => ({ kind: 'text', text: amount(load) }) },
     ],
     rows: loads,
@@ -131,8 +129,8 @@ function sectionsOf(overview: ClusterOverview): readonly DetailSection[] {
       columns: [
         { id: 'node', header: 'Node', cell: (node: ClusterOverview['nodes'][number]) => objectRef(node.entry.id, RESOURCE_KEYS.node, node.name), keepEnd: () => 0 },
         { id: 'status', header: 'Status', width: 112, cell: (node: ClusterOverview['nodes'][number]) => statusCell(node.entry, 'status') },
-        { id: 'cpu', header: 'CPU', width: 128, cell: (node: ClusterOverview['nodes'][number]) => ratioCell(node.cpu, `${node.name} CPU`, USAGE_THRESHOLDS) },
-        { id: 'memory', header: 'Memory', width: 128, cell: (node: ClusterOverview['nodes'][number]) => ratioCell(node.online && node.memory.total > 0 ? node.memory.used / node.memory.total : undefined, `${node.name} memory`, USAGE_THRESHOLDS) },
+        { id: 'cpu', header: 'CPU', width: RATIO_COLUMN_WIDTH, cell: (node: ClusterOverview['nodes'][number]) => ratioCell(node.cpu, `${node.name} CPU`, USAGE_THRESHOLDS) },
+        { id: 'memory', header: 'Memory', width: RATIO_COLUMN_WIDTH, cell: (node: ClusterOverview['nodes'][number]) => ratioCell(node.online && node.memory.total > 0 ? node.memory.used / node.memory.total : undefined, `${node.name} memory`, USAGE_THRESHOLDS) },
         { id: 'guests', header: 'Guests', width: 80, align: 'end', cell: (node: ClusterOverview['nodes'][number]) => ({ kind: 'text', text: `${node.guests.running}/${node.guests.total}` }) },
         { id: 'uptime', header: 'Uptime', width: 96, align: 'end', cell: (node: ClusterOverview['nodes'][number]) => (node.online ? { kind: 'text', text: formatDuration(node.uptime) } : none()) },
       ],
@@ -148,7 +146,7 @@ function sectionsOf(overview: ClusterOverview): readonly DetailSection[] {
       columns: [
         { id: 'storage', header: 'Storage', cell: (usage: ClusterOverview['storageEntries'][number]) => objectRef(usage.entry.id, RESOURCE_KEYS.storage, usage.label) },
         { id: 'type', header: 'Type', width: 96, cell: (usage: ClusterOverview['storageEntries'][number]) => ({ kind: 'text', text: `${usage.type}${usage.node === undefined ? ' · shared' : ''}` }) },
-        { id: 'used', header: 'Used', width: 128, cell: (usage: ClusterOverview['storageEntries'][number]) => ratioCell(usage.available ? usage.fraction : undefined, `${usage.label} used`, USAGE_THRESHOLDS) },
+        { id: 'used', header: 'Used', width: RATIO_COLUMN_WIDTH, cell: (usage: ClusterOverview['storageEntries'][number]) => ratioCell(usage.available ? usage.fraction : undefined, `${usage.label} used`, USAGE_THRESHOLDS) },
         { id: 'size', header: 'Size', width: 150, align: 'end', cell: (usage: ClusterOverview['storageEntries'][number]) => (usage.available && usage.total > 0 ? { kind: 'text', text: capacityText(usage) } : none()) },
       ],
       rows: storage,
