@@ -177,8 +177,10 @@ func intOf(v any) (int, bool) {
 // shellHandler returns at once and opens the console in the background:
 // the host renders an ExecError sent on stopCh (title, message,
 // suggestion) but only a generic message for an error returned here, so
-// every failure, including a bad resource, is reported on stopCh.
-func shellHandler(clients clientFunc, resolve targetFunc) sdkexec.TTYHandlerFunc {
+// every failure, including a bad resource, is reported on stopCh. With
+// managers, a failure on a cluster with SSH names the SSH mode as the
+// alternative; it never switches to it.
+func shellHandler(clients clientFunc, managers managerFunc, resolve targetFunc) sdkexec.TTYHandlerFunc {
 	return func(
 		ctx *types.PluginContext,
 		opts sdkexec.SessionOptions,
@@ -190,6 +192,11 @@ func shellHandler(clients clientFunc, resolve targetFunc) sdkexec.TTYHandlerFunc
 			return errors.New("no session context")
 		}
 		s := &shellSession{tty: tty, stopCh: stopCh, logger: ctx.Logger, ctx: ctx.Context, done: make(chan struct{})}
+		if managers != nil {
+			if m, ok := managers(ctx); ok && m.Configured() {
+				s.alternative = useSSH
+			}
+		}
 		go s.watch(ctx.Context, resize)
 		go s.connect(ctx, opts, clients, resolve)
 		return nil
@@ -216,6 +223,9 @@ type shellSession struct {
 
 	// head is the start of the output, owned by pumpOutput.
 	head []byte
+
+	// alternative, when set, is added to the suggestion of a failure.
+	alternative string
 
 	once sync.Once
 	done chan struct{}
@@ -344,6 +354,10 @@ func (s *shellSession) finish(err error) {
 			if cerr := term.Close(); cerr != nil {
 				s.log().Warnw(s.lc(), "close terminal websocket", errFields(cerr)...)
 			}
+		}
+		var execErr *sdkexec.ExecError
+		if s.alternative != "" && errors.As(err, &execErr) {
+			execErr.Suggestion = strings.TrimSpace(execErr.Suggestion + " " + s.alternative)
 		}
 		s.stopCh <- err
 	})

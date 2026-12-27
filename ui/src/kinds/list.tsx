@@ -9,7 +9,7 @@ import type { Entry } from '../data/entries';
 import { useKindRows } from '../data/useKindRows';
 import { logsMenuItem } from '../logs';
 import { PLUGIN_NAME } from '../plugin';
-import { shellMenuItem } from '../shell';
+import { NO_SSH_SETTINGS, shellMenuItems, shellSettingsOf } from '../shell';
 import { formatPercent } from '../utils/format';
 
 import type { KindColumn, KindDefinition } from './definition';
@@ -65,8 +65,8 @@ export function listDefinition(kind: KindDefinition): ListPageDefinition<Entry> 
     rowLabel: kind.name,
     rowMenu: (entry) => {
       const held = windowOf(entry.record.route.connection);
-      const items = [shellMenuItem(held?.panel?.terminal, entry), logsMenuItem(held?.panel, entry, held?.scope ?? '')];
-      return items.flatMap((item) => (item === undefined ? [] : [item]));
+      const logs = logsMenuItem(held?.panel, entry, held?.scope ?? '');
+      return [...shellMenuItems(held?.panel?.terminal, entry, held?.shell ?? NO_SSH_SETTINGS), ...(logs === undefined ? [] : [logs])];
     },
   };
 }
@@ -103,8 +103,9 @@ export function useKindPage(kind: KindDefinition, { plugin, route, panel }: Cont
   const rows = useKindRows(kind.type, chosen?.id);
   const scope = connection.named ?? '';
   const connectionID = chosen?.id;
+  const shell = useMemo(() => shellSettingsOf(chosen), [chosen]);
   // The row's menu is built when it opens, from what the page was given.
-  useLayoutEffect(() => (connectionID === undefined ? undefined : holdWindow(connectionID, { panel, scope })), [connectionID, panel, scope]);
+  useLayoutEffect(() => (connectionID === undefined ? undefined : holdWindow(connectionID, { panel, scope, shell })), [connectionID, panel, scope, shell]);
   const source = useMemo<ListSource<Entry>>(
     () => ({ state: rows.state, rows: rows.entries, complete: rows.complete, refreshing: rows.refreshing, refresh: rows.refresh }),
     [rows.state, rows.entries, rows.complete, rows.refreshing, rows.refresh],

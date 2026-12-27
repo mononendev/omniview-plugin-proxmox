@@ -1,4 +1,4 @@
-import type { PageHeaderCommand } from '@omniviewdev/kit';
+import type { PageHeaderCommand, PageHeaderMenuItem } from '@omniviewdev/kit';
 import type { ContextV1, DetailPageV1, DetailTab, DetailPageViewV1, DetailSection, DetailSource, DetailView, ResourceDeleteTargetV1 } from '@omniviewdev/runtime/ui/pages/v1';
 import { callAction, extensionRootOf, jsonToValue, parseAppError, resourceVisualKey, useBinding, type PluginGraphBinding } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -13,7 +13,8 @@ import { entriesOfAnswer, onConfigChanged } from '../guest/pending';
 import { logsCommand, LOG_TYPES } from '../logs';
 import { MetricsTab } from '../metrics/MetricsTab';
 import { METRIC_TYPES } from '../metrics/sections';
-import { shellCommand, SHELL_TYPES } from '../shell';
+import { modesOf, NO_SSH, shellCommand, shellModeItems, shellSettingsOf, SHELL_TYPES } from '../shell';
+import { HostKeySheet } from '../ssh/hostKeySheet';
 
 import { cephOverview } from './cephSections';
 import type { KindDefinition } from './definition';
@@ -118,6 +119,8 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
   const related = useRelated(entry, GRAPH_TYPES.has(kind.type));
   const [editing, setEditing] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [hostKey, setHostKey] = useState(false);
+  const shellSettings = useMemo(() => shellSettingsOf(connection.chosen), [connection.chosen]);
 
   const overview = useMemo<readonly DetailSection[]>(() => {
     if (entry === undefined) return NO_SECTIONS;
@@ -137,12 +140,19 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
   if (entry !== undefined && (status.kind === 'ready' || status.kind === 'failed')) {
     const name = kind.name(entry);
     const state = kind.state?.(entry);
-    const shell = SHELL_TYPES.has(entry.type) ? shellCommand(panel?.terminal, entry, () => setFailed(true)) : undefined;
+    const shell = SHELL_TYPES.has(entry.type) ? shellCommand(panel?.terminal, entry, shellSettings, () => setFailed(true)) : undefined;
     const logs = LOG_TYPES.has(entry.type) ? logsCommand(panel, entry, scope) : undefined;
     const commands: PageHeaderCommand[] = [
       ...(GUEST_TYPES.has(entry.type) ? [{ id: 'edit-config', label: 'Edit configuration', icon: 'settings-2', onSelect: () => setEditing(true) } as const] : []),
       ...(shell === undefined ? [] : [{ id: 'shell', label: 'Shell', icon: 'square-terminal', onSelect: shell.open, ...(shell.disabledReason === undefined ? {} : { disabledReason: shell.disabledReason }) } as const]),
       ...(logs === undefined ? [] : [{ id: 'logs', label: 'Logs', icon: 'scroll-text', onSelect: logs.open, ...(logs.disabledReason === undefined ? {} : { disabledReason: logs.disabledReason }) } as const]),
+    ];
+    // The Shell button opens the cluster's default mode; the menu offers every mode, each with the reason it cannot be used, and the node's SSH host key.
+    const menu: PageHeaderMenuItem[] = [
+      ...(modesOf(entry.type).length > 1 ? [{ id: 'shell-modes', label: 'Open shell with', icon: 'square-terminal', items: shellModeItems(panel?.terminal, entry, shellSettings, () => setFailed(true)) } as const] : []),
+      ...(isNode
+        ? [{ id: 'ssh-host-key', label: 'SSH host key…', icon: 'key-round', onSelect: () => setHostKey(true), ...(shellSettings.ssh ? {} : { disabled: NO_SSH }) } as const]
+        : []),
     ];
     const target = deleteTargetOf(kind, entry);
     const danger: PageHeaderCommand | undefined =
@@ -163,9 +173,15 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
         { text: entry.id, mono: true, copy: { label: `Copy ${name}`, onCopy: () => void navigator.clipboard?.writeText(entry.id) } },
         ...(typeof entry.data.node === 'string' && !isNode ? [{ text: entry.data.node, icon: 'server' } as const] : []),
       ],
-      commands: { ...(commands[0] === undefined ? {} : { primary: commands[0] }), ...(commands.length > 1 ? { secondary: commands.slice(1, 3) } : {}), ...(danger === undefined ? {} : { danger }) },
+      commands: {
+        ...(commands[0] === undefined ? {} : { primary: commands[0] }),
+        ...(commands.length > 1 ? { secondary: commands.slice(1, 3) } : {}),
+        ...(danger === undefined ? {} : { danger }),
+        ...(menu.length > 0 ? { menu } : {}),
+      },
       ...(failed ? { operation: { title: 'Open shell', state: 'failed', text: 'The host could not open a shell for this object.', onDismiss: () => setFailed(false) } as const } : {}),
       ...(editing ? { layer: <ConfigSheet key={entry.id} entry={entry} onClose={() => setEditing(false)} /> as ReactNode } : {}),
+      ...(hostKey && isNode ? { layer: <HostKeySheet key={entry.id} entry={entry} onClose={() => setHostKey(false)} /> as ReactNode } : {}),
       tabs: {
         overview: { kind: 'overview', sections: overview },
         fields: { kind: 'custom', content: <FieldsTab entry={entry} />, fill: true },

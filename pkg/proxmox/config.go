@@ -43,6 +43,17 @@ type Cluster struct {
 	// ConsolePasswordFile is a file holding ConsoleUser's password,
 	// read (and trimmed) at each console login.
 	ConsolePasswordFile string `yaml:"console_password_file"`
+	// SSH enables SSH shells on the cluster's nodes and containers. Nil
+	// leaves SSH off.
+	SSH *SSH `yaml:"ssh"`
+}
+
+// SameAPI reports whether c and o reach the same API with the same
+// credentials: everything but the ssh section, which the API client does
+// not use.
+func (c Cluster) SameAPI(o Cluster) bool {
+	c.SSH, o.SSH = nil, nil
+	return c == o
 }
 
 type configFile struct {
@@ -126,6 +137,11 @@ func (c Cluster) validate() error {
 	}
 	if _, err := c.apiBase(); err != nil {
 		return fmt.Errorf("cluster %q: %w", c.ID, err)
+	}
+	if c.SSH != nil {
+		if err := c.SSH.validate(); err != nil {
+			return fmt.Errorf("cluster %q: %w", c.ID, err)
+		}
 	}
 	return nil
 }

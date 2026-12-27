@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
@@ -18,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
@@ -34,11 +36,20 @@ const (
 	dataTokenID    = "token_id"
 	dataInsecure   = "insecure_skip_verify"
 	dataConfigFile = proxmox.ConnectionDataConfigFile
+	// dataSSH says whether the cluster has an ssh section, and dataShell is
+	// the shell mode its Shell button opens. No SSH path, user or key is
+	// sent to the UI.
+	dataSSH   = "ssh_enabled"
+	dataShell = "shell_default"
 )
 
 // lifecycle owns one API client per started connection. Starting a
 // connection checks the API token and records whether the cluster runs Ceph.
 func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev2.Lifecycle[proxmox.Client] {
+	// managers holds the SSH manager of each started generation, by its
+	// client: a stop closes its own generation's manager, not a newer one
+	// that a restart registered under the same connection ID.
+	var managers sync.Map
 	return &resourcev2.Lifecycle[proxmox.Client]{
 		LoadConnections: func(ctx context.Context) ([]types.Connection, error) {
 			files, err := configFiles()
@@ -86,11 +97,23 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				return finish(err, false)
 			}
 			span.AddEvent("ceph_probe", trace.WithAttributes(attribute.Bool("proxmox.ceph.present", hasCeph)))
+			ssh, err := sshSection(&conn)
+			if err != nil {
+				return finish(err, hasCeph)
+			}
+			// SSH connects nothing yet: a node is dialed when a shell needs it.
+			m := nodeaccess.NewManager(nodeaccess.Config{Cluster: conn.ID, SSH: ssh, API: client})
+			managers.Store(client, m)
+			nodeaccess.Register(conn.ID, m)
 			ceph.set(conn.ID, hasCeph)
 			return finish(nil, hasCeph)
 		},
-		OnStop: func(_ context.Context, conn types.Connection, _ *proxmox.Client) error {
+		OnStop: func(_ context.Context, conn types.Connection, client *proxmox.Client) error {
 			ceph.forget(conn.ID)
+			if m, ok := managers.LoadAndDelete(client); ok {
+				// Ends every SSH shell of the connection before its client goes.
+				nodeaccess.Unregister(conn.ID, m.(*nodeaccess.Manager))
+			}
 			return nil
 		},
 	}
@@ -144,6 +167,8 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 					dataTokenID:    c.TokenID,
 					dataInsecure:   c.InsecureSkipVerify,
 					dataConfigFile: file,
+					dataSSH:        c.SSH != nil,
+					dataShell:      shellDefault(c.SSH),
 				},
 			})
 			if err != nil {
@@ -155,6 +180,29 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 	resLog().Debugw(ctx, "proxmox connections loaded", "files", len(files), "connections", len(connections))
 	sort.Slice(connections, func(i, j int) bool { return connections[i].Name < connections[j].Name })
 	return connections, nil
+}
+
+// shellDefault is the mode a cluster's Shell button opens: its ssh
+// section's choice, else the API console.
+func shellDefault(ssh *proxmox.SSH) string {
+	if ssh == nil {
+		return proxmox.ShellTermproxy
+	}
+	return ssh.DefaultShell()
+}
+
+// sshSection reads the cluster's ssh section from its config file, as the
+// connection starts.
+func sshSection(conn *types.Connection) (*proxmox.SSH, error) {
+	file, _ := conn.Data[dataConfigFile].(string)
+	if file == "" {
+		return nil, fmt.Errorf("connection %q has no %s", conn.ID, dataConfigFile)
+	}
+	cluster, err := proxmox.FindCluster(file, conn.ID)
+	if err != nil {
+		return nil, err
+	}
+	return cluster.SSH, nil
 }
 
 // newClient builds a client for conn, reading its token secret from the

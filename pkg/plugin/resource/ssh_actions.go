@@ -1,0 +1,192 @@
+package resource
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+)
+
+// The SSH actions of a node. They serve the plugin's host-key dialog and are
+// for people only: hidden from menus and the palette, and never offered to an
+// agent, which must not open an SSH connection or approve a host key.
+const (
+	actionSSHState    = "ssh-state"
+	actionSSHCheck    = "ssh-check-host-key"
+	actionSSHTrustKey = "ssh-trust-host-key"
+)
+
+// notForAgents keeps an action from agents: the host offers an agent only
+// actions whose presentation does not opt out.
+func notForAgents() *sdkaction.Presentation {
+	return &sdkaction.Presentation{Agent: new(false), Palette: new(false)}
+}
+
+var sshStateAction = sdkaction.Descriptor{
+	ID: actionSSHState, Label: "SSH state", Icon: "key-round", Hidden: true,
+	Description:  "Read how the node is reached over SSH and whether a host key waits for approval. Never connects over SSH.",
+	Scope:        sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	Presentation: notForAgents(),
+}
+
+var sshCheckAction = sdkaction.Descriptor{
+	ID: actionSSHCheck, Label: "Check SSH host key", Icon: "key-round", Hidden: true,
+	Description:  "Connect to the node over SSH to learn whether its host key is trusted, and read the state.",
+	Scope:        sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	OpenWorld:    true,
+	Presentation: notForAgents(),
+}
+
+var sshTrustAction = sdkaction.Descriptor{
+	ID: actionSSHTrustKey, Label: "Trust SSH host key", Icon: "key-round", Hidden: true,
+	Description: "Add the host key the node offered, by its fingerprint, to the first known-hosts file.",
+	Scope:       sdkaction.ScopeInstance, Effect: sdkaction.EffectWrite,
+	Confirmation: &sdkaction.Confirmation{
+		Title: "Trust the SSH host key of {name}?",
+		Message: "Trust the key only if its fingerprint is identical to the one the node prints on its own console " +
+			"(Shell > Console (API), or a local login) with ssh-keygen -lf /etc/ssh/ssh_host_<type>_key.pub. " +
+			"A wrong key lets someone else read and change everything in the node's shells.",
+		Label: "Trust key",
+	},
+	ParamsSchema: &sdkaction.Schema{
+		Properties: map[string]sdkaction.SchemaProperty{
+			"fingerprint": {Type: sdkaction.SchemaString, Description: "SHA256 fingerprint of the offered key, as the state shows it."},
+		},
+		Required:             []string{"fingerprint"},
+		AdditionalProperties: new(false),
+	},
+	Presentation: notForAgents(),
+}
+
+// nodeKind serves the nodes, with the SSH actions.
+func nodeKind() *kind {
+	k := clusterKind(typeNode, "Nodes", "node", proxmox.ResourceTypeNode, "node")
+	k.writes = &kindWrites{
+		operations:  []resourcev2.Operation{resourcev2.OperationAction},
+		descriptors: func() []sdkaction.Descriptor { return []sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction} },
+		action:      k.observeAction(sshAction),
+	}
+	return k
+}
+
+// sshAction runs an SSH action on the referenced node.
+func sshAction(ctx context.Context, _ *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+	node, ok := strings.CutPrefix(request.Reference.Address.ID, "node/")
+	if !ok || node == "" {
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "INVALID_REQUEST", Title: "Not a node", Message: "SSH actions run on a node."}
+	}
+	m, ok := nodeaccess.Lookup(request.Route.Connection)
+	if !ok {
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
+			Message: "The cluster's connection is not started, or it was stopped."}
+	}
+	params, err := actionParams(request.Input)
+	if err != nil {
+		return resourcev2.Value{}, err
+	}
+	switch request.Action {
+	case actionSSHState:
+		state, err := m.State(ctx, node)
+		return stateValue(m, state, err)
+	case actionSSHCheck:
+		state, err := m.Check(ctx, node)
+		return stateValue(m, state, err)
+	case actionSSHTrustKey:
+		fingerprint, err := stringParam(params, "fingerprint", true)
+		if err != nil {
+			return resourcev2.Value{}, err
+		}
+		key, err := m.Trust(ctx, node, fingerprint)
+		if err != nil {
+			return resourcev2.Value{}, operationError(err)
+		}
+		return resourcev2.ValueFromNative(map[string]any{"trusted": hostKeyValue(&key)})
+	default:
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "UNSUPPORTED", Title: "Unknown action", Message: "Nodes have no action " + request.Action + "."}
+	}
+}
+
+// stateValue is the answer of the state and check actions. A failure to
+// reach the node is part of the state, not an error of the action.
+func stateValue(m *nodeaccess.Manager, state nodeaccess.NodeState, err error) (resourcev2.Value, error) {
+	var failure *nodeaccess.Error
+	switch {
+	case errors.As(err, &failure) && failure.Class == nodeaccess.ClassNotConfigured:
+		return resourcev2.ValueFromNative(map[string]any{"configured": false, "failure": failureValue(failure)})
+	case err != nil:
+		return resourcev2.Value{}, operationError(err)
+	}
+	out := map[string]any{
+		"configured": true,
+		"node":       state.Node,
+		"state":      string(state.State),
+		"since":      state.Since.UTC().Format(time.RFC3339),
+		"sessions":   int64(state.Sessions),
+		"shell":      m.DefaultShell(),
+	}
+	if e := state.Endpoint; e != nil {
+		jumps := make([]any, len(e.Jumps))
+		for i, j := range e.Jumps {
+			jumps[i] = j
+		}
+		out["endpoint"] = map[string]any{
+			"host": e.Host, "port": int64(e.Port), "user": e.User,
+			"source": string(e.Source), "detail": e.Detail, "note": e.Note, "jumps": jumps,
+		}
+	}
+	if state.Failure != nil {
+		out["failure"] = failureValue(state.Failure)
+	}
+	if state.HostKey != nil {
+		out["hostKey"] = hostKeyValue(state.HostKey)
+	}
+	return resourcev2.ValueFromNative(out)
+}
+
+func failureValue(e *nodeaccess.Error) map[string]any {
+	out := map[string]any{"class": string(e.Class), "title": e.Title, "message": e.Message, "suggestion": e.Suggestion, "retryable": e.Retryable}
+	if e.HostKey != nil {
+		out["hostKey"] = hostKeyValue(e.HostKey)
+	}
+	return out
+}
+
+func hostKeyValue(k *nodeaccess.HostKey) map[string]any {
+	return map[string]any{
+		"node": k.Node, "hop": k.Hop, "jump": k.Jump, "host": k.Host, "address": k.Address,
+		"algorithm": k.Algorithm, "fingerprint": k.Fingerprint, "knownHostsFile": k.KnownHostsFile,
+		"knownHostsLine": int64(k.KnownHostsLine), "verify": k.Verify,
+	}
+}
+
+// operationError words a node access failure for the host.
+func operationError(err error) error {
+	var failure *nodeaccess.Error
+	if !errors.As(err, &failure) {
+		return err
+	}
+	code := "UNAVAILABLE"
+	switch failure.Class {
+	case nodeaccess.ClassNotConfigured:
+		code = "UNSUPPORTED"
+	case nodeaccess.ClassClosed:
+		code = "CONNECTION_NOT_STARTED"
+	case nodeaccess.ClassNoApproval:
+		code = "CONFLICT"
+	case nodeaccess.ClassInvalidNode:
+		code = "INVALID_REQUEST"
+	case nodeaccess.ClassLocalFile, nodeaccess.ClassApprovalFailed, nodeaccess.ClassConfig:
+		code = "PROVIDER_ERROR"
+	}
+	out := &resourcev2.ResourceOperationError{Err: err, Code: code, Title: failure.Title, Message: failure.Message}
+	if failure.Suggestion != "" {
+		out.Suggestions = []string{failure.Suggestion}
+	}
+	return out
+}

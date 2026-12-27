@@ -64,6 +64,8 @@ clusters:
     # insecure_skip_verify: true
     # console_user: omniview@pve                # optional, for shells; see below
     # console_password_file: ~/.config/omniview-proxmox/homelab-console.pw
+    # ssh:                                      # optional, SSH shells; see "SSH shells" below
+    #   user: root
 ```
 
 Unknown keys, duplicate IDs and a `url` with a path are rejected. The token secret is read from the
@@ -81,6 +83,64 @@ other than `root@pam` gets a login prompt. VM consoles use the serial port
 
 The endpoint is a single node: if it is down, the connection fails even when the rest of the
 cluster is up. For a fallback, add a second entry with its own `id` and another node's `url`.
+
+#### SSH shells
+
+With an `ssh` section, node and container shells can also open over SSH: a node's login shell, and
+`pct enter <vmid>` on the container's node for a container. Without the section the plugin opens no
+SSH connection. Every SSH setting of a cluster lives in this one section, so other readers of the
+file (the Ceph plugin reads the same `clusters.yaml`) can accept it as an optional key and skip it.
+Unknown keys are rejected, here too.
+
+```yaml
+    ssh:
+      user: root                    # required: there is no default account
+      port: 22                      # default 22
+      agent: true                   # use the keys of the SSH agent at SSH_AUTH_SOCK (default true)
+      identity_files: [~/.ssh/pve_ed25519]   # default: OpenSSH's (~/.ssh/id_ed25519 and the others); [] for none
+      ssh_config: ~/.ssh/config     # where aliases and jump hosts are looked up; default ~/.ssh/config and the system file
+      known_hosts_files:            # default: OpenSSH's (~/.ssh/known_hosts and the system file)
+        - ~/.config/omniview-proxmox/known_hosts
+        - ~/.ssh/known_hosts
+      host_keys:                    # optional pins: only these keys are accepted for that node
+        pve1: ["ssh-ed25519 AAAA… root@pve1"]   # the content of /etc/ssh/ssh_host_ed25519_key.pub
+      shell: ssh                    # what the Shell button opens on nodes and containers: ssh (default) or termproxy
+      nodes:                        # optional, by Proxmox VE node name
+        pve1: {address: 192.0.2.11, port: 22, user: admin}
+        pve2: {alias: pve2-admin}   # a Host of ssh_config: its HostName, Port, IdentityFile, UserKnownHostsFile, ProxyJump
+        pve3: {jump: [bastion.example.org:2222]}   # jump hosts in order, [user@]host[:port] or ssh_config Hosts, at most four
+```
+
+The node's address comes from the first of these that has one, and the host-key dialog shows which:
+`alias` (the ssh_config `HostName`), `address`, the node's `ip` in `GET /cluster/status` (its cluster
+network address, which needs `Sys.Audit` on `/`; the dialog says when the token lacks it), the host
+of `url` for the node that answers the API, and last the node name itself, resolved by this computer
+and not verified. For an alias node the section still wins where it sets something, as options given
+to `ssh` do: the account is always `user` (the node's, else the section's), and `port`,
+`identity_files`, `known_hosts_files` and `agent: false` replace the alias's values when set.
+
+Keys come from the agent and from `identity_files`. The plugin never asks for a passphrase: a terminal
+tab is not a safe place to type one, because other Omniview windows receive the terminal's events.
+Load an encrypted key into the agent (`ssh-add`) instead; a shell that needs one says so. A password
+or keyboard-interactive login is refused the same way.
+
+Host keys are checked against `known_hosts_files`. A node whose key is not there yet is refused with
+**Host key not approved**. Open the node's page, choose **SSH host key…** from its menu, compare the
+fingerprint shown with the one the node prints on its own console (**Shell › Console (API)**, or a
+local login) with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (the dialog names the file for
+the key type), and approve it; Omniview asks once more in its own confirmation window. The key is
+appended to the first `known_hosts_files` entry, which must be a file of mode 0600 in a directory only
+you can write (0700); the dialog shows the `chmod` that fixes it otherwise. A changed or revoked key,
+or one that does not match `host_keys`, is always refused and has no approval: check it on the node,
+then remove the old line yourself if the change is expected. Approval is only for people: agents
+(MCP) are not offered the SSH actions.
+
+Each node has one SSH connection, opened when a shell needs it and shared by every shell on that
+node; it closes a minute after its last shell ends, and a dropped connection is noticed by keepalives
+within 45 seconds. At most 8 shells share one node and at most 16 nodes are connected at once.
+Stopping the connection, or quitting Omniview, ends every SSH shell. The Shell button opens the mode
+`shell` names; the Shell menu offers each mode and says why one is not available. A failed shell never
+switches modes by itself: its error names the other mode. `pct enter` needs `root` on the node.
 
 ### 4. Check the token from the Omniview machine
 
@@ -230,7 +290,8 @@ unchanged. A rejected parameter comes back with the field it belongs to, so a fo
 | Configuration (`config`, `update-config`) | VM, CT | `GET`/`PUT …/config`, guarded by the config digest | `VM.Config.*` |
 | Pending configuration | VM | `GET /nodes/{node}/qemu/{vmid}/pending` | `VM.Audit` |
 | Delete (host delete; refused unless the guest is stopped; purges jobs and unreferenced disks) | VM, CT | `DELETE /nodes/{node}/{qemu,lxc}/{vmid}` | `VM.Allocate` |
-| Shell | Node, CT, VM (serial console) | `termproxy` + `vncwebsocket` | `Sys.Console` / `VM.Console`, plus a console login (see [setup](#3-write-the-config-file)) |
+| Shell, Console (API) | Node, CT, VM (serial console) | `termproxy` + `vncwebsocket` | `Sys.Console` / `VM.Console`, plus a console login (see [setup](#3-write-the-config-file)) |
+| Shell, SSH | Node (login shell), CT (`pct enter <vmid>`) | SSH to the node; `GET /cluster/status` for its address | `root` (for `pct`) on the node; `Sys.Audit` on `/` for the address (see [SSH shells](#ssh-shells)) |
 | Metrics (CPU, memory, network, disk I/O; node load, IO wait, root disk) | Node, VM, CT | `GET …/rrddata` | `Sys.Audit` / `VM.Audit` |
 | Logs (journal of the node or of `ceph-osd@N`, `ceph-mon@…`, `ceph-mgr@…`, `ceph-mds@…`) | Node, Ceph OSD/Monitor/Manager/MDS | `GET /nodes/{node}/syslog` | `Sys.Syslog` |
 | Create guest | VM, CT | `POST /nodes/{node}/{qemu,lxc}` | `VM.Allocate` |

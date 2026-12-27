@@ -50,7 +50,7 @@ func ClientForConnection(conn *types.Connection) (*Client, error) {
 	connClients.Lock()
 	defer connClients.Unlock()
 	if cached, ok := connClients.m[conn.ID]; ok {
-		if cached.cluster == cluster {
+		if cached.cluster.SameAPI(cluster) {
 			return cached.client, nil
 		}
 		pkgLogger().Infow(context.Background(), "proxmox client replaced", "connection_id", conn.ID, "cluster_id", cluster.ID)

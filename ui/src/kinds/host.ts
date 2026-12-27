@@ -1,9 +1,11 @@
 import type { PanelHostV1 } from '@omniviewdev/runtime/ui/pages/v1';
 
+import type { ShellSettings } from '../shell';
+
 // A row's menu is a function of the row alone (`ListPageDefinition.rowMenu`), while what it opens a shell or logs with is the page's panel handle, which the host gives the page's hook. The hook of
 // a list leaves its handle here, by connection, and a menu reads it when it opens.
 
-type Window = { readonly panel: PanelHostV1 | undefined; readonly scope: string };
+type Window = { readonly panel: PanelHostV1 | undefined; readonly scope: string; readonly shell: ShellSettings };
 
 const windows = new Map<string, Window>();
 

@@ -58,6 +58,53 @@ clusters:
 	}
 }
 
+// The UI learns only whether SSH is on and which shell the button opens;
+// no SSH account, path or key reaches Connection.Data or the labels.
+func TestConnectionDataTellsSSHWithoutPaths(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "clusters.yaml")
+	body := `
+clusters:
+  - id: plain
+    url: https://pve.lan:8006
+    token_id: root@pam!omni
+    token_secret: s
+  - id: ssh
+    url: https://pve2.lan:8006
+    token_id: root@pam!omni
+    token_secret: s
+    ssh:
+      user: sshaccount
+      identity_files: [/keys/secret-key-path]
+      known_hosts_files: [/trust/known-hosts-path]
+      ssh_config: /cfg/ssh-config-path
+      nodes:
+        pve1: {address: 10.9.9.9}
+`
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conns, err := loadConnections(context.Background(), []string{file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]any{"plain": {false, "termproxy"}, "ssh": {true, "ssh"}}
+	for _, c := range conns {
+		if got := [2]any{c.Data[dataSSH], c.Data[dataShell]}; got != want[c.ID] {
+			t.Errorf("%s: ssh data = %v, want %v", c.ID, got, want[c.ID])
+		}
+		for k, v := range c.Data {
+			if s, _ := v.(string); strings.Contains(s, "-path") || strings.Contains(s, "sshaccount") || strings.Contains(s, "10.9.9.9") {
+				t.Errorf("%s: Connection.Data[%q] = %q", c.ID, k, s)
+			}
+		}
+		for k, v := range c.Labels {
+			if s, _ := v.(string); strings.Contains(s, "-path") || strings.Contains(s, "sshaccount") {
+				t.Errorf("%s: label %q = %q", c.ID, k, s)
+			}
+		}
+	}
+}
+
 func TestGuestKindsAreExactPerType(t *testing.T) {
 	_, client := newFakePVE(t)
 
