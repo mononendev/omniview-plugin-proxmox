@@ -280,11 +280,12 @@ Rules for these views:
 - A guest's Host view asks the broker only for the processes of the guest's control group
   (`qemu.slice/<vmid>.scope`, `lxc/<vmid>`). A broker that cannot select by control group is
   reported as too old; its other processes are never shown as the guest's.
-- **CPU cores** is what a process used over one second, measured by the broker between two of its
-  reads when the view opens: 1.00 is one CPU fully busy, and a process younger than that second has
-  none. Views open at once share the broker's samples of each process without taking them from each
-  other; a process another view read less than 250 ms before has no value in that read, and the
-  view says how many have none. **CPU time** is all it used since it started.
+- **CPU cores** is what a process used recently, measured by the broker between two of its samples
+  of the process at least 250 ms and at most 30 s apart: 1.00 is one CPU fully busy. A view reads
+  the processes, waits a second and reads them again; another view's read in between can make the
+  interval shorter, never below 250 ms, and the view does not say how long it was. A process that
+  started since the broker's earlier sample has no value, and the view says how many have none.
+  **CPU time** is all it used since it started.
 - A read that takes longer than 30 s, or more than the broker sends in one read, says "use a filter".
 - A process's guest comes from its own control group (`qemu.slice/<vmid>.scope`, `lxc/<vmid>`) in
   the same read, and a process is named by its PID together with its start time, so a reused PID

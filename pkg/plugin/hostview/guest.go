@@ -71,7 +71,7 @@ func guestProcesses(ctx context.Context, src Source, guest Guest, q Query, comma
 // value adds the processes that fit in left to out.
 func (r *guestRead) value(out map[string]any, left room) map[string]any {
 	maps.Copy(out, r.top.value("processes", left, func(p *v1.Process) map[string]any { return processRow(p, r.commandLines) }))
-	out["guest"], out["commandLines"], out["cpuWindowSeconds"] = r.guest.Value(), r.commandLines, CPUWindow.Seconds()
+	out["guest"], out["commandLines"] = r.guest.Value(), r.commandLines
 	return answer(r.meta, r.q, out)
 }
 

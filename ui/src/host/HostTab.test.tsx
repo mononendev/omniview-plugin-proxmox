@@ -55,6 +55,9 @@ describe('the Host tab', () => {
     await settle();
     expect(screen.getByText(/Showing 2,000 of 30,412 processes, those using the most CPU first, then the most memory/)).toBeInTheDocument();
     expect(screen.getByText('0.50')).toBeInTheDocument();
+    // The broker measures over at least 250 ms, not a fixed second: the text names no interval it cannot know.
+    expect(screen.getByText(/CPU cores is what a process used recently/)).toBeInTheDocument();
+    expect(screen.queryByText(/over 1 s/)).not.toBeInTheDocument();
     expect(screen.queryByText(/could not read/)).not.toBeInTheDocument();
     await act(async () => {
       fireEvent.change(screen.getByRole('searchbox', { name: 'Filter by name' }), { target: { value: 'ssh' } });

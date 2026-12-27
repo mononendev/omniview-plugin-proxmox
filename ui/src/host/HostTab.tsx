@@ -161,11 +161,9 @@ const THREAD_COLUMNS: ReadonlyArray<DataTableColumn<ThreadRow>> = [
 
 const COMMAND_LINES_OFF = 'Command lines are hidden: they can hold secrets. Set broker: {command_lines: true} in the cluster’s ssh section to show them to people; agents never get them.';
 
-/** What the two CPU columns are. */
-function cpuWords(answer: unknown): string {
-  const window = headerOf(answer).cpuWindowSeconds ?? 1;
-  return `CPU cores is what a process used over ${window} s when the view was read: 1.00 is one CPU fully busy; a process that started within that time has none. CPU time is all it used since it started.`;
-}
+/** What the two CPU columns are. The broker measures between two of its samples at least a quarter of a second apart; the record does not say how far. */
+const CPU_WORDS =
+  'CPU cores is what a process used recently, between two of the broker’s reads at least a quarter of a second apart: 1.00 is one CPU fully busy; a process that started since the earlier read has none. CPU time is all it used since it started.';
 
 /** What a read shows before its rows: progress, a failure, the broker's state. */
 function Preamble({ read, entry, again }: { readonly read: Read; readonly entry: Entry; readonly again: () => void }): React.ReactNode | undefined {
@@ -255,7 +253,7 @@ function NodeView({ action, answer }: { readonly action: string; readonly answer
       const commandLines = a.commandLines === true;
       return (
         <Stack gap={12}>
-          <Notice tone="info">{[cpuWords(answer), commandLines ? '' : COMMAND_LINES_OFF].filter(Boolean).join(' ')}</Notice>
+          <Notice tone="info">{[CPU_WORDS, commandLines ? '' : COMMAND_LINES_OFF].filter(Boolean).join(' ')}</Notice>
           <DataTable label="Processes" rows={rows} getRowKey={(p) => p.id} columns={processColumns(commandLines)} maxHeight={560} />
         </Stack>
       );
@@ -277,7 +275,7 @@ function GuestView({ answer }: { readonly answer: unknown }) {
   return (
     <Stack gap={12}>
       <SectionCard title="Processes" meta={`on node ${typeof a.node === 'string' ? a.node : ''}, from the guest’s control group`}>
-        <Notice tone="info">{[cpuWords(answer), commandLines ? '' : COMMAND_LINES_OFF].filter(Boolean).join(' ')}</Notice>
+        <Notice tone="info">{[CPU_WORDS, commandLines ? '' : COMMAND_LINES_OFF].filter(Boolean).join(' ')}</Notice>
         <DataTable label="Processes" rows={processes} getRowKey={(p) => p.id} columns={processColumns(commandLines)} maxHeight={320} />
       </SectionCard>
       {threads === undefined ? null : (

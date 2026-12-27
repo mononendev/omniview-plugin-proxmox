@@ -70,7 +70,7 @@ func hostDescriptor(id, label, description string) sdkaction.Descriptor {
 
 var (
 	hostProcessesAction = hostDescriptor(actionHostProcesses, "Node processes",
-		"List the node's processes with the guest that owns each, those using the most CPU over one second first, then the most memory. "+
+		"List the node's processes with the guest that owns each, those using the most CPU (as the broker last measured it) first, then the most memory. "+
 			"Command lines only when the cluster's ssh.broker.command_lines allows them.")
 	hostServicesAction = hostDescriptor(actionHostServices, "Node services", "List the node's systemd services and their states, failed ones first.")
 	hostSocketsAction  = hostDescriptor(actionHostSockets, "Node sockets", "List the node's sockets with the processes and guests that own them, listening ones first.")

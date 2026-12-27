@@ -74,7 +74,6 @@ export type ViewHeader = {
   readonly partial: boolean;
   readonly shown?: number | undefined;
   readonly matched?: number | undefined;
-  readonly cpuWindowSeconds?: number | undefined;
 };
 
 export function headerOf(answer: unknown): ViewHeader {
@@ -85,7 +84,6 @@ export function headerOf(answer: unknown): ViewHeader {
     partial: a.partial === true,
     shown: numberOf(a.shown),
     matched: numberOf(a.matched),
-    cpuWindowSeconds: numberOf(a.cpuWindowSeconds),
   };
 }
 

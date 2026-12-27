@@ -137,8 +137,12 @@ const (
 	maxName         = 256
 	maxText         = 1024
 	maxCommandLine  = 4096
-	// CPUWindow is the time the CPU column is measured over.
-	CPUWindow = time.Second
+	// cpuPrime is how long a view waits after its first collection, so
+	// that the broker has a sample of each process to measure from. The
+	// broker measures over the time since its newest sample of a process
+	// that is at least 250 ms old, which another view's read can make
+	// shorter than cpuPrime; the answer does not say how long.
+	cpuPrime = time.Second
 )
 
 // name and text are the node's words, cleaned and bounded.
@@ -436,7 +440,7 @@ func processOrder(a, b *v1.Process) int {
 // selected guest before the other filters.
 //
 // The CPU column is a rate: the broker measures it between two of its
-// collections, so a first collection starts CPUWindow before the read.
+// collections, so a first collection starts cpuPrime before the read.
 func readProcesses(ctx context.Context, src Source, q Query, commandLines bool, each func(*v1.Process)) (*best[*v1.Process], *v1.Metadata, error) {
 	request := &v1.Request{Probe: "processes", Fields: processFields(commandLines)}
 	if q.PID != 0 || q.Guest.Type != "" {
@@ -448,7 +452,7 @@ func readProcesses(ctx context.Context, src Source, q Query, commandLines bool, 
 	if _, err := src.Call(ctx, &v1.Request{Probe: request.GetProbe(), Fields: request.GetFields(), Filter: request.GetFilter(), Limit: 1, RequireFresh: true}); err != nil {
 		return nil, nil, err
 	}
-	window := time.NewTimer(CPUWindow)
+	window := time.NewTimer(cpuPrime)
 	defer window.Stop()
 	select {
 	case <-ctx.Done():
@@ -477,15 +481,15 @@ func readProcesses(ctx context.Context, src Source, q Query, commandLines bool, 
 }
 
 // Processes are the node's processes that q selects, each with the guest
-// that owns it: the MaxRows using the most CPU over CPUWindow, then the most
-// memory.
+// that owns it: the MaxRows using the most CPU, as the broker measured it
+// over its last interval, then the most memory.
 func Processes(ctx context.Context, src Source, q Query, commandLines bool) (map[string]any, error) {
 	top, meta, err := readProcesses(ctx, src, q, commandLines, nil)
 	if err != nil {
 		return nil, err
 	}
 	out := top.value("processes", answerRoom, func(p *v1.Process) map[string]any { return processRow(p, commandLines) })
-	out["commandLines"], out["cpuWindowSeconds"] = commandLines, CPUWindow.Seconds()
+	out["commandLines"] = commandLines
 	return answer(meta, q, out), nil
 }
 
