@@ -97,7 +97,7 @@ func TestGuestDetailsReadVolumesAndIncarnationFromConfigs(t *testing.T) {
 
 // A guest recreated under the same ID within the cache's lifetime is refused
 // by VerifyGuest, and the next list then has the new guest.
-func TestVerifyGuestRefusesAndForgetsAReplacedGuest(t *testing.T) {
+func TestVerifyGuestRefusesAndExpiresAReplacedGuest(t *testing.T) {
 	uuid := "aaaa"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"data":{"smbios1":"uuid=` + uuid + `"}}`))
@@ -124,6 +124,55 @@ func TestVerifyGuestRefusesAndForgetsAReplacedGuest(t *testing.T) {
 		t.Fatalf("a replaced guest: %v", err)
 	}
 	if got := listed(); got != "bbbb" {
+		t.Fatalf("listed %q after the refusal, want the new guest", got)
+	}
+}
+
+// A list that waits for a slow config neither delays the refusal of a write
+// to a replaced guest nor caches what it read before it.
+func TestVerifyGuestDoesNotWaitForAList(t *testing.T) {
+	var mu sync.Mutex
+	uuid := "aaaa"
+	setUUID := func(s string) { mu.Lock(); defer mu.Unlock(); uuid = s }
+	slow, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api2/json/nodes/pve1/qemu/101/config" {
+			close(slow)
+			<-release
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = w.Write([]byte(`{"data":{"smbios1":"uuid=` + uuid + `"}}`))
+	}))
+	defer srv.Close()
+	client, err := NewClient(Cluster{ID: "c", URL: srv.URL, TokenID: "root@pam!t", TokenSecret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	client.GuestDetails(ctx, []Guest{{ID: "qemu/100", Node: "pve1"}})
+
+	listed := make(chan struct{})
+	go func() {
+		defer close(listed)
+		client.GuestDetails(ctx, []Guest{{ID: "qemu/100", Node: "pve1"}, {ID: "qemu/101", Node: "pve1"}})
+	}()
+	<-slow
+	setUUID("bbbb")
+	refused := make(chan error, 1)
+	go func() { refused <- client.VerifyGuest(ctx, GuestRef{ID: "qemu/100", Node: "pve1"}, "aaaa") }()
+	var replaced *GuestReplacedError
+	select {
+	case err := <-refused:
+		if !errors.As(err, &replaced) {
+			t.Errorf("a replaced guest: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the refusal waits for the list")
+	}
+	close(release)
+	<-listed
+	if got := client.GuestDetails(ctx, []Guest{{ID: "qemu/100", Node: "pve1"}})["qemu/100"].Incarnation; got != "bbbb" {
 		t.Fatalf("listed %q after the refusal, want the new guest", got)
 	}
 }

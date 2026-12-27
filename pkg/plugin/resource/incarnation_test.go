@@ -212,6 +212,46 @@ func TestWritesRefuseAGuestRecreatedUnderTheSameID(t *testing.T) {
 	}
 }
 
+// A VMID can be used again at once: what was cached of the deleted guest must
+// not become the new one's identity, or its first action would be refused.
+func TestCreatedGuestHasItsOwnIncarnation(t *testing.T) {
+	f := newIdentityPVE()
+	p, err := startedProvider(t, f.ServeHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := listReferences(t, p, typeVM)["qemu/100"]
+	f.smbios = "bbbb"
+	input, err := resourcev2.ValueFromNative(map[string]any{"node": "pve1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := p.Mutate(hostCtx(p), resourcev2.MutationRequest{
+		Route: lab, Reference: resourcev2.ResourceReference{Address: old.Address}, Operation: "create", Input: input,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Reference.Incarnation; got == nil || *got != "bbbb" {
+		t.Fatalf("created with incarnation %v", got)
+	}
+
+	// A clone onto the ID, from another guest, is seen by the next list.
+	f.smbios = "cccc"
+	clone := listReferences(t, p, typeContainer)["lxc/200"]
+	clone.Address.Type, clone.Address.ID, clone.Incarnation = typeVM, "qemu/100", nil
+	params, err := resourcev2.ValueFromNative(map[string]any{"newid": 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Action(hostCtx(p), resourcev2.ActionRequest{Route: lab, Reference: clone, Action: actionClone, Input: params}); err != nil {
+		t.Fatal(err)
+	}
+	if ref := listReferences(t, p, typeVM)["qemu/100"]; ref.Incarnation == nil || *ref.Incarnation != "cccc" {
+		t.Fatalf("cloned guest listed with incarnation %v", ref.Incarnation)
+	}
+}
+
 // A recreated guest can have the very same body: only its incarnation tells.
 func TestPollSourceSendsAGuestWhoseIncarnationChanged(t *testing.T) {
 	incarnation := ""

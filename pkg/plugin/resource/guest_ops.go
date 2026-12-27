@@ -170,6 +170,8 @@ func (k *kind) create(ctx context.Context, client *proxmox.Client, request resou
 	if !done {
 		return resourcev2.Record{}, stillRunning("Creation of "+k.noun+" "+id, upid)
 	}
+	// The ID may have been a deleted guest's a moment ago.
+	client.ExpireGuest(id)
 	return k.get(ctx, client, resourcev2.GetRequest{
 		Route: request.Route, Reference: request.Reference, Representation: representationID,
 	})
@@ -205,7 +207,11 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 		return resourcev2.Record{}, err
 	}
 	if status := guestStatus(g.Raw); status != "stopped" {
-		return resourcev2.Record{}, resourcev2.NewError("INVALID_REQUEST", "Stop the "+k.noun+" before deleting it.")
+		// CONFLICT, not INVALID_REQUEST: the host takes only the former for
+		// proof that nothing was deleted.
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Not stopped", Message: "Stop the " + k.noun + " before deleting it.",
+		}
 	}
 	upid, err := client.DeleteGuest(ctx, g)
 	if err != nil {
@@ -224,7 +230,8 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 
 // find locates the referenced guest of this kind on its current node. When
 // the reference names an incarnation, another guest that has the ID by now
-// is refused, so that no write reaches a guest the user did not choose.
+// is refused. Proxmox takes no such condition with a write, so a guest
+// replaced between this check and the write is not noticed.
 func (k *kind) find(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (proxmox.GuestRef, error) {
 	id := ref.Address.ID
 	if !strings.HasPrefix(id, k.guestType+"/") {

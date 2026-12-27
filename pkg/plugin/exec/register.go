@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	"github.com/omniviewdev/plugin-sdk/pkg/sdk"
 	"github.com/omniviewdev/plugin-sdk/pkg/types"
 	sdkexec "github.com/omniviewdev/plugin-sdk/pkg/v1/exec"
@@ -67,6 +68,9 @@ func handlers(clients clientFunc) []sdkexec.Handler {
 			DefaultCommand: []string{"qm", "terminal"},
 			TTYHandler:     shellHandler(clients, guestTarget(guestQemu)),
 			HandlesResize:  true,
+			// The host opens a shell only with exactly the parameters its
+			// handler declares here; the UI's shellParams sends the same.
+			TargetBuilder: sdkaction.TargetBuilder{Selectors: map[string]string{ParamSerial: ""}},
 		},
 	}
 }

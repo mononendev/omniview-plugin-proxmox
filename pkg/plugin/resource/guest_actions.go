@@ -116,6 +116,8 @@ func (k *kind) clone(ctx context.Context, client *proxmox.Client, ref resourcev2
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privClone, what: what, err: err}
 	}
+	// The ID may have been a deleted guest's a moment ago.
+	client.ExpireGuest(newID)
 	message := "Clone of " + g.Label() + " to " + newID + " is still running."
 	if done {
 		message = "Cloned " + g.Label() + " to " + newID + "."

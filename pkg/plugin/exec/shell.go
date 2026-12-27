@@ -141,8 +141,8 @@ func classifyLocateError(err error) error {
 		return shellError(cause, "Guest replaced", "Another guest has this ID now.",
 			"Refresh the list, then open the shell again.", false)
 	default:
-		return shellError(cause, "Could not find the guest", cause.Error(),
-			"The guest's node is read with the connection's API token, which needs VM.Audit on the guest.", true)
+		return shellError(cause, "Could not check the guest", cause.Error(),
+			"Check that the guest's node is online and that the connection's API token has VM.Audit on the guest.", true)
 	}
 }
 

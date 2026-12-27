@@ -50,8 +50,14 @@ type cachedGuest struct {
 
 // guestDetailCache keeps each guest's details between config reads.
 type guestDetailCache struct {
+	// reading is held through a round of config reads, so that lists at the
+	// same time read each config once.
+	reading sync.Mutex
+	// mu guards the fields below and is never held during a request.
 	mu     sync.Mutex
 	guests map[string]cachedGuest
+	// expired counts ExpireGuest calls, for a round to notice one.
+	expired int
 }
 
 // GuestDetails returns each guest's details, keyed by guest ID. It reads a
@@ -62,25 +68,26 @@ type guestDetailCache struct {
 // in guests are forgotten.
 func (c *Client) GuestDetails(ctx context.Context, guests []Guest) map[string]GuestDetail {
 	ctx, span := Tracer().Start(ctx, "proxmox.guest_storage")
+	defer span.End()
 	lockStart := time.Now()
-	c.storage.mu.Lock()
+	c.storage.reading.Lock()
 	lockWait := time.Since(lockStart)
-	defer c.storage.mu.Unlock()
-	defer func() {
-		span.End()
-	}()
-	if c.storage.guests == nil {
-		c.storage.guests = map[string]cachedGuest{}
-	}
+	defer c.storage.reading.Unlock()
 
 	now := time.Now()
 	var stale []Guest
+	c.storage.mu.Lock()
+	if c.storage.guests == nil {
+		c.storage.guests = map[string]cachedGuest{}
+	}
+	expired := c.storage.expired
 	for _, g := range guests {
 		cached, ok := c.storage.guests[g.ID]
 		if !ok || cached.node != g.Node || now.Sub(cached.readAt) >= guestConfigTTL {
 			stale = append(stale, g)
 		}
 	}
+	c.storage.mu.Unlock()
 
 	misses, hits := len(stale), len(guests)-len(stale)
 	span.SetAttributes(
@@ -114,10 +121,18 @@ func (c *Client) GuestDetails(ctx context.Context, guests []Guest) map[string]Gu
 		}()
 	}
 	wg.Wait()
+
+	c.storage.mu.Lock()
+	defer c.storage.mu.Unlock()
 	for i, g := range stale {
-		if read[i] != nil {
-			c.storage.guests[g.ID] = *read[i]
+		if read[i] == nil {
+			continue
 		}
+		if c.storage.expired != expired {
+			// A guest was expired meanwhile, maybe after this read of it.
+			read[i].readAt = time.Time{}
+		}
+		c.storage.guests[g.ID] = *read[i]
 	}
 
 	out := make(map[string]GuestDetail, len(guests))
@@ -163,9 +178,21 @@ func (e *GuestReplacedError) Error() string {
 	return "guest " + e.ID + " was replaced by another guest with the same ID"
 }
 
+// ExpireGuest makes the next GuestDetails read the guest's config again. Use
+// it when another guest may have the ID by now.
+func (c *Client) ExpireGuest(id string) {
+	c.storage.mu.Lock()
+	defer c.storage.mu.Unlock()
+	c.storage.expired++
+	if cached, ok := c.storage.guests[id]; ok {
+		cached.readAt = time.Time{}
+		c.storage.guests[id] = cached
+	}
+}
+
 // VerifyGuest reads the guest's config and fails with a *GuestReplacedError
-// when it is not the guest of this incarnation. The guest's cached details
-// are then dropped, so that the next list shows the new one.
+// when it is not the guest of this incarnation. The guest is then expired,
+// so that the next list shows the new one.
 func (c *Client) VerifyGuest(ctx context.Context, g GuestRef, incarnation string) error {
 	config, _, err := c.GuestConfig(ctx, g)
 	if err != nil {
@@ -174,9 +201,7 @@ func (c *Client) VerifyGuest(ctx context.Context, g GuestRef, incarnation string
 	if guestIncarnation(g.ID, config) == incarnation {
 		return nil
 	}
-	c.storage.mu.Lock()
-	delete(c.storage.guests, g.ID)
-	c.storage.mu.Unlock()
+	c.ExpireGuest(g.ID)
 	return &GuestReplacedError{ID: g.ID}
 }
 

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -327,6 +329,18 @@ func TestShellFromReferenceOpensOnTheGuestsCurrentNode(t *testing.T) {
 	} {
 		if path := <-f.paths; path != want {
 			t.Fatalf("requested %s, want %s", path, want)
+		}
+	}
+}
+
+// The host refuses a shell whose parameters are not exactly the selectors its
+// handler declares. The UI (ui/src/shell.ts, shellParams) sends `serial` for a
+// virtual machine and nothing for the others.
+func TestHandlersDeclareTheParametersTheUISends(t *testing.T) {
+	want := map[string][]string{keyNode: nil, keyContainer: nil, keyVM: {ParamSerial}}
+	for _, h := range handlers(nil) {
+		if got := slices.Collect(maps.Keys(h.TargetBuilder.Selectors)); !slices.Equal(got, want[h.Resource]) {
+			t.Errorf("%s declares %v, want %v", h.Resource, got, want[h.Resource])
 		}
 	}
 }
