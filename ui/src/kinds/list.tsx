@@ -1,4 +1,4 @@
-import { CellView, formatUnit, type DataTableColumn } from '@omniviewdev/kit';
+import { CellView, type DataTableColumn } from '@omniviewdev/kit';
 import type { ContextV1, FrameV1, ListPageDefinition, ListPageV1, ListPageViewV1, ListSource } from '@omniviewdev/runtime/ui/pages/v1';
 import { typeVisualKey, type VisualKey } from '@omniviewdev/runtime/ui/v2';
 import { useLayoutEffect, useMemo } from 'react';
@@ -10,6 +10,7 @@ import { useKindRows } from '../data/useKindRows';
 import { logsMenuItem } from '../logs';
 import { PLUGIN_NAME } from '../plugin';
 import { shellMenuItem } from '../shell';
+import { formatPercent } from '../utils/format';
 
 import type { KindColumn, KindDefinition } from './definition';
 import { holdWindow, windowOf } from './host';
@@ -78,7 +79,7 @@ function cellText(cell: ReturnType<KindColumn['cell']>): string {
     case 'status':
       return cell.label;
     case 'ratio':
-      return cell.text ?? formatUnit(cell.value, 'ratio');
+      return cell.text ?? formatPercent(cell.value);
     case 'number':
     case 'quantity':
       return String(cell.value);

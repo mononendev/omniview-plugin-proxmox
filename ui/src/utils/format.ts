@@ -1,4 +1,4 @@
-import type { StatusRole } from '@omniviewdev/kit';
+import { formatUnit, type StatusRole } from '@omniviewdev/kit';
 
 /** A native Proxmox API object, passed through unmodified by the backend. */
 export type NativeObject = Record<string, unknown>;
@@ -56,9 +56,9 @@ export function formatDuration(seconds: number): string {
   return minutes > 0 ? `${minutes}m` : '<1m';
 }
 
-/** `45.2 %` of a 0–1 fraction. */
+/** `45.2%` of a 0–1 fraction, as the kit writes it beside a usage bar: the one form of a percentage in the plugin. */
 export function formatPercent(fraction: number): string {
-  return `${(fraction * 100).toFixed(1)} %`;
+  return formatUnit(fraction, 'ratio');
 }
 
 /** Proxmox and Ceph status values. Anything else is informational. */

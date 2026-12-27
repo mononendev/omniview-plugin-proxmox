@@ -2,7 +2,7 @@ import type { Cell } from '@omniviewdev/kit';
 import type { DetailKvSection, DetailListSection, DetailSection, DetailTableSection } from '@omniviewdev/runtime/ui/pages/v1';
 
 import type { Entry } from '../data/entries';
-import { formatBytes, formatPercent, numberOf } from '../utils/format';
+import { formatBytes, numberOf } from '../utils/format';
 import { changesOf, pendingText, type PendingEntry } from '../guest/pending';
 
 import { none, RATIO_COLUMN_WIDTH, ratioCell, statusCell, USAGE_THRESHOLDS } from './cells';
@@ -111,6 +111,3 @@ export function pendingSections(read: PendingRead, refresh: () => void): readonl
     },
   ];
 }
-
-/** A figure with the words of a usage: `45.2 %` and what it is of. */
-export const usageText = (fraction: number | undefined): string => (fraction === undefined ? '–' : formatPercent(fraction));

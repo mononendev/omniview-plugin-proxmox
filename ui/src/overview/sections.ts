@@ -7,12 +7,10 @@ import { RESOURCE_KEYS } from '../constants';
 import { type CephStatusSummary } from '../utils/cephStatus';
 import type { ClusterOverview, GuestBreakdown, GuestLoad, Issue } from '../utils/clusterOverview';
 import type { Capacity } from '../utils/clusterSummary';
-import { formatBytes, formatDuration, statusRole } from '../utils/format';
+import { formatBytes, formatDuration, formatPercent, statusRole } from '../utils/format';
 
 // The sections of a connection's overview (its `home`): what the old Summary page showed, as the host's typed sections. Everything comes from the four watched `/cluster/resources` types, plus `ceph status`
 // on clusters where connecting found Ceph.
-
-const percent = (fraction: number): number => Math.round(fraction * 100);
 
 export const capacityText = ({ used, total }: Capacity): string => `${formatBytes(used)} of ${formatBytes(total)}`;
 
@@ -38,7 +36,7 @@ export function issueRows(issues: readonly Issue[]): readonly DetailListRow[] {
   }));
 }
 
-export const ALL_WELL = 'All nodes online, all storage available and under 85 % full, every guest running or stopped.';
+export const ALL_WELL = 'All nodes online, all storage available and under 85% full, every guest running or stopped.';
 
 function guestParts(guests: GuestBreakdown): string {
   const parts = [`${guests.stopped} stopped`];
@@ -64,19 +62,19 @@ export function capacityStats(overview: ClusterOverview, ceph: CephStatusSummary
   const items: StatItem[] = [
     {
       label: 'CPU',
-      value: summary.cpu === undefined ? null : `${percent(summary.cpu)} %`,
+      value: summary.cpu === undefined ? null : formatPercent(summary.cpu),
       note: `${summary.cores.used.toFixed(1)} of ${summary.cores.total} cores busy · ${allocated.vcpus} vCPUs on running guests${summary.cores.total > 0 ? ` (${(allocated.vcpus / summary.cores.total).toFixed(1)}× cores)` : ''}`,
       tone: toneOf(summary.cpu, USAGE_THRESHOLDS),
     },
     {
       label: 'Memory',
-      value: summary.memory === undefined ? null : `${percent(summary.memory)} %`,
+      value: summary.memory === undefined ? null : formatPercent(summary.memory),
       note: `${capacityText(summary.memoryBytes)} · ${formatBytes(allocated.memory)} assigned to running guests`,
       tone: toneOf(summary.memory, USAGE_THRESHOLDS),
     },
     {
       label: 'Storage',
-      value: storageFraction === undefined ? null : `${percent(storageFraction)} %`,
+      value: storageFraction === undefined ? null : formatPercent(storageFraction),
       note: `${capacityText(storage)} · ${overview.storageEntries.filter((entry) => entry.available).length} available storages, shared ones counted once`,
       tone: toneOf(storageFraction, USAGE_THRESHOLDS),
     },
@@ -84,7 +82,7 @@ export function capacityStats(overview: ClusterOverview, ceph: CephStatusSummary
   if (ceph !== undefined) {
     items.push({
       label: `Ceph ${ceph.health.status}`,
-      value: cephFraction === undefined ? null : `${percent(cephFraction)} %`,
+      value: cephFraction === undefined ? null : formatPercent(cephFraction),
       note: [ceph.capacity === undefined ? 'Capacity unknown' : capacityText(ceph.capacity), cephNote(ceph)].filter((part) => part !== '').join(' · '),
       tone: statusRole(ceph.health.status) === 'error' ? 'error' : statusRole(ceph.health.status) === 'attention' ? 'warning' : toneOf(cephFraction, CEPH_THRESHOLDS),
     });

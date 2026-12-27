@@ -1,7 +1,7 @@
 import type { StackBarPart } from '@omniviewdev/kit';
 import type { DetailSection } from '@omniviewdev/runtime/ui/pages/v1';
 
-import { formatBytes, formatDuration, statusRole } from '../utils/format';
+import { formatBytes, formatDuration, formatPercent, statusRole } from '../utils/format';
 import { type CephStatusSummary, type MonitorSummary, summarizeCephStatus } from '../utils/cephStatus';
 
 import { none, ratioCell } from './cells';
@@ -65,7 +65,7 @@ export function cephSections(summary: CephStatusSummary): readonly DetailSection
       { value: Math.max(capacity.total - capacity.used, 0), label: 'Free', tone: 'muted', valueText: formatBytes(Math.max(capacity.total - capacity.used, 0)) },
     ];
     sections.push(
-      { kind: 'bar', id: 'capacity-bar', title: 'Capacity', label: `Raw capacity used ${(fraction * 100).toFixed(1)} %`, placement: 'main', parts, max: capacity.total },
+      { kind: 'bar', id: 'capacity-bar', title: 'Capacity', label: `Raw capacity used ${formatPercent(fraction)}`, placement: 'main', parts, max: capacity.total },
       {
         kind: 'kv',
         id: 'capacity',
@@ -148,8 +148,8 @@ export function cephSections(summary: CephStatusSummary): readonly DetailSection
         title: 'Objects',
         placement: 'aside',
         rows: [
-          ...(pgs.degraded === undefined ? [] : [{ id: 'degraded', label: 'Degraded', cell: { kind: 'text', text: `${(pgs.degraded * 100).toFixed(1)} %` } as const }]),
-          ...(pgs.misplaced === undefined ? [] : [{ id: 'misplaced', label: 'Misplaced', cell: { kind: 'text', text: `${(pgs.misplaced * 100).toFixed(1)} %` } as const }]),
+          ...(pgs.degraded === undefined ? [] : [{ id: 'degraded', label: 'Degraded', cell: { kind: 'text', text: formatPercent(pgs.degraded) } as const }]),
+          ...(pgs.misplaced === undefined ? [] : [{ id: 'misplaced', label: 'Misplaced', cell: { kind: 'text', text: formatPercent(pgs.misplaced) } as const }]),
         ],
       });
     }
