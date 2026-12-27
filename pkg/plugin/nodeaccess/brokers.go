@@ -125,6 +125,9 @@ type brokerSession struct {
 	lastUsed time.Time
 	idle     *time.Timer
 	ended    bool
+	// memo holds what views keep about this broker run, such as the last
+	// sample that rates are measured from; it ends with the run.
+	memo sync.Map
 }
 
 type brokerStart struct {
@@ -156,6 +159,10 @@ type BrokerLease struct {
 
 // Client is the broker client. Never close it: other views use it.
 func (l *BrokerLease) Client() *client.Client { return l.s.conn.Client() }
+
+// Memo is a store for this broker run: values kept here are gone when the
+// broker stops, so a new run starts without old baselines.
+func (l *BrokerLease) Memo() *sync.Map { return &l.s.memo }
 
 // Release gives the lease back. It is safe to call more than once.
 func (l *BrokerLease) Release() { l.once.Do(func() { l.b.release(l.n, l.s) }) }

@@ -40,6 +40,8 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 	}
 	ref := request.Reference
 	switch request.Action {
+	case actionLive:
+		return k.guestLive(ctx, client, request)
 	case actionConfig:
 		return k.readConfig(ctx, client, ref)
 	case actionUpdateConfig:

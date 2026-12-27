@@ -74,6 +74,13 @@ func TestSSHActionsApproveAHostKeyThroughState(t *testing.T) {
 	if broker, _ := state["broker"].(map[string]any); broker["state"] != string(nodeaccess.BrokerOff) {
 		t.Fatalf("broker = %v", state["broker"])
 	}
+	// Without broker.enabled the live action answers why there are no values,
+	// and never connects.
+	liveAnswer, err := runSSHAction(t, "ssh-actions", actionLive, nil)
+	if failure, _ := liveAnswer["failure"].(map[string]any); err != nil || liveAnswer["available"] != false ||
+		failure["class"] != string(nodeaccess.ClassBrokerOff) || srv.Accepted() != 0 {
+		t.Fatalf("live = %v, %v (accepted %d)", liveAnswer, err, srv.Accepted())
+	}
 	endpoint, _ := state["endpoint"].(map[string]any)
 	if endpoint["host"] != "127.0.0.1" || endpoint["source"] != sshaccess.SourceConfig || endpoint["user"] != "root" {
 		t.Fatalf("endpoint = %v", endpoint)

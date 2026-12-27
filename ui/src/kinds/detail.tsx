@@ -11,6 +11,7 @@ import { useObject } from '../data/useObject';
 import { ConfigSheet } from '../guest/configSheet';
 import { entriesOfAnswer, onConfigChanged } from '../guest/pending';
 import { logsCommand, LOG_TYPES } from '../logs';
+import { LiveTab, LIVE_TYPES } from '../live/LiveTab';
 import { MetricsTab } from '../metrics/MetricsTab';
 import { METRIC_TYPES } from '../metrics/sections';
 import { modesOf, NO_SSH, shellCommand, shellModeItems, shellSettingsOf, SHELL_TYPES } from '../shell';
@@ -39,6 +40,7 @@ export function tabsOf(type: string): readonly DetailTab[] {
     { id: 'fields', label: 'Fields', icon: 'braces' },
     ...(GRAPH_TYPES.has(type) ? [{ id: 'related', label: 'Related', icon: 'waypoints' } as const] : []),
     ...(METRIC_TYPES.has(type) ? [{ id: 'metrics', label: 'Metrics', icon: 'activity' } as const] : []),
+    ...(LIVE_TYPES.has(type) ? [{ id: 'live', label: 'Live', icon: 'gauge' } as const] : []),
     { id: 'json', label: 'JSON', icon: 'file-json' },
   ];
 }
@@ -187,6 +189,7 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
         fields: { kind: 'custom', content: <FieldsTab entry={entry} />, fill: true },
         ...(related === undefined ? { related: { kind: 'overview', sections: NO_SECTIONS } as const } : { related: { kind: 'overview', sections: related } as const }),
         metrics: { kind: 'custom', content: METRIC_TYPES.has(entry.type) ? <MetricsTab entry={entry} /> : null },
+        live: { kind: 'custom', content: LIVE_TYPES.has(entry.type) ? <LiveTab entry={entry} /> : null },
         json: { kind: 'custom', content: <JsonTab entry={entry} />, fill: true },
       },
     };

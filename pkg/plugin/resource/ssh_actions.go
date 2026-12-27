@@ -72,7 +72,7 @@ func nodeKind() *kind {
 	k.writes = &kindWrites{
 		operations: []resourcev2.Operation{resourcev2.OperationAction},
 		descriptors: func() []sdkaction.Descriptor {
-			return []sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction}
+			return []sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction, liveAction}
 		},
 		action: k.observeAction(sshAction),
 	}
@@ -89,6 +89,9 @@ func sshAction(ctx context.Context, _ *proxmox.Client, request resourcev2.Action
 	if !ok {
 		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
 			Message: "The cluster's connection is not started, or it was stopped."}
+	}
+	if request.Action == actionLive {
+		return nodeLive(ctx, request.Route.Connection, node)
 	}
 	params, err := actionParams(request.Input)
 	if err != nil {

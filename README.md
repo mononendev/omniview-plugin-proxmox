@@ -200,6 +200,25 @@ turns it on, because it means running a program there:
 - **Failures.** A broker that fails or is stopped affects only the views that need it, never the API
   features.
 
+**Live tab.** A node, a virtual machine and a container have a **Live** tab. While it is open and the
+window is visible, the page asks the broker for values every 2 s; reads less than 2 s apart get the
+same answer. Each sample carries the node's own time of measurement. The tab shows:
+
+| Object | Values |
+|---|---|
+| Node | CPU (with IO wait and steal); memory, with the ZFS cache and the part of it the kernel can free shown apart; pressure (share of time tasks stalled); each disk's throughput, operations, read and write latency per request, and busy share; each interface's throughput, errors and drops; sensors; clock synchronization |
+| Guest | From its control group (`qemu.slice/<vmid>.scope` for a VM, `lxc/<vmid>` for a container): CPU cores used, its CPU limit and how often the limit throttled it; memory with its limits, page cache and swap; OOM kills; tasks; pressure; block I/O by device |
+
+Rules for these values:
+- The charts hold only the samples since the tab opened (at most 5 minutes). A new broker run
+  starts them again, so no line crosses a restart.
+- The values are a series of their own and are never joined with the RRD history of the Metrics tab.
+- A guest's block I/O counts only what its own tasks submitted. I/O by ZFS or kernel RBD, and
+  network storage, is not included, so no rows does not mean nothing was written.
+- A missing value is shown as missing, never as zero.
+- The Live tab is for people: agents are not offered the action that reads it, because it starts
+  the broker.
+
 The broker is built into the plugin (`linux/amd64`, version-locked to the plugin) and is never
 downloaded. A build without it, such as a plain `go build`, says "not bundled".
 

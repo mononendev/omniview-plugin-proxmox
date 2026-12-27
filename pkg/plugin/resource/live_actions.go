@@ -1,0 +1,108 @@
+package resource
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+
+	v1 "github.com/omniviewdev/systems-broker/api/v1"
+	"github.com/omniviewdev/systems-broker/pkg/client"
+	"github.com/omniviewdev/systems-broker/pkg/observation"
+	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/live"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+)
+
+// actionLive reads what the node's broker measures now, for an open page.
+// It starts the broker when the cluster enables it, so it is for people
+// only, like the SSH actions.
+const actionLive = "live"
+
+var liveAction = sdkaction.Descriptor{
+	ID: actionLive, Label: "Live values", Icon: "activity", Hidden: true,
+	Description: "Read the values the node's systems broker measures now, with the node's time of measurement. " +
+		"Starts the broker on the node when the cluster's ssh section enables it. A page polls it at most every 2 s.",
+	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	OpenWorld:    true,
+	Presentation: notForAgents(),
+}
+
+// liveRead runs read on the broker of node. A broker that is off, not
+// bundled or does not start is part of the answer, not a failure of the
+// action: the page shows why there are no values.
+func liveRead(ctx context.Context, connection, node string, read func(context.Context, *nodeaccess.BrokerLease) (map[string]any, error)) (resourcev2.Value, error) {
+	m, ok := nodeaccess.Lookup(connection)
+	if !ok {
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
+			Message: "The cluster's connection is not started, or it was stopped."}
+	}
+	lease, err := m.Brokers.Acquire(ctx, node)
+	if err != nil {
+		if failure, ok := errors.AsType[*sshaccess.Error](err); ok {
+			return resourcev2.ValueFromNative(map[string]any{"available": false, "broker": brokerValue(m.Brokers.Status(node)), "failure": failureValue(failure)})
+		}
+		return resourcev2.Value{}, err
+	}
+	defer lease.Release()
+	answer, err := read(ctx, lease)
+	if err != nil {
+		return resourcev2.Value{}, liveError(node, err)
+	}
+	answer["available"] = true
+	return resourcev2.ValueFromNative(answer)
+}
+
+// liveError words a failed read of a running broker; the broker's own text
+// stays in the log.
+func liveError(node string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	message := "The broker on " + node + " could not read the values."
+	if remote, ok := errors.AsType[*client.Error](err); ok && remote.Code == v1.Code_UNSUPPORTED {
+		message = "The broker on " + node + " cannot read these values on this node."
+	}
+	return &resourcev2.ResourceOperationError{Code: "UNAVAILABLE", Title: "Live values not read", Message: message, Err: err}
+}
+
+// nodeLive reads a node's values.
+func nodeLive(ctx context.Context, connection, node string) (resourcev2.Value, error) {
+	return liveRead(ctx, connection, node, func(ctx context.Context, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+		return live.Node(ctx, lease.Memo(), func(ctx context.Context) (*observation.NodeHealthSample, error) {
+			return observation.ReadNodeHealth(ctx, lease.Client())
+		}, time.Now())
+	})
+}
+
+// guestLive reads the values of a guest's control group on its node.
+func (k *kind) guestLive(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+	g, err := k.find(ctx, client, request.Reference)
+	if err != nil {
+		return resourcev2.Value{}, err
+	}
+	_, id, _ := strings.Cut(g.ID, "/")
+	vmid, err := strconv.Atoi(id)
+	if err != nil {
+		return resourcev2.Value{}, resourcev2.NewError("INVALID_REQUEST", "The guest has no numeric ID.")
+	}
+	path, err := live.GroupPath(k.guestType, vmid)
+	if err != nil {
+		return resourcev2.Value{}, resourcev2.NewError("INVALID_REQUEST", err.Error())
+	}
+	return liveRead(ctx, request.Route.Connection, g.Node, func(ctx context.Context, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+		answer, err := live.Guest(ctx, lease.Memo(), path, func(ctx context.Context, selection *v1.ResourceGroupSelection, fields ...string) (*observation.ResourceGroupSample, error) {
+			return observation.ReadResourceGroups(ctx, lease.Client(), selection, fields...)
+		}, time.Now())
+		if answer != nil {
+			answer["node"] = g.Node
+		}
+		return answer, err
+	})
+}
