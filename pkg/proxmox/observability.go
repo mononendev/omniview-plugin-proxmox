@@ -31,6 +31,7 @@ func ClassifyError(err error) (outcome, class string, status int) {
 	var task *TaskError
 	var ceph *CephUnavailableError
 	var guest *GuestNotFoundError
+	var replaced *GuestReplacedError
 	var network net.Error
 	var urlError *url.Error
 	switch {
@@ -46,6 +47,8 @@ func ClassifyError(err error) (outcome, class string, status int) {
 		return "failure", "ceph_unavailable", 0
 	case errors.As(err, &guest):
 		return "failure", "not_found", 0
+	case errors.As(err, &replaced):
+		return "failure", "replaced", 0
 	case errors.As(err, &network) && network.Timeout():
 		return "canceled", "deadline_exceeded", 0
 	case errors.As(err, &urlError), errors.As(err, &network):

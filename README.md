@@ -246,6 +246,13 @@ concurrent change). The resource catalog exposes these operations to MCP clients
 the form `qemu/<vmid>` or `lxc/<vmid>` and a `node` field in the input. Guest agent commands
 require the QEMU guest agent. A command can continue after its timeout.
 
+A VMID can be used again for another guest. The plugin tells a VM from an earlier one with the same
+VMID by the SMBIOS UUID in its config, and a snapshot by the time it was taken. Before each action,
+delete or shell it reads that again and refuses a VM or snapshot that was replaced since it was
+listed; the list shows the new one within a minute, or at once after a refusal. Containers, and VMs
+without a UUID, have no such identity: one recreated with the same VMID counts as the same guest. A
+guest whose config was never read (it needs `VM.Audit`) shows without actions, delete and shell.
+
 Writes wait up to a minute for their Proxmox task and report its failure; a task still running then
 is reported as such. Config changes Proxmox cannot apply to a running guest stay pending until its
 next start, as in the Proxmox web UI. The VM detail page's **Overview** shows the current

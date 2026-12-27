@@ -43,8 +43,9 @@ func (k *kind) source(ctx context.Context, client *proxmox.Client, request resou
 }
 
 type seenEntry struct {
-	raw       json.RawMessage
-	reference resourcev2.ResourceReference
+	raw         json.RawMessage
+	incarnation string
+	reference   resourcev2.ResourceReference
 }
 
 type pollSource struct {
@@ -120,18 +121,18 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 	var changes []resourcev2.SourceChange
 	for _, e := range entries {
 		prev, known := p.seen[e.ID]
-		if known && bytes.Equal(prev.raw, e.Raw) {
+		if known && prev.incarnation == e.Incarnation && bytes.Equal(prev.raw, e.Raw) {
 			current[e.ID] = prev
 			continue
 		}
-		rec, err := record(reference(p.target.Provider, p.target.Authority, p.target.Type, e.ID), e)
+		rec, err := p.kind.record(reference(p.target.Provider, p.target.Authority, p.target.Type, e.ID), e)
 		if err != nil {
 			return err
 		}
 		if rec.Representation != p.binding {
 			return p.terminate(ctx, resourcev2.SourceResetBindingChanged, "Source binding changed.", "binding_changed", nil)
 		}
-		current[e.ID] = seenEntry{raw: e.Raw, reference: rec.Reference}
+		current[e.ID] = seenEntry{raw: e.Raw, incarnation: e.Incarnation, reference: rec.Reference}
 		observation := resourcev2.SourceObservation{Record: resourcev2.CompactSourceRecord(rec)}
 		if initial {
 			observations = append(observations, observation)

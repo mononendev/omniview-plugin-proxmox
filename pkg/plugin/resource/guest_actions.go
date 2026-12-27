@@ -25,7 +25,7 @@ const (
 )
 
 // migrate moves the guest to the target node.
-func (k *kind) migrate(ctx context.Context, client *proxmox.Client, id string, input resourcev2.Value) (resourcev2.Value, error) {
+func (k *kind) migrate(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, input resourcev2.Value) (resourcev2.Value, error) {
 	params, err := actionParams(input)
 	if err != nil {
 		return resourcev2.Value{}, err
@@ -48,11 +48,11 @@ func (k *kind) migrate(ctx context.Context, client *proxmox.Client, id string, i
 			form.Set(field, "1")
 		}
 	}
-	g, err := k.find(ctx, client, id)
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
-	what := "migrate " + k.noun + " " + id + " to " + target
+	what := "migrate " + k.noun + " " + g.ID + " to " + target
 	upid, err := client.MigrateGuest(ctx, g, form)
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privMigrate, what: what, err: err}
@@ -69,7 +69,7 @@ func (k *kind) migrate(ctx context.Context, client *proxmox.Client, id string, i
 }
 
 // clone copies the guest to a new VMID.
-func (k *kind) clone(ctx context.Context, client *proxmox.Client, id string, input resourcev2.Value) (resourcev2.Value, error) {
+func (k *kind) clone(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, input resourcev2.Value) (resourcev2.Value, error) {
 	params, err := actionParams(input)
 	if err != nil {
 		return resourcev2.Value{}, err
@@ -102,12 +102,12 @@ func (k *kind) clone(ctx context.Context, client *proxmox.Client, id string, inp
 		}
 		form.Set("full", map[bool]string{true: "1", false: "0"}[full])
 	}
-	g, err := k.find(ctx, client, id)
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
 	newID := k.guestType + "/" + strconv.FormatInt(newid, 10)
-	what := "clone " + k.noun + " " + id + " to " + newID
+	what := "clone " + k.noun + " " + g.ID + " to " + newID
 	upid, err := client.CloneGuest(ctx, g, form)
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privClone, what: what, err: err}
@@ -116,6 +116,8 @@ func (k *kind) clone(ctx context.Context, client *proxmox.Client, id string, inp
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privClone, what: what, err: err}
 	}
+	// The ID may have been a deleted guest's a moment ago.
+	client.ExpireGuest(newID)
 	message := "Clone of " + g.Label() + " to " + newID + " is still running."
 	if done {
 		message = "Cloned " + g.Label() + " to " + newID + "."
@@ -125,7 +127,7 @@ func (k *kind) clone(ctx context.Context, client *proxmox.Client, id string, inp
 
 // guestExec runs a command through the QEMU guest agent and polls until it
 // exits or the timeout ends.
-func (k *kind) guestExec(ctx context.Context, client *proxmox.Client, id string, input resourcev2.Value) (resourcev2.Value, error) {
+func (k *kind) guestExec(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, input resourcev2.Value) (resourcev2.Value, error) {
 	params, err := actionParams(input)
 	if err != nil {
 		return resourcev2.Value{}, err
@@ -151,11 +153,11 @@ func (k *kind) guestExec(ctx context.Context, client *proxmox.Client, id string,
 	if timeout < 1 || timeout > guestExecMaxTimeout {
 		return resourcev2.Value{}, invalidParam("timeoutSeconds", "timeoutSeconds must be between 1 and 100.")
 	}
-	g, err := k.find(ctx, client, id)
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
-	what := "run a command through the guest agent of " + k.noun + " " + id
+	what := "run a command through the guest agent of " + k.noun + " " + g.ID
 	pid, err := client.AgentExec(ctx, g, command, inputData)
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privGuestAgent, what: what, err: err}

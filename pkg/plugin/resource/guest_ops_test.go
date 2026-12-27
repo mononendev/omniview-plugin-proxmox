@@ -342,7 +342,7 @@ func TestDeleteRefusesAGuestThatIsNotStopped(t *testing.T) {
 	f, client := newFakePVE(t)
 
 	_, err := mutate(vms, client, "delete", "qemu/100", map[string]any{})
-	if opErr := opError(t, vms, err); opErr.Code != "INVALID_REQUEST" || !strings.Contains(opErr.Message, "Stop the virtual machine") {
+	if opErr := opError(t, vms, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "Stop the virtual machine") {
 		t.Fatalf("delete of a running guest: %+v", opErr)
 	}
 	if len(f.writes) != 0 {
