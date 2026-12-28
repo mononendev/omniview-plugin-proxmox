@@ -181,10 +181,10 @@ func (k *kind) registration() resourcev2.Registration[proxmox.Client] {
 	return r
 }
 
-// writeOutcome tells the host that a write which Proxmox refused was not made. Each handler sends at most one write
-// request, so Proxmox's refusal of it (proxmox.WriteNotRun) proves that nothing was written. Any other failure, an
-// answer that was lost among them, is judged by its class as before: a write that cannot be followed is "Result not
-// known".
+// writeOutcome tells the host that a write which Proxmox did not run was not made. Each handler sends at most one write
+// request, and its kind decides what proves that Proxmox did not run it (proxmox.WriteNotRun): Proxmox's own refusal
+// of a task write, an unchanged configuration after a config edit, never a command of the guest agent. Any other
+// failure is judged by its class, which the handler chose so that a write that may have happened is not called refused.
 func writeOutcome(err error) error {
 	if proxmox.WriteNotRun(err) {
 		return resourcev2.WriteRefused(err)
@@ -440,6 +440,12 @@ func (k *kind) ClassifyError(err error) error {
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "CONFLICT", Title: "Refused by Proxmox",
 			Message: "Proxmox VE did not " + writeErr.what + ": " + strings.TrimSuffix(reason, ".") + ". Nothing was changed.",
+		}
+	case isWrite && errors.As(err, &apiErr) && apiErr.Kind == proxmox.TaskWrite:
+		// No answer of Proxmox's own came: the task may have started.
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "PROVIDER_ERROR", Title: "Result not known",
+			Message: "Whether Proxmox VE did " + writeErr.what + " is not known: " + proxmoxSaid(err) + " Read the object again before another try.",
 		}
 	case proxmox.IsStatus(err, http.StatusForbidden):
 		return &resourcev2.ResourceOperationError{

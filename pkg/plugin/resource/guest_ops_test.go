@@ -40,6 +40,13 @@ type fakePVE struct {
 	// writeReason, when set, is the reason phrase of the status line of a write's answer, where Proxmox puts its
 	// error message.
 	writeReason string
+	// writeRaw, when set with writeReason, is the body of that answer in place of Proxmox's JSON.
+	writeRaw string
+	// digest is the config's digest, "d1" until a write sets changedDigest.
+	digest        string
+	changedDigest string
+	// execStatusCode, when set, answers the agent's exec-status reads.
+	execStatusCode int
 }
 
 type recorded struct {
@@ -78,9 +85,15 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write([]byte(`{"data":` + data + `}`))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/config"):
-		_, _ = w.Write([]byte(`{"data":{"cores":2,"scsi0":"local-lvm:vm-100-disk-0,size=8G","digest":"d1"}}`))
+		digest := f.digest
+		if digest == "" {
+			digest = "d1"
+		}
+		_, _ = w.Write([]byte(`{"data":{"cores":2,"scsi0":"local-lvm:vm-100-disk-0,size=8G","digest":"` + digest + `"}}`))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/snapshot"):
 		_, _ = w.Write([]byte(`{"data":[{"name":"pre","description":"before","snaptime":1700000000},{"name":"current","running":1}]}`))
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/agent/exec-status") && f.execStatusCode != 0:
+		answerWithReason(w, f.execStatusCode, "Permission check failed", `{"data":null}`)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/agent/exec-status"):
 		f.execReads++
 		_, _ = w.Write([]byte(`{"data":` + f.execStatus[min(f.execReads, len(f.execStatus))-1] + `}`))
@@ -99,8 +112,15 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		form, _ := url.ParseQuery(string(body))
 		f.writes = append(f.writes, recorded{method: r.Method, path: path, query: r.URL.Query(), form: form})
+		if f.changedDigest != "" {
+			f.digest = f.changedDigest
+		}
 		if f.writeReason != "" {
-			answerWithReason(w, f.writeCode, f.writeReason)
+			body := f.writeRaw
+			if body == "" {
+				body = `{"data":null}`
+			}
+			answerWithReason(w, f.writeCode, f.writeReason, body)
 			return
 		}
 		w.WriteHeader(f.writeCode)
@@ -109,13 +129,12 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerWithReason writes the status line itself, as Proxmox does: its error message is the reason phrase.
-func answerWithReason(w http.ResponseWriter, code int, reason string) {
+func answerWithReason(w http.ResponseWriter, code int, reason, body string) {
 	conn, buf, err := w.(http.Hijacker).Hijack()
 	if err != nil {
 		panic(err)
 	}
 	defer func() { _ = conn.Close() }()
-	const body = `{"data":null}`
 	_, _ = fmt.Fprintf(buf, "HTTP/1.1 %d %s\r\nContent-Type: application/json;charset=UTF-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", code, reason, len(body), body)
 	_ = buf.Flush()
 }
@@ -418,26 +437,49 @@ func TestDeleteReadsTheStateOfTheGuestRightBeforeIt(t *testing.T) {
 func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 	snaps := snapshotKind()
 	for _, c := range []struct {
-		name, reason string
-		code         int
-		write        func(*proxmox.Client) error
-		refused      bool
-		k            *kind
-		message      string
+		name, reason, raw, exit string
+		code                    int
+		write                   func(*proxmox.Client) error
+		refused                 bool
+		k                       *kind
+		message                 string
 	}{
-		{name: "delete of a container started meanwhile", code: 500, reason: "CT is running", k: cts, refused: true, message: "Stop the container before deleting it.",
-			write: func(c *proxmox.Client) error { _, err := mutate(cts, c, "delete", "lxc/200", nil); return err }},
-		{name: "delete of a VM started meanwhile", code: 500, reason: "VM is running - destroy failed", k: vms, refused: true, message: "Stop the virtual machine before deleting it.",
-			write: func(c *proxmox.Client) error { _, err := mutate(vms, c, "delete", "qemu/100", nil); return err }},
-		{name: "delete of a container locked meanwhile", code: 500, reason: "CT is locked (backup)", k: cts, refused: true, message: "CT is locked (backup)",
-			write: func(c *proxmox.Client) error { _, err := mutate(cts, c, "delete", "lxc/200", nil); return err }},
-		{name: "start of a locked container", code: 500, reason: "CT is locked (backup)", k: cts, refused: true, message: "CT is locked (backup)",
-			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
-		{name: "stop of a locked VM", code: 500, reason: "VM is locked (backup)", k: vms, refused: true, message: "VM is locked (backup)",
-			write: func(c *proxmox.Client) error { _, err := act(vms, c, "stop", "qemu/100"); return err }},
-		{name: "delete of a snapshot of a locked VM", code: 500, reason: "VM is locked (snapshot)", k: snaps, refused: true, message: "VM is locked (snapshot)",
+		// The answers of the sandbox node (PVE 9.3) and of qemu-server's source.
+		{name: "delete of a container started meanwhile", code: 500, reason: "unable to destroy CT 200 - container is running", k: cts, refused: true,
+			message: "Stop the container before deleting it.",
+			write:   func(c *proxmox.Client) error { _, err := mutate(cts, c, "delete", "lxc/200", nil); return err }},
+		{name: "delete of a VM started meanwhile", code: 500, reason: "VM 100 is running - destroy failed", k: vms, refused: true,
+			message: "Stop the virtual machine before deleting it.",
+			write:   func(c *proxmox.Client) error { _, err := mutate(vms, c, "delete", "qemu/100", nil); return err }},
+		{name: "start of a container whose configuration is gone", code: 500, reason: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist", k: cts, refused: true,
+			message: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist",
+			write:   func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		// Proxmox answers a write to a locked guest with a task, which fails: a task that ran is no proof.
+		{name: "start of a locked VM", exit: "VM is locked (backup)", k: vms, message: "VM is locked (backup)",
+			write: func(c *proxmox.Client) error { _, err := act(vms, c, "start", "qemu/100"); return err }},
+		{name: "delete of a snapshot that is gone", exit: "snapshot 'pre' does not exist", k: snaps, message: "snapshot 'pre' does not exist",
 			write: func(c *proxmox.Client) error { _, err := mutate(snaps, c, "delete", "qemu/100/pre", nil); return err }},
 		{name: "a gateway that timed out", code: 504, reason: "Gateway Timeout", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a 500 without Proxmox's reason", code: 500, reason: "Internal Server Error", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a proxy's 500 page", code: 500, reason: "CT is locked (backup)", raw: "<html><body>error</body></html>", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a proxy's empty 500", code: 500, reason: "CT is locked (backup)", raw: " ", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a proxy that found Proxmox unavailable", code: 503, reason: "Service Unavailable", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "Cloudflare's unknown answer", code: 520, reason: "Unknown Error", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "Cloudflare's timeout of the origin", code: 524, reason: "A Timeout Occurred", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a request timeout", code: 408, reason: "Request Timeout", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "pveproxy that could not reach the node", code: 595, reason: "Errors during connection establishment, proxy handshake", k: cts, refused: true,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "pveproxy that has no such method", code: 501, reason: "Method 'POST /nodes/pve1/lxc/200/status/start' not implemented", k: cts, refused: true,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a missing privilege", code: 403, reason: "Permission check failed (/vms/200, VM.PowerMgmt)", k: cts, refused: true,
 			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
 		{name: "a proxy to the node that timed out", code: 596, reason: "Connection timed out", k: vms,
 			write: func(c *proxmox.Client) error { _, err := act(vms, c, "stop", "qemu/100"); return err }},
@@ -445,7 +487,11 @@ func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f, client := newFakePVE(t)
 			f.current = map[string]string{"qemu/100": `{"status":"stopped"}`}
-			f.writeCode, f.writeReason = c.code, c.reason
+			if c.code != 0 {
+				f.writeCode, f.writeReason, f.writeRaw = c.code, c.reason, c.raw
+			} else {
+				f.exitStatus = c.exit
+			}
 			err := c.write(client)
 			if got := resourcev2.IsWriteRefused(err); got != c.refused {
 				t.Fatalf("refused = %v, want %v: %v", got, c.refused, err)

@@ -33,7 +33,7 @@ func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method != http.MethodGet && f.refusal.code != 0:
 		f.writes = append(f.writes, r.Method+" "+path)
-		answerWithReason(w, f.refusal.code, f.refusal.reason)
+		answerWithReason(w, f.refusal.code, f.refusal.reason, `{"data":null}`)
 	case r.Method != http.MethodGet:
 		f.writes = append(f.writes, r.Method+" "+path)
 		answer(`"UPID:pve1:1"`)
@@ -220,7 +220,7 @@ func TestTheHostIsToldThatAWriteProxmoxRefusedWasNotMade(t *testing.T) {
 		code    int
 		reason  string
 		refused bool
-	}{{500, "VM is locked (backup)", true}, {504, "Gateway Timeout", false}} {
+	}{{500, "Configuration file 'nodes/pve1/qemu/100.conf' does not exist", true}, {504, "Gateway Timeout", false}} {
 		f.refusal.code, f.refusal.reason = answer.code, answer.reason
 		for _, name := range []string{"start", "stop", "delete", "rollback", "delete snapshot"} {
 			if err := writes[name](); err == nil || resourcev2.IsWriteRefused(err) != answer.refused {

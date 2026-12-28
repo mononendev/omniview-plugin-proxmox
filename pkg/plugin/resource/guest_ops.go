@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -195,12 +196,50 @@ func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, ref res
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
-	if len(set) > 0 || len(del) > 0 {
-		if err := client.UpdateGuestConfig(ctx, g, set, del, digest); err != nil {
-			return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + g.ID, err: err}
+	if len(set) == 0 && len(del) == 0 {
+		return resourcev2.ValueFromNative(map[string]any{"message": "Updated the configuration of " + g.Label() + "."})
+	}
+	// What a failed edit is compared with: the configuration it started from.
+	base := digest
+	if base == "" {
+		if _, base, err = client.GuestConfig(ctx, g); err != nil {
+			return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + g.ID, err: err}
 		}
 	}
+	err = client.UpdateGuestConfig(ctx, g, set, del, digest, base)
+	switch {
+	case proxmox.WriteNotRun(err):
+		return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + g.ID, err: err}
+	case err != nil:
+		return resourcev2.Value{}, k.maybeSaved(ctx, g, err)
+	}
 	return resourcev2.ValueFromNative(map[string]any{"message": "Updated the configuration of " + g.Label() + "."})
+}
+
+// maybeSaved is the failure of a configuration edit that Proxmox may have
+// written in part. Its class is not one that the host takes for a refusal.
+func (k *kind) maybeSaved(ctx context.Context, g proxmox.GuestRef, err error) error {
+	resLog().Warnw(ctx, "configuration edit failed, outcome not known", append([]any{"kind", k.typ}, resClassFields(err)...)...)
+	out := &resourcev2.ResourceOperationError{
+		Code: "PROVIDER_ERROR", Title: "Changes may be saved",
+		Message: "Some of the changes may be saved: compare the configuration of " + g.Label() + " with your edit. " + proxmoxSaid(err),
+	}
+	var apiErr *proxmox.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+		out.Fields = invalidFields(apiErr)
+	}
+	return out
+}
+
+// proxmoxSaid is what Proxmox answered, as a sentence: its own message, or
+// that no answer came.
+func proxmoxSaid(err error) string {
+	var apiErr *proxmox.APIError
+	if !errors.As(err, &apiErr) {
+		return "Proxmox VE did not answer."
+	}
+	reason, _, _ := strings.Cut(strings.TrimSpace(apiErr.Reason), "\n")
+	return "Proxmox VE answered " + strconv.Itoa(apiErr.StatusCode) + ": " + strings.TrimSuffix(reason, ".") + "."
 }
 
 // delete destroys the guest, its unreferenced disks and its backup,

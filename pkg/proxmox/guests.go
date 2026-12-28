@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -97,7 +98,7 @@ func (c *Client) GuestState(ctx context.Context, g GuestRef) (GuestState, error)
 // stop, suspend, resume) and returns the task's UPID.
 func (c *Client) GuestStatusAction(ctx context.Context, g GuestRef, action string) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/status/"+url.PathEscape(action)), url.Values{}, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/status/"+url.PathEscape(action)), url.Values{}, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -110,7 +111,7 @@ func (c *Client) GuestStatusAction(ctx context.Context, g GuestRef, action strin
 func (c *Client) DeleteGuest(ctx context.Context, g GuestRef) (string, error) {
 	var upid string
 	query := url.Values{"purge": {"1"}, "destroy-unreferenced-disks": {"1"}}
-	if err := c.del(ctx, g.path(""), query, &upid); err != nil {
+	if err := c.del(ctx, TaskWrite, g.path(""), query, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -151,9 +152,16 @@ func (c *Client) VMPending(ctx context.Context, g GuestRef) ([]any, error) {
 }
 
 // UpdateGuestConfig sets the keys of set and deletes the keys in del with
-// PUT .../config. A non-empty digest makes Proxmox reject the change when
-// the config was modified since the digest was read.
-func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[string]string, del []string, digest string) error {
+// one PUT .../config. A non-empty digest makes Proxmox reject the change when
+// the config was modified since the digest was read. base is the digest of
+// the configuration the edit started from: digest, when one is sent.
+//
+// Proxmox writes the keys one after the other, so an error answer proves
+// nothing by itself. The configuration is read again: when its digest is still
+// base, and the guest is not a container that may be running (whose resources
+// Proxmox changes before it writes its configuration), nothing was changed,
+// and the APIError says so (NotRun).
+func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[string]string, del []string, digest, base string) error {
 	form := url.Values{}
 	for k, v := range set {
 		form.Set(k, v)
@@ -166,7 +174,26 @@ func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[stri
 	if digest != "" {
 		form.Set("digest", digest)
 	}
-	return c.put(ctx, g.path("/config"), form, nil)
+	err := c.put(ctx, ConfigWrite, g.path("/config"), form, nil)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		apiErr.NotRun = base != "" && c.configUnchanged(ctx, g, base)
+	}
+	return err
+}
+
+// configUnchanged reports whether the guest's configuration is the one of
+// digest, and the guest is no container that may run. A read that fails
+// proves nothing.
+func (c *Client) configUnchanged(ctx context.Context, g GuestRef, digest string) bool {
+	if _, current, err := c.GuestConfig(ctx, g); err != nil || current != digest {
+		return false
+	}
+	if strings.HasPrefix(g.ID, "lxc/") {
+		state, err := c.GuestState(ctx, g)
+		return err == nil && state.Status == "stopped"
+	}
+	return true
 }
 
 // CreateGuest creates guest vmid of guestType (qemu or lxc) on node with
@@ -179,7 +206,7 @@ func (c *Client) CreateGuest(ctx context.Context, node, guestType string, vmid i
 	}
 	values.Set("vmid", strconv.Itoa(vmid))
 	var upid string
-	if err := c.post(ctx, "/nodes/"+url.PathEscape(node)+"/"+url.PathEscape(guestType), values, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, "/nodes/"+url.PathEscape(node)+"/"+url.PathEscape(guestType), values, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -188,7 +215,7 @@ func (c *Client) CreateGuest(ctx context.Context, node, guestType string, vmid i
 // CloneGuest clones the guest with POST .../clone and returns the task's UPID.
 func (c *Client) CloneGuest(ctx context.Context, g GuestRef, form url.Values) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/clone"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/clone"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -198,7 +225,7 @@ func (c *Client) CloneGuest(ctx context.Context, g GuestRef, form url.Values) (s
 // returns the task's UPID.
 func (c *Client) MigrateGuest(ctx context.Context, g GuestRef, form url.Values) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/migrate"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/migrate"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -226,7 +253,7 @@ func (c *Client) AgentExec(ctx context.Context, g GuestRef, command []string, in
 	var out struct {
 		PID int64 `json:"pid"`
 	}
-	if err := c.post(ctx, g.path("/agent/exec"), form, &out); err != nil {
+	if err := c.post(ctx, AgentWrite, g.path("/agent/exec"), form, &out); err != nil {
 		return 0, err
 	}
 	return out.PID, nil
@@ -264,7 +291,7 @@ func (c *Client) CreateSnapshot(ctx context.Context, g GuestRef, name, descripti
 		form.Set("vmstate", "1")
 	}
 	var upid string
-	if err := c.post(ctx, g.path("/snapshot"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/snapshot"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -274,7 +301,7 @@ func (c *Client) CreateSnapshot(ctx context.Context, g GuestRef, name, descripti
 // returns the task's UPID.
 func (c *Client) DeleteSnapshot(ctx context.Context, g GuestRef, name string) (string, error) {
 	var upid string
-	if err := c.del(ctx, g.path("/snapshot/"+url.PathEscape(name)), nil, &upid); err != nil {
+	if err := c.del(ctx, TaskWrite, g.path("/snapshot/"+url.PathEscape(name)), nil, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -284,7 +311,7 @@ func (c *Client) DeleteSnapshot(ctx context.Context, g GuestRef, name string) (s
 // POST .../snapshot/{name}/rollback and returns the task's UPID.
 func (c *Client) RollbackSnapshot(ctx context.Context, g GuestRef, name string) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/snapshot/"+url.PathEscape(name)+"/rollback"), url.Values{}, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/snapshot/"+url.PathEscape(name)+"/rollback"), url.Values{}, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
