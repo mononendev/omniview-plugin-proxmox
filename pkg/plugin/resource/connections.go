@@ -86,11 +86,15 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				return finish(err, false)
 			}
 			span.AddEvent("ceph_probe", trace.WithAttributes(attribute.Bool("proxmox.ceph.present", hasCeph)))
-			ceph.set(conn.ID, hasCeph)
+			// A start that is over records nothing: the next one may have.
+			if err := ctx.Err(); err != nil {
+				return finish(err, false)
+			}
+			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph})
 			return finish(nil, hasCeph)
 		},
-		OnStop: func(_ context.Context, conn types.Connection, _ *proxmox.Client) error {
-			ceph.forget(conn.ID)
+		OnStop: func(_ context.Context, conn types.Connection, client *proxmox.Client) error {
+			ceph.forget(conn.ID, client)
 			return nil
 		},
 	}

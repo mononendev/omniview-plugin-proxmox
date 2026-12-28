@@ -2,6 +2,8 @@ package metric
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,6 +77,25 @@ func subject(typ, id string) sdksignals.QuerySubject {
 	return sdksignals.QuerySubject{PluginID: pluginID, Subject: resourcev2.Subject{
 		Route: resourcev2.AccessRoute{Connection: "c"}, Reference: &ref,
 	}}
+}
+
+func TestSignalsRefuseMoreSubjectsThanOneReadTakes(t *testing.T) {
+	f, _, p := newSignals(t)
+	subjects := make([]sdksignals.QuerySubject, maxTargets+1)
+	for i := range subjects {
+		subjects[i] = subject(keyVM, fmt.Sprintf("qemu/%d", 100+i))
+	}
+	_, err := p.Query(t.Context(), sdksignals.QueryRequest{
+		Connection: "c", Subjects: subjects, Signals: []string{"cpu"},
+		Window: sdksignals.ReadWindow{Current: &sdksignals.CurrentRead{}}, Deadline: time.Second,
+	})
+	var refused *sdksignals.ProviderError
+	if !errors.As(err, &refused) || refused.Kind() != sdksignals.FailTooLarge {
+		t.Fatalf("got %v", err)
+	}
+	if len(f.requests) != 0 {
+		t.Fatalf("Proxmox was asked %v", f.requests)
+	}
 }
 
 func micro(minutesAgo int) int64 {

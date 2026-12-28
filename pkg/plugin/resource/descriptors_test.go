@@ -24,10 +24,24 @@ func TestEveryKindsActionsAreAdmitted(t *testing.T) {
 	}
 }
 
+func TestALateTeardownKeepsTheProbeOfTheNextStart(t *testing.T) {
+	state := &cephState{byConnection: map[string]cephProbe{}}
+	late, live := &proxmox.Client{}, &proxmox.Client{}
+	state.set("c", cephProbe{client: live, ceph: true})
+	state.forget("c", late)
+	if ceph, probed := state.get("c"); !ceph || !probed {
+		t.Fatal("the probe of the live client is gone")
+	}
+	state.forget("c", live)
+	if _, probed := state.get("c"); probed {
+		t.Fatal("the probe outlives its client")
+	}
+}
+
 func TestCatalogAndRelationshipsAreAdmitted(t *testing.T) {
 	for _, ceph := range []bool{false, true} {
-		state := &cephState{byConnection: map[string]bool{}}
-		state.set("c", ceph)
+		state := &cephState{byConnection: map[string]cephProbe{}}
+		state.set("c", cephProbe{ceph: ceph})
 		catalog, err := state.catalog(ctx, resourcev2.CatalogRequest{Route: resourcev2.AccessRoute{Connection: "c"}})
 		if err != nil {
 			t.Fatal(err)

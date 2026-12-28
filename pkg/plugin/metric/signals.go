@@ -67,6 +67,10 @@ func (p *signalsProvider) Query(ctx context.Context, request sdksignals.QueryReq
 	if request.Window.Rows != nil {
 		return noData(sdksignals.KindLogs, sdksignals.StatusUnsupported), nil
 	}
+	// Each subject is a request to Proxmox.
+	if len(request.Subjects) > maxTargets {
+		return sdksignals.QueryResponse{}, sdksignals.TooLarge(nil)
+	}
 	if p.connections == nil {
 		return sdksignals.QueryResponse{}, sdksignals.Unavailable(nil)
 	}

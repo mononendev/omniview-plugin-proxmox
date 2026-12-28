@@ -151,6 +151,6 @@ export function chartSpan(results: MetricResults, durationMs: number): { readonl
 /** Why metrics could not be read, when a read was refused or failed. A metric with no sample is no failure: its figure is a dash. */
 export function failureOf(type: string, results: MetricResults): string | undefined {
   const statuses = [...results.values()].map(({ status }) => status);
-  if (statuses.includes('denied')) return type === RESOURCE_KEYS.node ? 'The API token needs Sys.Audit on this node.' : 'The API token needs VM.Audit on this guest.';
+  if (statuses.includes('denied')) return `Proxmox refused the API token. The token must be valid and have ${type === RESOURCE_KEYS.node ? 'Sys.Audit on this node' : 'VM.Audit on this guest'}.`;
   return statuses.includes('failed') ? 'Proxmox did not answer the read.' : undefined;
 }

@@ -16,6 +16,7 @@ import (
 // config reads; writes collects everything that is not a read.
 type identityPVE struct {
 	smbios     string
+	meta       string // of the container, "" for none
 	snaptime   string
 	configCode int
 	writes     []string
@@ -43,6 +44,8 @@ func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(f.configCode)
 	case path == "/nodes/pve1/qemu/100/config" && f.smbios != "":
 		answer(`{"smbios1":"uuid=` + f.smbios + `"}`)
+	case path == "/nodes/pve1/lxc/200/config" && f.meta != "":
+		answer(`{"meta":"` + f.meta + `"}`)
 	case strings.HasSuffix(path, "/config"):
 		answer(`{}`)
 	case path == "/nodes/pve1/qemu/100/snapshot":
@@ -204,6 +207,30 @@ func TestWritesRefuseAGuestRecreatedUnderTheSameID(t *testing.T) {
 	f.smbios, f.snaptime = "bbbb", "1800000000"
 	for name, write := range writes {
 		if err := write(); resourcev2.ErrorCode(err) != "CONFLICT" {
+			t.Errorf("%s: %v, want CONFLICT", name, err)
+		}
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("refused writes reached Proxmox: %v", f.writes)
+	}
+}
+
+// Proxmox VE 9 gives every guest a uid of its own, the one identity a container has.
+func TestDeleteAndActionsRefuseAContainerRecreatedUnderTheSameID(t *testing.T) {
+	f := newIdentityPVE()
+	f.meta = "ctime=1,rtime=1000,uid=old"
+	p, err := startedProvider(t, f.ServeHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := listReferences(t, p, typeContainer)["lxc/200"]
+	if ct.Incarnation == nil || *ct.Incarnation != "old" {
+		t.Fatalf("incarnation %v", ct.Incarnation)
+	}
+	f.meta = "ctime=2,rtime=2000,uid=new"
+	writes := identityWrites(p, ct, ct)
+	for _, name := range []string{"start", "stop", "delete"} {
+		if err := writes[name](); resourcev2.ErrorCode(err) != "CONFLICT" {
 			t.Errorf("%s: %v, want CONFLICT", name, err)
 		}
 	}

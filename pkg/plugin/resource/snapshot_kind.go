@@ -336,8 +336,12 @@ func (k *kind) deleteSnapshot(ctx context.Context, client *proxmox.Client, reque
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}
-	if _, err := waitTask(ctx, client, g.Node, upid); err != nil {
+	done, err := waitTask(ctx, client, g.Node, upid)
+	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
+	}
+	if !done {
+		return resourcev2.Record{}, stillRunning("Deletion of snapshot "+name+" of "+g.Label(), upid)
 	}
 	return rec, nil
 }

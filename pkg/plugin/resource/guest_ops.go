@@ -220,8 +220,12 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
 	}
-	if _, err := waitTask(ctx, client, g.Node, upid); err != nil {
+	done, err := waitTask(ctx, client, g.Node, upid)
+	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
+	}
+	if !done {
+		return resourcev2.Record{}, stillRunning("Deletion of "+k.noun+" "+g.Label(), upid)
 	}
 	last := proxmox.Entry{ID: g.ID, Raw: g.Raw}
 	if ref.Incarnation != nil {
@@ -310,7 +314,8 @@ func configChanges(input resourcev2.Value) (map[string]string, []string, string,
 }
 
 // waitTask waits for a guest task for at most taskWaitBound. done is false
-// when the bound expired with the task still running.
+// when the bound expired with the task still running. An error that is no
+// failure of the task says that its result is not known.
 func waitTask(ctx context.Context, client *proxmox.Client, node, upid string) (done bool, err error) {
 	taskType := resUPIDType(upid)
 	span := trace.SpanFromContext(ctx)
@@ -331,6 +336,15 @@ func waitTask(ctx context.Context, client *proxmox.Client, node, upid string) (d
 		resLog().Warnw(ctx, "proxmox task failed", append([]any{"node", node, "task_type", taskType, "wait_ms", waited}, resClassFields(err)...)...)
 	default:
 		resLog().Debugw(ctx, "proxmox task finished", "node", node, "task_type", taskType, "wait_ms", waited)
+	}
+	var failed *proxmox.TaskError
+	if err != nil && !errors.As(err, &failed) && !errors.Is(ctx.Err(), context.Canceled) {
+		// Proxmox took the write, so why its task cannot be read is not why
+		// the write failed, if it did.
+		err = &resourcev2.ResourceOperationError{
+			Err: err, Code: "TIMEOUT", Title: "Result not known",
+			Message: "Proxmox started the task " + upid + ", but its result could not be read. Read the object again before another try.",
+		}
 	}
 	return err == nil, err
 }
