@@ -163,13 +163,33 @@ func (k *kind) registration() resourcev2.Registration[proxmox.Client] {
 		r.Source = k.source
 	}
 	if k.writes != nil {
-		r.Mutate = k.writes.mutate
+		mutate, action := k.writes.mutate, k.writes.action
+		if mutate != nil {
+			r.Mutate = func(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
+				record, err := mutate(ctx, client, request)
+				return record, writeOutcome(err)
+			}
+		}
 		if k.writes.descriptors != nil {
-			r.Action = k.writes.action
+			r.Action = func(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+				value, err := action(ctx, client, request)
+				return value, writeOutcome(err)
+			}
 			r.Actions = k.writes.descriptors()
 		}
 	}
 	return r
+}
+
+// writeOutcome tells the host that a write which Proxmox refused was not made. Each handler sends at most one write
+// request, so Proxmox's refusal of it (proxmox.WriteNotRun) proves that nothing was written. Any other failure, an
+// answer that was lost among them, is judged by its class as before: a write that cannot be followed is "Result not
+// known".
+func writeOutcome(err error) error {
+	if proxmox.WriteNotRun(err) {
+		return resourcev2.WriteRefused(err)
+	}
+	return err
 }
 
 func (k *kind) get(ctx context.Context, client *proxmox.Client, request resourcev2.GetRequest) (resourcev2.Record, error) {
@@ -414,6 +434,12 @@ func (k *kind) ClassifyError(err error) error {
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "UNAUTHORIZED", Title: "Unauthorized",
 			Message: "The Proxmox API token was rejected.",
+		}
+	case isWrite && proxmox.WriteNotRun(err) && errors.As(err, &apiErr):
+		reason, _, _ := strings.Cut(strings.TrimSpace(apiErr.Reason), "\n")
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "CONFLICT", Title: "Refused by Proxmox",
+			Message: "Proxmox VE did not " + writeErr.what + ": " + strings.TrimSuffix(reason, ".") + ". Nothing was changed.",
 		}
 	case proxmox.IsStatus(err, http.StatusForbidden):
 		return &resourcev2.ResourceOperationError{

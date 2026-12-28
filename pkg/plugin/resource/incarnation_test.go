@@ -20,12 +20,20 @@ type identityPVE struct {
 	snaptime   string
 	configCode int
 	writes     []string
+	// refusal, when set, is the status line's code and reason that every write is answered with.
+	refusal struct {
+		code   int
+		reason string
+	}
 }
 
 func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	answer := func(data string) { _, _ = w.Write([]byte(`{"data":` + data + `}`)) }
 	switch {
+	case r.Method != http.MethodGet && f.refusal.code != 0:
+		f.writes = append(f.writes, r.Method+" "+path)
+		answerWithReason(w, f.refusal.code, f.refusal.reason)
 	case r.Method != http.MethodGet:
 		f.writes = append(f.writes, r.Method+" "+path)
 		answer(`"UPID:pve1:1"`)
@@ -54,6 +62,8 @@ func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(`[{"name":"current"}]`)
 	case strings.Contains(path, "/tasks/"):
 		answer(`{"status":"stopped","exitstatus":"OK"}`)
+	case strings.HasSuffix(path, "/status/current"):
+		answer(`{"status":"stopped"}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -193,6 +203,29 @@ func TestWritesReachTheListedGuest(t *testing.T) {
 		f.writes = nil
 		if err := writes[name](); err != nil || len(f.writes) != 1 {
 			t.Errorf("%s: wrote %v, %v", name, f.writes, err)
+		}
+	}
+}
+
+// The host reads from the plugin's answer whether a write was made: one that Proxmox refused was not, and one whose
+// answer was lost is not known.
+func TestTheHostIsToldThatAWriteProxmoxRefusedWasNotMade(t *testing.T) {
+	f := newIdentityPVE()
+	p, err := startedProvider(t, f.ServeHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := identityWrites(p, listReferences(t, p, typeVM)["qemu/100"], listReferences(t, p, typeSnapshot)["qemu/100/pre"])
+	for _, answer := range []struct {
+		code    int
+		reason  string
+		refused bool
+	}{{500, "VM is locked (backup)", true}, {504, "Gateway Timeout", false}} {
+		f.refusal.code, f.refusal.reason = answer.code, answer.reason
+		for _, name := range []string{"start", "stop", "delete", "rollback", "delete snapshot"} {
+			if err := writes[name](); err == nil || resourcev2.IsWriteRefused(err) != answer.refused {
+				t.Errorf("%s answered %d: %v, refused %v, want %v", name, answer.code, err, resourcev2.IsWriteRefused(err), answer.refused)
+			}
 		}
 	}
 }

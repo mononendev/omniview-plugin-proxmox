@@ -77,6 +77,22 @@ func (c *Client) FindGuest(ctx context.Context, id string) (GuestRef, error) {
 	return GuestRef{}, &GuestNotFoundError{ID: id}
 }
 
+// GuestState is what Proxmox says of a guest now (status/current): its
+// status (running, stopped) and its lock (backup, migrate…), empty when it
+// has none.
+type GuestState struct {
+	Status string `json:"status"`
+	Lock   string `json:"lock"`
+}
+
+// GuestState reads the guest's state from its node, not from
+// /cluster/resources, which can be some seconds old.
+func (c *Client) GuestState(ctx context.Context, g GuestRef) (GuestState, error) {
+	var state GuestState
+	err := c.get(ctx, g.path("/status/current"), nil, &state)
+	return state, err
+}
+
 // GuestStatusAction runs POST .../status/{action} (start, shutdown, reboot,
 // stop, suspend, resume) and returns the task's UPID.
 func (c *Client) GuestStatusAction(ctx context.Context, g GuestRef, action string) (string, error) {

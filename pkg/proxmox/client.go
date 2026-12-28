@@ -60,6 +60,8 @@ type Version struct {
 
 // APIError is a non-2xx response from the Proxmox API.
 type APIError struct {
+	// Method is the method of the request: GET for a read.
+	Method     string
 	StatusCode int
 	// Reason is the HTTP reason phrase; Proxmox puts its error message there.
 	Reason string
@@ -297,7 +299,7 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), me
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		reason := strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprint(resp.StatusCode)))
-		apiErr := &APIError{StatusCode: resp.StatusCode, Reason: reason}
+		apiErr := &APIError{Method: method, StatusCode: resp.StatusCode, Reason: reason}
 		var failure struct {
 			Errors map[string]string `json:"errors"`
 		}
@@ -329,6 +331,23 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), me
 		return status, 0, fmt.Errorf("decode %s data: %w", path, err)
 	}
 	return status, 0, nil
+}
+
+// WriteNotRun reports whether err is Proxmox's answer to a write request that it did not run. Proxmox answers a write
+// that it refuses (a running or locked guest, a missing privilege, an invalid parameter) with an error status, and
+// makes no task; a write that it runs is answered with the task's ID. Only an answer that was lost on the way says
+// nothing of the write: a request timeout (408), a gateway's (502, 504), and pveproxy's timeout of the node it
+// forwarded the request to (596) or a status above it.
+func WriteNotRun(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Method == http.MethodGet {
+		return false
+	}
+	switch apiErr.StatusCode {
+	case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusGatewayTimeout:
+		return false
+	}
+	return apiErr.StatusCode >= 400 && apiErr.StatusCode < 596
 }
 
 // IsStatus reports whether err is an APIError with the given HTTP status.

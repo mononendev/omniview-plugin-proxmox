@@ -212,18 +212,33 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 	if err != nil {
 		return resourcev2.Record{}, err
 	}
-	if status := guestStatus(g.Raw); status != "stopped" {
-		// CONFLICT, not INVALID_REQUEST: the host takes only the former for
-		// proof that nothing was deleted.
-		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
-			Code: "CONFLICT", Title: "Not stopped", Message: "Stop the " + k.noun + " before deleting it.",
-		}
-	}
 	if err := k.expectRevision(expected, g.ID, g.Raw); err != nil {
 		return resourcev2.Record{}, err
 	}
-	upid, err := client.DeleteGuest(ctx, g)
+	// The guest's own state, right before the delete: the list can be some
+	// seconds old, and a guest started meanwhile is refused by Proxmox anyway.
+	state, err := client.GuestState(ctx, g)
 	if err != nil {
+		return resourcev2.Record{}, &writeError{privilege: privAudit, what: "read the state of " + k.noun + " " + g.ID, err: err}
+	}
+	switch {
+	case state.Status != "stopped":
+		return resourcev2.Record{}, k.notStopped(nil)
+	case state.Lock != "":
+		// CONFLICT, not INVALID_REQUEST: the host takes only the former for
+		// proof that nothing was deleted.
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Locked",
+			Message: "The " + k.noun + " is locked (" + state.Lock + "). Delete it once Proxmox VE has removed the lock.",
+		}
+	}
+	upid, err := client.DeleteGuest(ctx, g)
+	var apiErr *proxmox.APIError
+	switch {
+	case proxmox.WriteNotRun(err) && errors.As(err, &apiErr) && strings.Contains(apiErr.Reason, " is running"):
+		// Started between the read and the delete.
+		return resourcev2.Record{}, k.notStopped(err)
+	case err != nil:
 		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
 	}
 	done, err := waitTask(ctx, client, g.Node, upid)
@@ -239,6 +254,15 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 		last.Incarnation = *ref.Incarnation
 	}
 	return k.record(ref, last)
+}
+
+// notStopped refuses the delete of a guest that runs; cause is Proxmox's own
+// refusal, if it was asked. CONFLICT, not INVALID_REQUEST: the host takes
+// only the former for proof that nothing was deleted.
+func (k *kind) notStopped(cause error) error {
+	return &resourcev2.ResourceOperationError{
+		Err: cause, Code: "CONFLICT", Title: "Not stopped", Message: "Stop the " + k.noun + " before deleting it.",
+	}
 }
 
 // find locates the referenced guest of this kind on its current node. When
