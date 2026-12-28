@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	sdklogs "github.com/omniviewdev/plugin-sdk/pkg/v1/logs"
-
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
@@ -71,7 +69,7 @@ func TestTaskBacklogPagesAndTails(t *testing.T) {
 	}
 	tl := newTaskLog(t, f)
 
-	r, err := tl.stream(context.Background(), sdklogs.LogStreamRequest{TailLines: 2})
+	r, err := tl.stream(context.Background(), streamRequest{TailLines: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +81,7 @@ func TestTaskBacklogPagesAndTails(t *testing.T) {
 		t.Fatalf("pages read from %v", got)
 	}
 
-	r, err = tl.stream(context.Background(), sdklogs.LogStreamRequest{})
+	r, err = tl.stream(context.Background(), streamRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +95,7 @@ func TestTaskFollowEndsAfterTheTaskStops(t *testing.T) {
 	f := &fakeTask{lines: []string{"starting"}}
 	tl := newTaskLog(t, f)
 
-	r, err := tl.stream(context.Background(), sdklogs.LogStreamRequest{Follow: true})
+	r, err := tl.stream(context.Background(), streamRequest{Follow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +147,7 @@ func TestTaskEmptyLogPlaceholderIsDropped(t *testing.T) {
 	f := &fakeTask{lines: []string{"no content"}}
 	tl := newTaskLog(t, f)
 
-	r, err := tl.stream(context.Background(), sdklogs.LogStreamRequest{Follow: true})
+	r, err := tl.stream(context.Background(), streamRequest{Follow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,11 +172,11 @@ func TestTaskEmptyLogPlaceholderIsDropped(t *testing.T) {
 }
 
 func TestTaskSourcesLabelNodeAndUPID(t *testing.T) {
-	src := taskSources(testUPID, nil, sdklogs.LogSessionOptions{})
+	src := taskSources(testUPID)
 	if len(src) != 1 || src[0].ID != testUPID || src[0].Labels[labelNode] != "pve1" || src[0].Labels[labelUPID] != testUPID {
 		t.Fatalf("sources %+v", src)
 	}
-	if src := taskSources("node/pve1", nil, sdklogs.LogSessionOptions{}); len(src) != 0 {
+	if src := taskSources("node/pve1"); len(src) != 0 {
 		t.Fatalf("non-task sources %+v", src)
 	}
 }
@@ -193,16 +191,9 @@ func TestTaskLogForbiddenExplainsRequiredPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := &taskLog{client: client, node: "pve1", upid: testUPID}
-	r, err := log.stream(context.Background(), sdklogs.LogStreamRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(out), "API token needs Sys.Audit on /nodes/pve1") {
-		t.Fatalf("permission message = %q", out)
+	r, err := log.stream(context.Background(), streamRequest{})
+	code, message := failedOpen(t, r, err)
+	if code != "FORBIDDEN" || !strings.Contains(message, "API token needs Sys.Audit on /nodes/pve1") {
+		t.Fatalf("permission error = %s %q", code, message)
 	}
 }

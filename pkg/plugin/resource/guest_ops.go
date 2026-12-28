@@ -32,125 +32,41 @@ const (
 	privGuestAgent = "VM.GuestAgent.Unrestricted (PVE 9) or VM.Monitor (PVE 8)"
 )
 
-// guestAction is one lifecycle action: POST .../status/{id}.
-type guestAction struct {
-	descriptor resourcev2.ActionDescriptor
-	// done is the past-tense verb of the result message: "Started".
-	done string
-	// qemuOnly actions are not offered for containers.
-	qemuOnly bool
-}
-
-var guestActions = []guestAction{
-	{done: "Started", descriptor: resourcev2.ActionDescriptor{
-		ID: "start", ParamsSchema: &resourcev2.Schema{}, Label: "Start", Icon: "LuPlay",
-		Description: "Start the guest.",
-	}},
-	{done: "Shut down", descriptor: resourcev2.ActionDescriptor{
-		ID: "shutdown", ParamsSchema: &resourcev2.Schema{}, Label: "Shutdown", Icon: "LuPower",
-		Description: "Shut the guest down cleanly (ACPI or the guest agent for VMs, the init system for containers).",
-	}},
-	{done: "Rebooted", descriptor: resourcev2.ActionDescriptor{
-		ID: "reboot", ParamsSchema: &resourcev2.Schema{}, Label: "Reboot", Icon: "LuRotateCw",
-		Description: "Reboot the guest cleanly.",
-	}},
-	{done: "Stopped", descriptor: resourcev2.ActionDescriptor{
-		ID: "stop", ParamsSchema: &resourcev2.Schema{}, Label: "Stop", Icon: "LuSquare", Dangerous: true,
-		Description: "Stop the guest immediately, like pulling the power plug. Unsaved guest data is lost.",
-	}},
-	{done: "Suspended", qemuOnly: true, descriptor: resourcev2.ActionDescriptor{
-		ID: "suspend", ParamsSchema: &resourcev2.Schema{}, Label: "Pause", Icon: "LuPause",
-		Description: "Pause the virtual machine's execution in memory.",
-	}},
-	{done: "Resumed", qemuOnly: true, descriptor: resourcev2.ActionDescriptor{
-		ID: "resume", ParamsSchema: &resourcev2.Schema{}, Label: "Resume", Icon: "LuPlay",
-		Description: "Resume a paused virtual machine.",
-	}},
-}
-
-const (
-	actionConfig    = "config"
-	actionMigrate   = "migrate"
-	actionClone     = "clone"
-	actionGuestExec = "guest-exec"
-)
-
-var configAction = resourcev2.ActionDescriptor{
-	ID: actionConfig, Label: "Configuration", Icon: "LuFileText", ParamsSchema: &resourcev2.Schema{},
-	Description: "Read the guest's configuration and its digest.",
-}
-
-var pendingAction = resourcev2.ActionDescriptor{
-	ID: "pending", Label: "Pending configuration", Icon: "LuFileText", ParamsSchema: &resourcev2.Schema{},
-	Description: "Read the VM's current and pending configuration.",
-	Scope:       resourcev2.ActionScopeInstance,
-}
-
-// actions lists the lifecycle actions of this guest kind.
-func (k *kind) actions() []guestAction {
-	out := make([]guestAction, 0, len(guestActions))
-	for _, a := range guestActions {
-		if a.qemuOnly && k.guestType != "qemu" {
-			continue
-		}
-		a.descriptor.Scope = resourcev2.ActionScopeInstance
-		out = append(out, a)
-	}
-	return out
-}
-
-// actionDescriptors declares the lifecycle actions, migrate, clone, the
-// guest agent exec (VMs) and the config read.
-func (k *kind) actionDescriptors() []resourcev2.ActionDescriptor {
-	actions := k.actions()
-	out := make([]resourcev2.ActionDescriptor, 0, len(actions)+4)
-	for _, a := range actions {
-		out = append(out, a.descriptor)
-	}
-	out = append(out, k.migrateAction(), cloneAction)
-	if k.guestType == "qemu" {
-		out = append(out, guestExecAction, pendingAction)
-	}
-	out = append(out, configAction)
-	for i := range out {
-		out[i].Scope = resourcev2.ActionScopeInstance
-	}
-	return out
-}
-
 // action runs a guest action. Lifecycle actions return {message, upid};
 // config returns {config, digest, node}.
 func (k *kind) action(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
 	if request.TypeTarget != nil {
 		return resourcev2.Value{}, resourcev2.NewError("UNSUPPORTED", "Guest actions act on one guest, not on a type.")
 	}
-	id := request.Reference.Address.ID
+	ref := request.Reference
 	switch request.Action {
 	case actionConfig:
-		return k.readConfig(ctx, client, id)
+		return k.readConfig(ctx, client, ref)
+	case actionUpdateConfig:
+		return k.updateConfig(ctx, client, ref, request.Input)
 	case actionMigrate:
-		return k.migrate(ctx, client, id, request.Input)
+		return k.migrate(ctx, client, ref, request.Input)
 	case actionClone:
-		return k.clone(ctx, client, id, request.Input)
+		return k.clone(ctx, client, ref, request.Input)
 	case actionGuestExec:
 		if k.guestType == "qemu" {
-			return k.guestExec(ctx, client, id, request.Input)
+			return k.guestExec(ctx, client, ref, request.Input)
 		}
 	}
-	if request.Action == "pending" && k.guestType == "qemu" {
-		g, err := k.find(ctx, client, id)
+	if request.Action == actionPending && k.guestType == "qemu" {
+		g, err := k.find(ctx, client, ref)
 		if err != nil {
 			return resourcev2.Value{}, err
 		}
 		entries, err := client.VMPending(ctx, g)
 		if err != nil {
-			return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read pending configuration of " + k.noun + " " + id, err: err}
+			return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read pending configuration of " + k.noun + " " + g.ID, err: err}
 		}
 		return resourcev2.ValueFromNative(map[string]any{"entries": entries})
 	}
 	for _, a := range k.actions() {
-		if a.descriptor.ID == request.Action {
-			return k.lifecycle(ctx, client, id, a)
+		if a.id == request.Action {
+			return k.lifecycle(ctx, client, ref, a)
 		}
 	}
 	return resourcev2.Value{}, &resourcev2.ResourceOperationError{
@@ -161,13 +77,13 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 }
 
 // lifecycle runs a status action and waits, bounded, for its task.
-func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, id string, a guestAction) (resourcev2.Value, error) {
-	what := a.descriptor.ID + " " + k.noun + " " + id
-	g, err := k.find(ctx, client, id)
+func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, a guestAction) (resourcev2.Value, error) {
+	what := a.id + " " + k.noun + " " + ref.Address.ID
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
-	upid, err := client.GuestStatusAction(ctx, g, a.descriptor.ID)
+	upid, err := client.GuestStatusAction(ctx, g, a.id)
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privPowerMgmt, what: what, err: err}
 	}
@@ -175,7 +91,7 @@ func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, id string,
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privPowerMgmt, what: what, err: err}
 	}
-	message := a.descriptor.Label + " of " + g.Label() + " is still running."
+	message := a.label + " of " + g.Label() + " is still running."
 	if done {
 		message = a.done + " " + g.Label() + "."
 	}
@@ -183,19 +99,19 @@ func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, id string,
 }
 
 // readConfig is the read-only config action.
-func (k *kind) readConfig(ctx context.Context, client *proxmox.Client, id string) (resourcev2.Value, error) {
-	g, err := k.find(ctx, client, id)
+func (k *kind) readConfig(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (resourcev2.Value, error) {
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
 	config, digest, err := client.GuestConfig(ctx, g)
 	if err != nil {
-		return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + id, err: err}
+		return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + g.ID, err: err}
 	}
 	return resourcev2.ValueFromNative(map[string]any{"config": config, "digest": digest, "node": g.Node})
 }
 
-// mutate applies a config update or deletes the guest.
+// mutate creates or deletes a guest.
 func (k *kind) mutate(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
 	switch request.Operation {
 	case "create":
@@ -204,16 +120,10 @@ func (k *kind) mutate(ctx context.Context, client *proxmox.Client, request resou
 				"Guest creation takes no expected revision.")
 		}
 		return k.create(ctx, client, request)
-	case "update":
-		if request.ExpectedRevision != nil {
-			return resourcev2.Record{}, resourcev2.NewError("INVALID_REQUEST",
-				"Guest updates take the configuration digest in their input, not an expected revision.")
-		}
-		return k.update(ctx, client, request)
 	case "delete":
-		return k.delete(ctx, client, request.Reference)
+		return k.delete(ctx, client, request.Reference, request.ExpectedRevision)
 	default:
-		return resourcev2.Record{}, resourcev2.NewError("UNSUPPORTED", "Guests can only be created, updated or deleted.")
+		return resourcev2.Record{}, resourcev2.NewError("UNSUPPORTED", "Guests can only be created or deleted.")
 	}
 }
 
@@ -260,64 +170,91 @@ func (k *kind) create(ctx context.Context, client *proxmox.Client, request resou
 	if !done {
 		return resourcev2.Record{}, stillRunning("Creation of "+k.noun+" "+id, upid)
 	}
+	// The ID may have been a deleted guest's a moment ago.
+	client.ExpireGuest(id)
 	return k.get(ctx, client, resourcev2.GetRequest{
 		Route: request.Route, Reference: request.Reference, Representation: representationID,
 	})
 }
 
-// update applies the input, an object of config keys to values, to the
-// guest's config and returns the refreshed guest. A null or "" value deletes
-// the key; "digest" is passed through to reject concurrent changes.
-func (k *kind) update(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
-	set, del, digest, err := configChanges(request.Input)
+// updateConfig applies the input, an object of config keys to values, to the
+// guest's config. A null or "" value deletes the key; "digest" is passed
+// through to reject concurrent changes.
+func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, input resourcev2.Value) (resourcev2.Value, error) {
+	set, del, digest, err := configChanges(input)
 	if err != nil {
-		return resourcev2.Record{}, err
+		return resourcev2.Value{}, err
 	}
-	id := request.Reference.Address.ID
-	g, err := k.find(ctx, client, id)
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
-		return resourcev2.Record{}, err
+		return resourcev2.Value{}, err
 	}
 	if len(set) > 0 || len(del) > 0 {
 		if err := client.UpdateGuestConfig(ctx, g, set, del, digest); err != nil {
-			return resourcev2.Record{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + id, err: err}
+			return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + g.ID, err: err}
 		}
 	}
-	return k.get(ctx, client, resourcev2.GetRequest{
-		Route: request.Route, Reference: request.Reference, Representation: representationID,
-	})
+	return resourcev2.ValueFromNative(map[string]any{"message": "Updated the configuration of " + g.Label() + "."})
 }
 
 // delete destroys the guest, its unreferenced disks and its backup,
-// replication and HA entries, and returns its last listing. Proxmox refuses
-// a running guest.
-func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (resourcev2.Record, error) {
-	id := ref.Address.ID
-	what := "delete " + k.noun + " " + id
-	g, err := k.find(ctx, client, id)
+// replication and HA entries, and returns its last listing. A guest that is
+// not stopped is refused.
+func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, expected *string) (resourcev2.Record, error) {
+	what := "delete " + k.noun + " " + ref.Address.ID
+	g, err := k.find(ctx, client, ref)
 	if err != nil {
+		return resourcev2.Record{}, err
+	}
+	if status := guestStatus(g.Raw); status != "stopped" {
+		// CONFLICT, not INVALID_REQUEST: the host takes only the former for
+		// proof that nothing was deleted.
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Not stopped", Message: "Stop the " + k.noun + " before deleting it.",
+		}
+	}
+	if err := k.expectRevision(expected, g.ID, g.Raw); err != nil {
 		return resourcev2.Record{}, err
 	}
 	upid, err := client.DeleteGuest(ctx, g)
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
 	}
-	if _, err := waitTask(ctx, client, g.Node, upid); err != nil {
+	done, err := waitTask(ctx, client, g.Node, upid)
+	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
 	}
-	return record(ref, proxmox.Entry{ID: g.ID, Raw: g.Raw})
+	if !done {
+		return resourcev2.Record{}, stillRunning("Deletion of "+k.noun+" "+g.Label(), upid)
+	}
+	last := proxmox.Entry{ID: g.ID, Raw: g.Raw}
+	if ref.Incarnation != nil {
+		// find verified it.
+		last.Incarnation = *ref.Incarnation
+	}
+	return k.record(ref, last)
 }
 
-// find locates a guest of this kind on its current node.
-func (k *kind) find(ctx context.Context, client *proxmox.Client, id string) (proxmox.GuestRef, error) {
+// find locates the referenced guest of this kind on its current node. When
+// the reference names an incarnation, another guest that has the ID by now
+// is refused. Proxmox takes no such condition with a write, so a guest
+// replaced between this check and the write is not noticed.
+func (k *kind) find(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (proxmox.GuestRef, error) {
+	id := ref.Address.ID
 	if !strings.HasPrefix(id, k.guestType+"/") {
 		return proxmox.GuestRef{}, &proxmox.GuestNotFoundError{ID: id}
 	}
 	g, err := client.FindGuest(ctx, id)
-	if err == nil {
-		trace.SpanFromContext(ctx).SetAttributes(attribute.String("proxmox.node", g.Node))
+	if err != nil {
+		return proxmox.GuestRef{}, err
 	}
-	return g, err
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("proxmox.node", g.Node))
+	if ref.Incarnation != nil {
+		if err := client.VerifyGuest(ctx, g, *ref.Incarnation); err != nil {
+			return proxmox.GuestRef{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + id, err: err}
+		}
+	}
+	return g, nil
 }
 
 // configChanges splits an update input into the keys to set (as Proxmox
@@ -325,6 +262,12 @@ func (k *kind) find(ctx context.Context, client *proxmox.Client, id string) (pro
 func configChanges(input resourcev2.Value) (map[string]string, []string, string, error) {
 	invalid := func(msg string) error {
 		return &resourcev2.ResourceOperationError{Code: "INVALID_INPUT", Title: "Invalid configuration", Message: msg}
+	}
+	invalidKey := func(key, msg string) error {
+		return &resourcev2.ResourceOperationError{
+			Code: "INVALID_INPUT", Title: "Invalid configuration", Message: msg,
+			Fields: map[string]string{"/" + escapePointer(key): msg},
+		}
 	}
 	native, err := resourcev2.NativeFromValue(input)
 	values, isMap := native.(map[string]any)
@@ -338,7 +281,7 @@ func configChanges(input resourcev2.Value) (map[string]string, []string, string,
 		if key == "digest" {
 			s, ok := value.(string)
 			if !ok && value != nil {
-				return nil, nil, "", invalid("digest must be a string.")
+				return nil, nil, "", invalidKey(key, "digest must be a string.")
 			}
 			digest = s
 			continue
@@ -364,14 +307,15 @@ func configChanges(input resourcev2.Value) (map[string]string, []string, string,
 		case bool:
 			set[key] = map[bool]string{true: "1", false: "0"}[v]
 		default:
-			return nil, nil, "", invalid("The value of " + key + " must be a string, number, boolean or null.")
+			return nil, nil, "", invalidKey(key, "The value of "+key+" must be a string, number, boolean or null.")
 		}
 	}
 	return set, del, digest, nil
 }
 
 // waitTask waits for a guest task for at most taskWaitBound. done is false
-// when the bound expired with the task still running.
+// when the bound expired with the task still running. An error that is no
+// failure of the task says that its result is not known.
 func waitTask(ctx context.Context, client *proxmox.Client, node, upid string) (done bool, err error) {
 	taskType := resUPIDType(upid)
 	span := trace.SpanFromContext(ctx)
@@ -392,6 +336,16 @@ func waitTask(ctx context.Context, client *proxmox.Client, node, upid string) (d
 		resLog().Warnw(ctx, "proxmox task failed", append([]any{"node", node, "task_type", taskType, "wait_ms", waited}, resClassFields(err)...)...)
 	default:
 		resLog().Debugw(ctx, "proxmox task finished", "node", node, "task_type", taskType, "wait_ms", waited)
+	}
+	var failed *proxmox.TaskError
+	if err != nil && !errors.As(err, &failed) && !errors.Is(ctx.Err(), context.Canceled) {
+		// Proxmox took the write, so why its task cannot be read is not why
+		// the write failed, if it did. The cause is only logged: the SDK drops
+		// the message of an error that wraps a deadline.
+		err = &resourcev2.ResourceOperationError{
+			Code: "TIMEOUT", Title: "Result not known",
+			Message: "Proxmox started the task " + upid + ", but its result could not be read. Read the object again before another try.",
+		}
 	}
 	return err == nil, err
 }
@@ -422,6 +376,20 @@ func invalidParams(msg string) error {
 	return &resourcev2.ResourceOperationError{Code: "INVALID_INPUT", Title: "Invalid parameters", Message: msg}
 }
 
+// invalidParam is an invalid value of one parameter; the message is also
+// attached to the field the key names.
+func invalidParam(key, msg string) error {
+	return &resourcev2.ResourceOperationError{
+		Code: "INVALID_INPUT", Title: "Invalid parameters", Message: msg,
+		Fields: map[string]string{"/" + escapePointer(key): msg},
+	}
+}
+
+// escapePointer escapes one JSON Pointer reference token (RFC 6901).
+func escapePointer(key string) string {
+	return strings.NewReplacer("~", "~0", "/", "~1").Replace(key)
+}
+
 // actionParams reads an action input as an object; no input is an empty one.
 func actionParams(input resourcev2.Value) (map[string]any, error) {
 	if input.Kind == "" {
@@ -447,16 +415,16 @@ func stringParam(params map[string]any, key string, required bool) (string, erro
 	v, ok := params[key]
 	if !ok || v == nil {
 		if required {
-			return "", invalidParams(key + " is required.")
+			return "", invalidParam(key, key+" is required.")
 		}
 		return "", nil
 	}
 	s, isString := v.(string)
 	if !isString {
-		return "", invalidParams(key + " must be a string.")
+		return "", invalidParam(key, key+" must be a string.")
 	}
 	if required && s == "" {
-		return "", invalidParams(key + " is required.")
+		return "", invalidParam(key, key+" is required.")
 	}
 	return s, nil
 }
@@ -469,7 +437,7 @@ func boolParam(params map[string]any, key string) (bool, error) {
 	}
 	b, isBool := v.(bool)
 	if !isBool {
-		return false, invalidParams(key + " must be a boolean.")
+		return false, invalidParam(key, key+" must be a boolean.")
 	}
 	return b, nil
 }
@@ -493,7 +461,7 @@ func intParam(params map[string]any, key string) (n int64, present bool, err err
 			return int64(n), true, nil
 		}
 	}
-	return 0, false, invalidParams(key + " must be an integer.")
+	return 0, false, invalidParam(key, key+" must be an integer.")
 }
 
 // stringListParam reads an optional list of strings.
@@ -504,13 +472,13 @@ func stringListParam(params map[string]any, key string) ([]string, error) {
 	}
 	list, isList := v.([]any)
 	if !isList {
-		return nil, invalidParams(key + " must be a list of strings.")
+		return nil, invalidParam(key, key+" must be a list of strings.")
 	}
 	out := make([]string, len(list))
 	for i, e := range list {
 		s, isString := e.(string)
 		if !isString {
-			return nil, invalidParams(key + " must be a list of strings.")
+			return nil, invalidParam(key, key+" must be a list of strings.")
 		}
 		out[i] = s
 	}

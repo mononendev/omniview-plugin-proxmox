@@ -83,7 +83,7 @@ var (
 )
 
 func newProvider(configFiles func() ([]string, error)) (*provider, error) {
-	state := &cephState{byConnection: map[string]bool{}}
+	state := &cephState{byConnection: map[string]cephProbe{}}
 	all := append(append([]*kind{}, staticKinds...), cephKinds...)
 	registrations := make([]resourcev2.Registration[proxmox.Client], len(all))
 	for i, k := range all {
@@ -147,26 +147,36 @@ func (p *provider) ResolveSchema(ctx context.Context, request resourcev2.SchemaR
 // around every operation, only reads it.
 type cephState struct {
 	mu           sync.RWMutex
-	byConnection map[string]bool
+	byConnection map[string]cephProbe
 }
 
-func (s *cephState) set(connection string, ceph bool) {
+// cephProbe is what the probe of a client found.
+type cephProbe struct {
+	client *proxmox.Client
+	ceph   bool
+}
+
+func (s *cephState) set(connection string, probe cephProbe) {
 	s.mu.Lock()
-	s.byConnection[connection] = ceph
+	s.byConnection[connection] = probe
 	s.mu.Unlock()
 }
 
-func (s *cephState) forget(connection string) {
+// forget drops what the client found. The teardown of a start that came to
+// nothing can come after the next start of the connection, whose probe stays.
+func (s *cephState) forget(connection string, client *proxmox.Client) {
 	s.mu.Lock()
-	delete(s.byConnection, connection)
+	if s.byConnection[connection].client == client {
+		delete(s.byConnection, connection)
+	}
 	s.mu.Unlock()
 }
 
 func (s *cephState) get(connection string) (ceph, probed bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	ceph, probed = s.byConnection[connection]
-	return ceph, probed
+	probe, probed := s.byConnection[connection]
+	return probe.ceph, probed
 }
 
 // catalog lists the static kinds, plus the Ceph kinds when the connection

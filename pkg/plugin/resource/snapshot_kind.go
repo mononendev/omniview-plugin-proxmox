@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -29,13 +30,6 @@ var snapshotName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{1,39}$`)
 
 const actionRollback = "rollback"
 
-var rollbackAction = resourcev2.ActionDescriptor{
-	ID: actionRollback, Label: "Rollback", Icon: "LuHistory", Dangerous: true,
-	Scope:        resourcev2.ActionScopeInstance,
-	Description:  "Reset the guest to this snapshot. Changes made since the snapshot are lost.",
-	ParamsSchema: &resourcev2.Schema{},
-}
-
 // snapshotKind serves the snapshots of every guest, identified as
 // <type>/<vmid>/<name>. Listing reads each guest, so it is never watched.
 func snapshotKind() *kind {
@@ -49,7 +43,7 @@ func snapshotKind() *kind {
 	k.getter = k.getSnapshot
 	k.writes = &kindWrites{
 		operations:  []resourcev2.Operation{resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete},
-		descriptors: func() []resourcev2.ActionDescriptor { return []resourcev2.ActionDescriptor{rollbackAction} },
+		descriptors: func() []sdkaction.Descriptor { return []sdkaction.Descriptor{rollbackAction} },
 		action:      k.observeAction(k.snapshotAction),
 		mutate:      k.observeMutate(k.snapshotMutate),
 	}
@@ -138,7 +132,8 @@ func guestSnapshots(ctx context.Context, client *proxmox.Client, g proxmox.Guest
 	out := make([]proxmox.Entry, 0, len(raws))
 	for _, raw := range raws {
 		var head struct {
-			Name string `json:"name"`
+			Name     string      `json:"name"`
+			SnapTime json.Number `json:"snaptime"`
 		}
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, fmt.Errorf("decode snapshot of %s: %w", g.ID, err)
@@ -151,7 +146,8 @@ func guestSnapshots(ctx context.Context, client *proxmox.Client, g proxmox.Guest
 		if err != nil {
 			return nil, fmt.Errorf("encode snapshot %s of %s: %w", head.Name, g.ID, err)
 		}
-		out = append(out, proxmox.Entry{ID: g.ID + "/" + head.Name, Raw: body})
+		// The time it was taken tells it from a deleted snapshot of the same name.
+		out = append(out, proxmox.Entry{ID: g.ID + "/" + head.Name, Raw: body, Incarnation: head.SnapTime.String()})
 	}
 	return out, nil
 }
@@ -218,6 +214,21 @@ func (k *kind) findSnapshotGuest(ctx context.Context, client *proxmox.Client, gu
 	return g, err
 }
 
+// currentSnapshot reads the snapshot a write is about, and refuses one that
+// was taken anew under the same name.
+func (k *kind) currentSnapshot(
+	ctx context.Context, client *proxmox.Client, route resourcev2.AccessRoute, ref resourcev2.ResourceReference,
+) (resourcev2.Record, error) {
+	rec, err := k.get(ctx, client, resourcev2.GetRequest{Route: route, Reference: ref, Representation: representationID})
+	if err != nil {
+		return resourcev2.Record{}, err
+	}
+	if !sameIncarnation(ref.Incarnation, rec.Reference.Incarnation) {
+		return resourcev2.Record{}, k.replaced(ref.Address.ID)
+	}
+	return rec, nil
+}
+
 // snapshotAction rolls the guest back to the snapshot.
 func (k *kind) snapshotAction(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
 	if request.TypeTarget != nil || request.Action != actionRollback {
@@ -227,7 +238,7 @@ func (k *kind) snapshotAction(ctx context.Context, client *proxmox.Client, reque
 		}
 	}
 	id := request.Reference.Address.ID
-	if _, err := k.get(ctx, client, resourcev2.GetRequest{Route: request.Route, Reference: request.Reference, Representation: representationID}); err != nil {
+	if _, err := k.currentSnapshot(ctx, client, request.Route, request.Reference); err != nil {
 		return resourcev2.Value{}, err
 	}
 	g, name, err := k.snapshotGuest(ctx, client, id)
@@ -252,11 +263,11 @@ func (k *kind) snapshotAction(ctx context.Context, client *proxmox.Client, reque
 
 // snapshotMutate takes or deletes a snapshot.
 func (k *kind) snapshotMutate(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
-	if request.ExpectedRevision != nil {
-		return resourcev2.Record{}, resourcev2.NewError("INVALID_REQUEST", "Snapshots take no expected revision.")
-	}
 	switch request.Operation {
 	case "create":
+		if request.ExpectedRevision != nil {
+			return resourcev2.Record{}, resourcev2.NewError("INVALID_REQUEST", "Snapshot creation takes no expected revision.")
+		}
 		return k.createSnapshot(ctx, client, request)
 	case "delete":
 		return k.deleteSnapshot(ctx, client, request)
@@ -309,9 +320,12 @@ func (k *kind) createSnapshot(ctx context.Context, client *proxmox.Client, reque
 }
 
 func (k *kind) deleteSnapshot(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
-	rec, err := k.get(ctx, client, resourcev2.GetRequest{Route: request.Route, Reference: request.Reference, Representation: representationID})
+	rec, err := k.currentSnapshot(ctx, client, request.Route, request.Reference)
 	if err != nil {
 		return resourcev2.Record{}, err
+	}
+	if want := request.ExpectedRevision; want != nil && *want != *rec.SourceRevision {
+		return resourcev2.Record{}, k.changed(request.Reference.Address.ID)
 	}
 	g, name, err := k.snapshotGuest(ctx, client, request.Reference.Address.ID)
 	if err != nil {
@@ -322,8 +336,12 @@ func (k *kind) deleteSnapshot(ctx context.Context, client *proxmox.Client, reque
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}
-	if _, err := waitTask(ctx, client, g.Node, upid); err != nil {
+	done, err := waitTask(ctx, client, g.Node, upid)
+	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
+	}
+	if !done {
+		return resourcev2.Record{}, stillRunning("Deletion of snapshot "+name+" of "+g.Label(), upid)
 	}
 	return rec, nil
 }

@@ -13,7 +13,7 @@ import (
 
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 	"github.com/omniviewdev/plugin-sdk/pkg/types"
-	sdklogs "github.com/omniviewdev/plugin-sdk/pkg/v1/logs"
+	logsv2 "github.com/omniviewdev/plugin-sdk/pkg/v2/logs"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
@@ -25,24 +25,35 @@ const taskPageSize = 500
 // raises a Warn; fewer are Debug only.
 const taskWarnAfter = 5
 
+// resolveTask resolves the single source of a task: its log, by UPID.
+func resolveTask(_ *types.PluginContext, req logsv2.ResolveRequest) (*logsv2.ResolveResult, error) {
+	return &logsv2.ResolveResult{Sources: taskSources(req.Origin.ResourceID)}, nil
+}
+
 // taskSources builds the single source of a task: its log, by UPID.
-func taskSources(resourceID string, _ *resourcev2.Value, _ sdklogs.LogSessionOptions) []sdklogs.LogSource {
+func taskSources(resourceID string) []logsv2.LogSource {
 	node, ok := proxmox.TaskNode(resourceID)
 	if !ok {
 		logger().Debugw(context.Background(), "log source not supported", "kind", keyTask, "reason", "invalid_upid")
 		return nil
 	}
-	return []sdklogs.LogSource{{
-		ID:     resourceID,
-		Labels: map[string]string{labelNode: node, labelUPID: resourceID},
+	return []logsv2.LogSource{{
+		ID:       resourceID,
+		Kind:     kindTask,
+		Label:    "Task " + resourceID,
+		Labels:   map[string]string{labelNode: node, labelUPID: resourceID},
+		Default:  true,
+		Instance: resourceID,
 	}}
 }
 
-// taskHandler opens the log of the task taskSources labelled.
-func taskHandler(ctx *types.PluginContext, req sdklogs.LogStreamRequest) (io.ReadCloser, error) {
-	node, upid := req.Labels[labelNode], req.Labels[labelUPID]
+// openTask opens the log of the task taskSources labelled. Task lines have no
+// timestamps, so a resume point means nothing and is ignored.
+func openTask(ctx *types.PluginContext, open logsv2.OpenRequest) (io.ReadCloser, error) {
+	req := streamRequest{Follow: open.Follow, TailLines: open.TailLines}
+	node, upid := open.Source.Labels[labelNode], open.Source.Labels[labelUPID]
 	if node == "" || upid == "" {
-		return nil, fmt.Errorf("log source %q is not a task", req.SourceID)
+		return nil, resourcev2.NewError("INVALID_REQUEST", "The log source is not a task.")
 	}
 	client, err := proxmox.ClientForConnection(ctx.Connection)
 	if err != nil {
@@ -64,7 +75,7 @@ type taskLog struct {
 // stream delivers the last TailLines lines (all when 0) and, with Follow,
 // the new lines until the task has stopped and its log has no more; the
 // followed reader then stays open, without lines, until ctx ends.
-func (t *taskLog) stream(ctx context.Context, req sdklogs.LogStreamRequest) (io.ReadCloser, error) {
+func (t *taskLog) stream(ctx context.Context, req streamRequest) (io.ReadCloser, error) {
 	openCtx, span := proxmox.Tracer().Start(ctx, "proxmox.logs.task.open", trace.WithAttributes(
 		attribute.String("proxmox.node", t.node),
 		attribute.Bool("follow", req.Follow),
@@ -80,9 +91,7 @@ func (t *taskLog) stream(ctx context.Context, req sdklogs.LogStreamRequest) (io.
 			return nil, err
 		}
 		logger().Warnw(ctx, "task log not readable", append([]any{"node", t.node}, errFields(err)...)...)
-		return pipe(ctx, req.Follow, func(w *lineWriter) {
-			w.message(time.Now(), t.describe(err))
-		}), nil
+		return nil, classified(err, t.describe(err))
 	}
 	return pipe(ctx, req.Follow, func(w *lineWriter) {
 		if !w.lines(backlog) || !req.Follow {

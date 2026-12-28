@@ -66,8 +66,7 @@ func consoleServer(t *testing.T, ticketReply string, handshake chan<- string) *C
 			if r.Header.Get("Authorization") != "" {
 				t.Errorf("%s %s sent the API token", r.Method, r.URL.Path)
 			}
-			switch {
-			case r.URL.Path == "/api2/json/access/ticket":
+			if r.URL.Path == "/api2/json/access/ticket" {
 				if r.Method != http.MethodPost || r.PostFormValue("username") != "root@pam" || r.PostFormValue("password") != "hunter2" {
 					http.Error(w, "authentication failure", http.StatusUnauthorized)
 					return
@@ -116,7 +115,7 @@ func TestOpenTerminalUsesConsoleTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer func() { _ = term.Close() }()
 	if got := <-handshake; got != "root@pam:PVEVNC:vt\n" {
 		t.Fatalf("handshake = %q", got)
 	}

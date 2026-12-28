@@ -2,14 +2,102 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/ui-next]
   pull_request:
+    branches: [main, feature/ui-next]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  GOWORK: "off"
+  GOFLAGS: ""
+  GOTOOLCHAIN: local
+  GOLANGCI_LINT_VERSION: v2.15.0
+  GOLANGCI_LINT_SHA256: 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+
 jobs:
-  build:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      # The plugin ships for Windows too: build the binary the way `make package` does.
+      - name: Build for Windows
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /dev/null ./pkg
+
+      - name: Install golangci-lint
+        run: |
+          set -euo pipefail
+          archive="golangci-lint-${GOLANGCI_LINT_VERSION#v}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/golangci/golangci-lint/releases/download/${GOLANGCI_LINT_VERSION}/${archive}"
+          echo "${GOLANGCI_LINT_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" --strip-components=1 "${archive%.tar.gz}/golangci-lint"
+
+      # On a pull request only the lines it touches are reported; a push lints everything.
+      - name: Lint
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE_REF" ]; then
+            git fetch --no-tags origin "$BASE_REF"
+            "$RUNNER_TEMP/bin/golangci-lint" run --no-config --new-from-rev="origin/$BASE_REF" ./...
+          else
+            "$RUNNER_TEMP/bin/golangci-lint" run --no-config ./...
+          fi
+
+  ui:
+    name: UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.14.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.0
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Test
+        run: pnpm --dir ui test
+
+      - name: Build
+        run: pnpm --dir ui build
+
+  # `ov plugin pack` reads ui/dist/ui-facts.json, which only omniviewBundleV1() writes.
+  package:
+    name: Package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,12 +112,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26.13.0
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
-
-      - name: Test
-        run: make init test
 
       # Same target the release uses, so packaging breaks here first.
       - name: Build and package

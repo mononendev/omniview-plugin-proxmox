@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +58,10 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.paths <- r.Method + " " + r.URL.Path
 	switch {
+	case r.URL.Path == "/api2/json/cluster/resources":
+		_, _ = io.WriteString(w, `{"data":[{"id":"qemu/100","type":"qemu","vmid":100,"node":"pve2","status":"running"}]}`)
+	case r.URL.Path == "/api2/json/nodes/pve2/qemu/100/config":
+		_, _ = io.WriteString(w, `{"data":{"smbios1":"uuid=aaaa"}}`)
 	case strings.HasSuffix(r.URL.Path, "/termproxy"):
 		if f.termproxy != nil {
 			f.termproxy(w, r)
@@ -72,7 +78,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		_, hello, err := conn.Read(ctx)
 		if err != nil || string(hello) != "root@pam!omni:PVEVNC:tk\n" {
 			f.t.Errorf("first message = %q, %v; want the user:ticket handshake", hello, err)
-			conn.CloseNow()
+			_ = conn.CloseNow()
 			return
 		}
 		_ = conn.Write(ctx, websocket.MessageBinary, []byte("OK"))
@@ -97,7 +103,7 @@ func startSession(t *testing.T, handler sdkexec.TTYHandlerFunc, opts sdkexec.Ses
 	if err != nil {
 		t.Skipf("no pty: %v", err)
 	}
-	t.Cleanup(func() { term.Close() })
+	t.Cleanup(func() { _ = term.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	s := &session{
@@ -285,6 +291,79 @@ func TestShellInvalidResourceReportedOnStopCh(t *testing.T) {
 	}
 }
 
+// guestReference is all the host sends for a shell opened from a page: no
+// resource data, so the guest's node must be looked up.
+func guestReference(id, incarnation string) *resourcev2.ResourceReference {
+	return &resourcev2.ResourceReference{Address: resourcev2.ResourceAddress{
+		Provider: pluginID, Authority: "a", Type: keyVM, Scope: []resourcev2.ScopeEntry{}, ID: id,
+	}, Incarnation: &incarnation}
+}
+
+func TestShellFromReferenceOpensOnTheGuestsCurrentNode(t *testing.T) {
+	f := &fakePVE{t: t, ws: func(ctx context.Context, conn *websocket.Conn) {
+		_ = conn.Write(ctx, websocket.MessageBinary, []byte("login:"))
+		<-ctx.Done()
+	}}
+	s := startSession(t, handlerFor(t, keyVM, f.clients()), sdkexec.SessionOptions{
+		Reference: guestReference("qemu/100", "aaaa"), Params: map[string]string{ParamSerial: "serial0"},
+	})
+	output := make(chan string, 1)
+	go func() {
+		got := make([]byte, 6)
+		_, _ = io.ReadFull(s.master, got)
+		output <- string(got)
+	}()
+	select {
+	case got := <-output:
+		if got != "login:" {
+			t.Fatalf("console output %q", got)
+		}
+	case err := <-s.stopCh:
+		t.Fatalf("session stopped: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no console output")
+	}
+	for _, want := range []string{
+		"GET /api2/json/cluster/resources", "GET /api2/json/nodes/pve2/qemu/100/config",
+		"POST /api2/json/nodes/pve2/qemu/100/termproxy", "GET /api2/json/nodes/pve2/qemu/100/vncwebsocket",
+	} {
+		if path := <-f.paths; path != want {
+			t.Fatalf("requested %s, want %s", path, want)
+		}
+	}
+}
+
+// The host refuses a shell whose parameters are not exactly the selectors its
+// handler declares. The UI (ui/src/shell.ts, shellParams) sends `serial` for a
+// virtual machine and nothing for the others.
+func TestHandlersDeclareTheParametersTheUISends(t *testing.T) {
+	want := map[string][]string{keyNode: nil, keyContainer: nil, keyVM: {ParamSerial}}
+	for _, h := range handlers(nil) {
+		if got := slices.Collect(maps.Keys(h.TargetBuilder.Selectors)); !slices.Equal(got, want[h.Resource]) {
+			t.Errorf("%s declares %v, want %v", h.Resource, got, want[h.Resource])
+		}
+	}
+}
+
+func TestShellFromReferenceRefusesAnotherGuest(t *testing.T) {
+	for title, ref := range map[string]*resourcev2.ResourceReference{
+		"Guest replaced":   guestReference("qemu/100", "bbbb"),
+		"Guest not found":  guestReference("qemu/999", "aaaa"),
+		"Invalid resource": guestReference("lxc/100", "aaaa"),
+	} {
+		f := &fakePVE{t: t}
+		s := startSession(t, handlerFor(t, keyVM, f.clients()), sdkexec.SessionOptions{Reference: ref})
+		if execErr := stoppedWithExecError(t, s); execErr.Title != title || execErr.Retryable {
+			t.Errorf("%s: ExecError = %+v", title, execErr)
+		}
+		for len(f.paths) > 0 {
+			if path := <-f.paths; strings.Contains(path, "termproxy") {
+				t.Errorf("%s: opened a console", title)
+			}
+		}
+	}
+}
+
 func TestShellPermissionDenied(t *testing.T) {
 	f := &fakePVE{t: t, termproxy: func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "Permission check failed (/nodes/ares, Sys.Console)", http.StatusForbidden)
@@ -335,6 +414,10 @@ func TestTargets(t *testing.T) {
 		{"node from id", nodeTarget, sdkexec.SessionOptions{ResourceData: body(map[string]any{"id": "node/ares"})},
 			proxmox.TermTarget{Node: "ares"}, false},
 		{"node missing", nodeTarget, sdkexec.SessionOptions{ResourceData: body(map[string]any{})}, proxmox.TermTarget{}, true},
+		{"node from reference", nodeTarget, sdkexec.SessionOptions{Reference: guestReference("node/ares", "node/ares")},
+			proxmox.TermTarget{Node: "ares"}, false},
+		{"guest as a node reference", nodeTarget, sdkexec.SessionOptions{Reference: guestReference("qemu/100", "aaaa")},
+			proxmox.TermTarget{}, true},
 		{"lxc vmid from id", guestTarget(guestLXC),
 			sdkexec.SessionOptions{ResourceData: body(map[string]any{"id": "lxc/1000", "omniview": map[string]any{"node": "apollo"}})},
 			proxmox.TermTarget{Node: "apollo", GuestType: "lxc", VMID: 1000}, false},

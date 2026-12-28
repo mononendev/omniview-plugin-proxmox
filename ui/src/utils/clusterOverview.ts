@@ -1,6 +1,6 @@
 import { RESOURCE_KEYS } from '../constants';
 import { type Capacity, type ClusterSummary, isTemplate, num, summarizeCluster } from './clusterSummary';
-import type { ProxmoxObject } from './columns';
+import { formatPercent, type ProxmoxObject } from './format';
 
 /** Guests of one type by state; `other` is paused, suspended, unknown and the like. Templates are not guests here. */
 export type GuestBreakdown = { running: number; stopped: number; other: number; templates: number };
@@ -208,7 +208,7 @@ export function analyzeCluster(
     if (s.fraction === undefined || s.fraction < STORAGE_WARNING) continue;
     issues.push({
       severity: s.fraction >= STORAGE_CRITICAL ? 'danger' : 'warning',
-      message: `${s.label} is ${Math.round(s.fraction * 100)} % full`,
+      message: `${s.label} is ${formatPercent(s.fraction)} full`,
     });
   }
   const unavailable = storageEntries.filter((s) => !s.available && (s.node === undefined || online.has(s.node)));

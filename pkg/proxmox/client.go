@@ -39,6 +39,10 @@ const (
 type Entry struct {
 	ID  string
 	Raw json.RawMessage
+	// Incarnation tells the object from an earlier one that had the same ID.
+	// It is empty when Proxmox reports nothing that does, or when that could
+	// not be read.
+	Incarnation string
 }
 
 // ClusterResource is one /cluster/resources entry; Type routes it to a kind.
@@ -91,7 +95,7 @@ type Client struct {
 	console consoleLogin
 	http    *http.Client
 	ceph    cephRoute
-	storage guestStorageCache
+	storage guestDetailCache
 }
 
 // NewClient builds a client for cluster. The token secret lives only in the
@@ -286,7 +290,7 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), me
 	if err != nil {
 		return 0, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	status = resp.StatusCode
 	counted := &countingReader{r: resp.Body}
 	defer func() { respBytes = counted.n }()

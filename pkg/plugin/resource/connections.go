@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,11 +86,15 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				return finish(err, false)
 			}
 			span.AddEvent("ceph_probe", trace.WithAttributes(attribute.Bool("proxmox.ceph.present", hasCeph)))
-			ceph.set(conn.ID, hasCeph)
+			// A start that is over records nothing: the next one may have.
+			if err := ctx.Err(); err != nil {
+				return finish(err, false)
+			}
+			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph})
 			return finish(nil, hasCeph)
 		},
-		OnStop: func(_ context.Context, conn types.Connection, _ *proxmox.Client) error {
-			ceph.forget(conn.ID)
+		OnStop: func(_ context.Context, conn types.Connection, client *proxmox.Client) error {
+			ceph.forget(conn.ID, client)
 			return nil
 		},
 	}
@@ -132,6 +137,12 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 			conn, err := types.NewConnection(types.ConnectionOpts{
 				ID:   c.ID,
 				Name: c.Name,
+				// The UI shows these on the connection cards; the secret is not among them.
+				Labels: map[string]any{
+					"url":        c.URL,
+					"token_id":   c.TokenID,
+					"tls_verify": strconv.FormatBool(!c.InsecureSkipVerify),
+				},
 				Data: map[string]any{
 					dataURL:        c.URL,
 					dataTokenID:    c.TokenID,

@@ -2,12 +2,18 @@ package resource
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -46,7 +52,7 @@ type kind struct {
 // kindWrites are the write operations of a kind and their callbacks.
 type kindWrites struct {
 	operations  []resourcev2.Operation
-	descriptors func() []resourcev2.ActionDescriptor
+	descriptors func() []sdkaction.Descriptor
 	action      func(context.Context, *proxmox.Client, resourcev2.ActionRequest) (resourcev2.Value, error)
 	mutate      func(context.Context, *proxmox.Client, resourcev2.MutationRequest) (resourcev2.Record, error)
 }
@@ -89,7 +95,7 @@ func guestKind(typ, label, noun, guestType string) *kind {
 	k.writes = &kindWrites{
 		operations: []resourcev2.Operation{
 			resourcev2.OperationAction, resourcev2.OperationCreate,
-			resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
+			resourcev2.OperationDelete,
 		},
 		descriptors: k.actionDescriptors,
 		action:      k.observeAction(k.action),
@@ -177,7 +183,7 @@ func (k *kind) get(ctx context.Context, client *proxmox.Client, request resource
 		case err != nil:
 			return resourcev2.Record{}, err
 		}
-		return record(request.Reference, e)
+		return k.record(request.Reference, e)
 	}
 	entries, err := k.fetch(ctx, client)
 	if err != nil {
@@ -185,7 +191,7 @@ func (k *kind) get(ctx context.Context, client *proxmox.Client, request resource
 	}
 	for _, e := range entries {
 		if e.ID == id {
-			return record(request.Reference, e)
+			return k.record(request.Reference, e)
 		}
 	}
 	return resourcev2.Record{}, k.notFound(id)
@@ -223,7 +229,7 @@ func (k *kind) enumerate(
 	target := request.Target
 	records := make([]resourcev2.Record, 0, end-start)
 	for _, e := range entries[start:end] {
-		rec, err := record(reference(target.Provider, target.Authority, target.Type, e.ID), e)
+		rec, err := k.record(reference(target.Provider, target.Authority, target.Type, e.ID), e)
 		if err != nil {
 			return resourcev2.SourcePage{}, err
 		}
@@ -249,8 +255,73 @@ func reference(provider, authority, typ, id string) resourcev2.ResourceReference
 	}}
 }
 
-// record wraps a native entry, keeping its integers exact.
-func record(ref resourcev2.ResourceReference, e proxmox.Entry) (resourcev2.Record, error) {
+// incarnation is the entry's incarnation in references. The host offers
+// actions, delete and a shell only on an object that has one, so a kind with
+// nothing native to tell a recreated object by uses the ID. A guest whose
+// config was never read has none: it is not known which guest it is.
+func (k *kind) incarnation(e proxmox.Entry) *string {
+	switch {
+	case e.Incarnation != "":
+		return &e.Incarnation
+	case k.guestType != "":
+		return nil
+	default:
+		return &e.ID
+	}
+}
+
+// sameIncarnation says whether an object of incarnation got is the one a
+// request meant; a request that names none means whichever has the ID.
+func sameIncarnation(requested, got *string) bool {
+	return requested == nil || got != nil && *requested == *got
+}
+
+// revision names the state of a native entry. Proxmox has none of its own, so
+// it is a digest of the entry without refsField, which the plugin adds. The
+// usage of a running guest changes it at each poll; that of a stopped one, the
+// only kind that can be deleted, is constant.
+func revision(raw json.RawMessage) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", err
+	}
+	delete(fields, refsField)
+	native, err := json.Marshal(fields)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(native)
+	return hex.EncodeToString(sum[:16]), nil
+}
+
+// expectRevision refuses a write that was meant for another state of the
+// object than the one read now. A nil expected means any.
+func (k *kind) expectRevision(expected *string, id string, raw json.RawMessage) error {
+	if expected == nil {
+		return nil
+	}
+	current, err := revision(raw)
+	if err != nil {
+		return err
+	}
+	if current != *expected {
+		return k.changed(id)
+	}
+	return nil
+}
+
+func (k *kind) changed(id string) error {
+	return &resourcev2.ResourceOperationError{
+		Code: "CONFLICT", Title: "Changed",
+		Message: "The " + k.noun + " " + id + " changed since it was read. Nothing was done.",
+	}
+}
+
+// record wraps a native entry, keeping its integers exact. The reference
+// gets the entry's own incarnation, whatever the request named. The host
+// deletes only an object that has a revision, so the kinds with writes do.
+func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resourcev2.Record, error) {
+	ref.Incarnation = k.incarnation(e)
 	body, err := resourcev2.JSONToValue(e.Raw)
 	if err != nil {
 		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
@@ -258,12 +329,20 @@ func record(ref resourcev2.ResourceReference, e proxmox.Entry) (resourcev2.Recor
 			Message: "The Proxmox API returned an object that is not a JSON object: " + e.ID + ".",
 		}
 	}
-	return resourcev2.Record{
+	rec := resourcev2.Record{
 		Reference:      ref,
 		Body:           body,
 		Representation: nativeRepresentation(),
 		Coverage:       resourcev2.Coverage{Kind: "complete"},
-	}, nil
+	}
+	if k.writes != nil {
+		current, err := revision(e.Raw)
+		if err != nil {
+			return resourcev2.Record{}, err
+		}
+		rec.SourceRevision = &current
+	}
+	return rec, nil
 }
 
 func (k *kind) notFound(id string) error {
@@ -271,6 +350,15 @@ func (k *kind) notFound(id string) error {
 		Code:    "NOT_FOUND",
 		Title:   "Not found",
 		Message: "No " + k.noun + " with ID " + id + " exists in this cluster.",
+	}
+}
+
+// replaced refuses a request for an object whose ID another one has now.
+func (k *kind) replaced(id string) *resourcev2.ResourceOperationError {
+	return &resourcev2.ResourceOperationError{
+		Code:    "CONFLICT",
+		Title:   "Replaced",
+		Message: "The " + k.noun + " " + id + " was replaced by another one with the same ID. Nothing was done.",
 	}
 }
 
@@ -286,6 +374,7 @@ func (k *kind) ClassifyError(err error) error {
 		apiErr      *proxmox.APIError
 		taskErr     *proxmox.TaskError
 		notFoundErr *proxmox.GuestNotFoundError
+		replacedErr *proxmox.GuestReplacedError
 	)
 	isWrite := errors.As(err, &writeErr)
 	switch {
@@ -293,6 +382,10 @@ func (k *kind) ClassifyError(err error) error {
 		notFound := k.notFound(notFoundErr.ID).(*resourcev2.ResourceOperationError)
 		notFound.Err = err
 		return notFound
+	case errors.As(err, &replacedErr):
+		replaced := k.replaced(replacedErr.ID)
+		replaced.Err = err
+		return replaced
 	case isWrite && proxmox.IsStatus(err, http.StatusForbidden):
 		suggestion := "Grant the token PVEVMAdmin on /vms (or the guest's path)."
 		if writeErr.privilege == privAudit {
@@ -305,7 +398,8 @@ func (k *kind) ClassifyError(err error) error {
 		}
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:
 		return &resourcev2.ResourceOperationError{
-			Err: err, Code: "INVALID_INPUT", Title: "Rejected by Proxmox", Message: invalidMessage(apiErr),
+			Err: err, Code: "INVALID_INPUT", Title: "Rejected by Proxmox",
+			Message: invalidMessage(apiErr), Fields: invalidFields(apiErr),
 		}
 	case errors.As(err, &taskErr):
 		what := "The Proxmox task"
@@ -342,19 +436,59 @@ func (k *kind) ClassifyError(err error) error {
 	}
 }
 
-// invalidMessage renders a 400 response: a first line with Proxmox's reason
-// (no "word: " pair in it), then one "param: reason" line per parameter
-// error, sorted by parameter, for the UI to attach to its fields.
+// invalidMessage renders a 400 response as one line: Proxmox's reason, first
+// line only. The per-parameter errors go to invalidFields.
 func invalidMessage(e *proxmox.APIError) string {
-	msg := "Proxmox rejected the request (" + strings.TrimSuffix(e.Reason, ".") + ")"
+	reason, _, _ := strings.Cut(strings.TrimSpace(e.Reason), "\n")
+	return "Proxmox rejected the request (" + strings.TrimSuffix(strings.TrimSpace(reason), ".") + ")"
+}
+
+// Bounds of ResourceOperationError.Fields.
+const (
+	maxErrorFields     = 32
+	maxErrorFieldKey   = 256
+	maxErrorFieldValue = 200
+)
+
+// invalidFields maps each Proxmox parameter error to a JSON Pointer into the
+// action params, sorted by parameter, within the bounds of the wire.
+func invalidFields(e *proxmox.APIError) map[string]string {
 	keys := make([]string, 0, len(e.Errors))
 	for k := range e.Errors {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	fields := map[string]string{}
 	for _, k := range keys {
-		reason := strings.Join(strings.Fields(strings.ReplaceAll(e.Errors[k], ";", ",")), " ")
-		msg += "\n" + k + ": " + reason
+		if len(fields) == maxErrorFields {
+			break
+		}
+		pointer := "/" + escapePointer(k)
+		reason := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, strings.ReplaceAll(e.Errors[k], ";", ","))
+		reason = strings.Join(strings.Fields(reason), " ")
+		if reason == "" || len(pointer) > maxErrorFieldKey || !utf8.ValidString(pointer) {
+			continue
+		}
+		fields[pointer] = cutUTF8(strings.ToValidUTF8(reason, ""), maxErrorFieldValue)
 	}
-	return msg
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+// cutUTF8 cuts s to at most n bytes on a rune boundary.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

@@ -70,7 +70,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26.13.0
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
 
@@ -114,7 +114,7 @@ jobs:
           publisher-slug: mononen
           plugin-id: proxmox
           version: ${{ steps.version.outputs.value }}
-          min-ide-version: "0.36.0"
+          min-ide-version: "0.37.0"
           changelog-file: docs/releases/${{ steps.version.outputs.value }}.md
           artifact-path: dist/
           architectures: ${{ steps.version.outputs.platforms }}
