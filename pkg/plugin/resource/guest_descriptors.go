@@ -1,8 +1,6 @@
 package resource
 
 import (
-	"encoding/json"
-
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 )
 
@@ -271,13 +269,4 @@ var rollbackAction = sdkaction.Descriptor{
 		Message: "Resets the guest to this snapshot. Changes made since the snapshot are lost.",
 	},
 	ParamsSchema: noParams(),
-}
-
-// guestStatus reads the status of a guest body.
-func guestStatus(raw json.RawMessage) (status string) {
-	var head struct {
-		Status string `json:"status"`
-	}
-	_ = json.Unmarshal(raw, &head)
-	return head.Status
 }

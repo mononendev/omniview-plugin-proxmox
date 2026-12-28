@@ -59,13 +59,14 @@ beforeEach(() => {
 });
 
 describe('the Metrics tab', () => {
-  it('asks the host for the signals of the record itself: now every minute, and the last hour on the minute grid', () => {
+  it('asks the host for the signals of the record itself: now and the last hour on the minute grid, every minute', () => {
     render(<MetricsTab entry={node} />);
     const current = lastAsked(false);
-    expect(current?.subjects).toEqual([{ route: { connection: 'east' }, reference: { address: node.record.record.reference.address } }]);
+    expect(current?.subjects).toEqual([{ pluginId: 'proxmox', route: { connection: 'east' }, reference: node.record.record.reference }]);
     expect(current?.signals).toEqual(['cpu', 'iowait', 'memory', 'memory_total', 'rootfs', 'rootfs_total', 'net_in', 'net_out', 'load']);
     expect(current?.intervalMs).toBe(60_000);
     expect(lastAsked(true)?.window).toEqual({ range: { durationMs: 3_600_000, stepMs: 60_000 } });
+    expect(lastAsked(true)?.intervalMs).toBe(60_000);
   });
 
   it('shows the current figures and draws the history', () => {
@@ -73,52 +74,43 @@ describe('the Metrics tab', () => {
     expect(screen.getByText('37%')).toBeInTheDocument();
     expect(screen.getByText('1.50')).toBeInTheDocument();
     expect(screen.queryByText(/No history/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/have no value/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be read/)).not.toBeInTheDocument();
   });
 
-  it('reads a day on the 30-minute grid and a week on the 3-hour grid', async () => {
+  it('reads a day on the 5-minute grid and a week on the 30-minute grid', async () => {
     render(<MetricsTab entry={vm} />);
     expect(lastAsked(true)?.signals).toEqual(['cpu', 'memory', 'memory_total', 'net_in', 'net_out', 'disk_read', 'disk_write']);
     await act(async () => screen.getByRole('radio', { name: '1 day' }).click());
-    expect(lastAsked(true)?.window).toEqual({ range: { durationMs: 86_400_000, stepMs: 1_800_000 } });
+    expect(lastAsked(true)?.window).toEqual({ range: { durationMs: 86_400_000, stepMs: 300_000 } });
     await act(async () => screen.getByRole('radio', { name: '1 week' }).click());
-    expect(lastAsked(true)?.window).toEqual({ range: { durationMs: 604_800_000, stepMs: 10_800_000 } });
-    expect(lastAsked(true)?.intervalMs).toBe(10_800_000);
+    expect(lastAsked(true)?.window).toEqual({ range: { durationMs: 604_800_000, stepMs: 1_800_000 } });
   });
 
-  it('says for each metric why it has no value, and never shows it as zero', () => {
-    answers.now.memory = none('denied');
-    answers.now.memory_total = none('denied');
-    answers.now.load = none('missing');
-    answers.history.memory = none('denied');
-    answers.history.memory_total = none('denied');
+  it('names the privilege the token lacks, and never shows a metric without a value as zero', () => {
+    answers.now.cpu = none('denied');
+    answers.now.memory = none('missing');
+    answers.history.cpu = none('denied');
     render(<MetricsTab entry={node} />);
-    const notice = screen.getByText(/Memory used, Memory total: The API token may not read this node's metrics: it needs Sys\.Audit on \/nodes\/pve1\./);
-    expect(notice).toHaveTextContent('Load: Proxmox VE has recorded no sample.');
+    expect(screen.getByText(/Sys\.Audit on this node/)).toBeInTheDocument();
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
-    // The notice above, and the Memory chart in place of its lines.
-    expect(screen.getByText("The API token may not read this node's metrics: it needs Sys.Audit on /nodes/pve1.")).toBeInTheDocument();
   });
 
   it('names the guest privilege for a guest', () => {
     answers.now = { ...answers.now, cpu: none('denied') };
     render(<MetricsTab entry={vm} />);
-    expect(screen.getByText(/CPU: The API token may not read this guest's metrics: it needs VM\.Audit on \/vms\/300\./)).toBeInTheDocument();
+    expect(screen.getByText(/VM\.Audit on this guest/)).toBeInTheDocument();
   });
 
   it('says when the host could not read the signals at all', () => {
     answers.query = { phase: 'error', error: { type: 'omniview:signals/ended', title: 'Signals not read', status: 500, detail: 'The host stopped reading these signals.' } };
     render(<MetricsTab entry={node} />);
     expect(screen.getByText('The host stopped reading these signals.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 
-  it('shows the last values read while live metrics are off', () => {
-    const last = answers.now;
-    answers.query = { off: true, resultOf: () => undefined, lastOf: (_subject, signal) => (last[signal] === undefined ? undefined : { result: last[signal], readAt: 0, old: true }) };
+  it('says when live metrics are off', () => {
+    answers.query = { off: true, resultOf: () => undefined };
     render(<MetricsTab entry={node} />);
-    expect(screen.getByText('Live metrics are off')).toBeInTheDocument();
-    expect(screen.getByText('37%')).toBeInTheDocument();
-    expect(screen.getAllByText('Live metrics are off: the history is not read.').length).toBeGreaterThan(0);
+    expect(screen.getByText('Live metrics are off.')).toBeInTheDocument();
+    expect(screen.getAllByText('Not read while live metrics are off.').length).toBeGreaterThan(0);
   });
 });

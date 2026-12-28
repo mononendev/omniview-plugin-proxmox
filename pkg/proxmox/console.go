@@ -88,7 +88,7 @@ func (c *Client) loginConsole(ctx context.Context) (session consoleSession, err 
 	}
 	form := url.Values{"username": {c.console.user}, "password": {password}}
 	noAuth := func(*http.Request) {}
-	if err := c.send(ctx, noAuth, http.MethodPost, "/access/ticket", nil, form, &resp); err != nil {
+	if err := c.send(ctx, noAuth, notAWrite, http.MethodPost, "/access/ticket", nil, form, &resp); err != nil {
 		return consoleSession{}, fmt.Errorf("%w for %s: %w", ErrConsoleLogin, c.console.user, err)
 	}
 	switch strings.Trim(string(resp.NeedTFA), `"`) {

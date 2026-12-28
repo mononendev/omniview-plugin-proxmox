@@ -111,6 +111,10 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			if err != nil {
 				return finish(err, hasCeph)
 			}
+			// A start that is over records nothing: the next one may have.
+			if err := ctx.Err(); err != nil {
+				return finish(err, false)
+			}
 			// SSH connects nothing yet: a node is dialed when a shell needs it.
 			m, err := nodeaccess.New(conn.ID, ssh, client)
 			if err != nil {
@@ -118,11 +122,11 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			}
 			managers.Store(client, m)
 			nodeaccess.Register(conn.ID, m)
-			ceph.set(conn.ID, hasCeph)
+			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph})
 			return finish(nil, hasCeph)
 		},
 		OnStop: func(_ context.Context, conn types.Connection, client *proxmox.Client) error {
-			ceph.forget(conn.ID)
+			ceph.forget(conn.ID, client)
 			if m, ok := managers.LoadAndDelete(client); ok {
 				// Ends every SSH shell of the connection before its client goes.
 				nodeaccess.Unregister(conn.ID, m.(*nodeaccess.Access))

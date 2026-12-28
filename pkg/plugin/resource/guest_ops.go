@@ -3,7 +3,9 @@ package resource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -127,7 +129,7 @@ func (k *kind) mutate(ctx context.Context, client *proxmox.Client, request resou
 		}
 		return k.create(ctx, client, request)
 	case "delete":
-		return k.delete(ctx, client, request.Reference)
+		return k.delete(ctx, client, request.Reference, request.ExpectedRevision)
 	default:
 		return resourcev2.Record{}, resourcev2.NewError("UNSUPPORTED", "Guests can only be created or deleted.")
 	}
@@ -195,36 +197,138 @@ func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, ref res
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
-	if len(set) > 0 || len(del) > 0 {
-		if err := client.UpdateGuestConfig(ctx, g, set, del, digest); err != nil {
-			return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + g.ID, err: err}
+	if len(set) == 0 && len(del) == 0 {
+		return resourcev2.ValueFromNative(map[string]any{"message": "Updated the configuration of " + g.Label() + "."})
+	}
+	// What a failed edit is compared with: the configuration it started from.
+	base := digest
+	if base == "" {
+		if _, base, err = client.GuestConfig(ctx, g); err != nil {
+			return resourcev2.Value{}, &writeError{privilege: privAudit, what: "read the configuration of " + k.noun + " " + g.ID, err: err}
 		}
 	}
+	err = client.UpdateGuestConfig(ctx, g, set, del, digest, base)
+	switch {
+	case proxmox.ConfigModified(err):
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{
+			Err: err, Code: "CONFLICT", Title: "Changed by somebody else",
+			Message: "Somebody else changed the configuration of " + g.Label() + " since it was read. Nothing was written: read it again and repeat your edit.",
+		}
+	case proxmox.WriteNotRun(err):
+		return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + g.ID, err: err}
+	case err != nil:
+		return resourcev2.Value{}, k.maybeSaved(ctx, g, err)
+	}
 	return resourcev2.ValueFromNative(map[string]any{"message": "Updated the configuration of " + g.Label() + "."})
+}
+
+// maybeSaved is the failure of a configuration edit that Proxmox may have
+// written in part. Its class is not one that the host takes for a refusal.
+func (k *kind) maybeSaved(ctx context.Context, g proxmox.GuestRef, err error) error {
+	resLog().Warnw(ctx, "configuration edit failed, outcome not known", append([]any{"kind", k.typ}, resClassFields(err)...)...)
+	out := &resourcev2.ResourceOperationError{
+		Code: "PROVIDER_ERROR", Title: "Changes may be saved",
+		Message: "Some of the changes may be saved: compare the configuration of " + g.Label() + " with your edit. " + proxmoxSaid(err),
+	}
+	var apiErr *proxmox.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+		out.Fields = invalidFields(apiErr)
+	}
+	return out
+}
+
+// proxmoxSaid is what Proxmox answered, as a sentence: its own message, or
+// that no answer came.
+func proxmoxSaid(err error) string {
+	var apiErr *proxmox.APIError
+	if !errors.As(err, &apiErr) {
+		return "Proxmox VE did not answer."
+	}
+	reason, _, _ := strings.Cut(strings.TrimSpace(apiErr.Reason), "\n")
+	return "Proxmox VE answered " + strconv.Itoa(apiErr.StatusCode) + ": " + strings.TrimSuffix(reason, ".") + "."
 }
 
 // delete destroys the guest, its unreferenced disks and its backup,
 // replication and HA entries, and returns its last listing. A guest that is
 // not stopped is refused.
-func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (resourcev2.Record, error) {
+func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, expected *string) (resourcev2.Record, error) {
 	what := "delete " + k.noun + " " + ref.Address.ID
 	g, err := k.find(ctx, client, ref)
 	if err != nil {
 		return resourcev2.Record{}, err
 	}
-	if status := guestStatus(g.Raw); status != "stopped" {
+	if err := k.expectRevision(expected, g.ID, g.Raw); err != nil {
+		return resourcev2.Record{}, err
+	}
+	// The guest's own state, right before the delete: the list can be some
+	// seconds old, and a guest started meanwhile is refused by Proxmox anyway.
+	state, err := client.GuestState(ctx, g)
+	if err != nil {
+		return resourcev2.Record{}, &writeError{privilege: privAudit, what: "read the state of " + k.noun + " " + g.ID, err: err}
+	}
+	tasks, err := client.ActiveTasks(ctx, g)
+	if err != nil {
+		return resourcev2.Record{}, &writeError{privilege: privAudit, what: "read the tasks of " + k.noun + " " + g.ID, err: err}
+	}
+	_, vmid, _ := strings.Cut(g.ID, "/")
+	sid := map[string]string{"qemu": "vm:", "lxc": "ct:"}[k.guestType] + vmid
+	// For some seconds after its requested state was set to started, HA's
+	// manager still says stopped: the requested state tells. HA leaves a guest
+	// in error alone, and a read that is not permitted proves nothing.
+	requested := ""
+	if state.HA.Managed == 1 && state.HA.State != "error" {
+		r, managed, err := client.HARequestedState(ctx, g)
+		switch {
+		case proxmox.IsStatus(err, http.StatusForbidden):
+		case err != nil:
+			return resourcev2.Record{}, &writeError{privilege: privAudit, what: "read the HA resource of " + k.noun + " " + g.ID, err: err}
+		case managed:
+			requested = r
+		}
+	}
+	switch {
+	case len(tasks) > 0:
+		// A backup, a migration or a start may change the guest under the delete.
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Task running",
+			Message: "A " + tasks[0].Type + " task of the " + k.noun + " is running (" + tasks[0].UPID + "). Delete it once the task has ended.",
+		}
+	case state.HA.Managed == 1 && haActs[state.HA.State] != "":
+		// HA starts or moves the guest whatever its state says now.
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Started by HA",
+			Message: fmt.Sprintf(haActs[state.HA.State], k.noun, sid),
+		}
+	case requested == "started" || requested == "enabled":
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Started by HA",
+			Message: fmt.Sprintf(haStarts, k.noun, sid),
+		}
+	case state.Status != "stopped":
+		return resourcev2.Record{}, k.notStopped(nil)
+	case state.Lock != "":
 		// CONFLICT, not INVALID_REQUEST: the host takes only the former for
 		// proof that nothing was deleted.
 		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
-			Code: "CONFLICT", Title: "Not stopped", Message: "Stop the " + k.noun + " before deleting it.",
+			Code: "CONFLICT", Title: "Locked",
+			Message: "The " + k.noun + " is locked (" + state.Lock + "). Delete it once Proxmox VE has removed the lock.",
 		}
 	}
 	upid, err := client.DeleteGuest(ctx, g)
+	var apiErr *proxmox.APIError
+	switch {
+	case proxmox.WriteNotRun(err) && errors.As(err, &apiErr) && strings.Contains(apiErr.Reason, " is running"):
+		// Started between the read and the delete.
+		return resourcev2.Record{}, k.notStopped(err)
+	case err != nil:
+		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
+	}
+	done, err := waitTask(ctx, client, g.Node, upid)
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
 	}
-	if _, err := waitTask(ctx, client, g.Node, upid); err != nil {
-		return resourcev2.Record{}, &writeError{privilege: privAllocate, what: what, err: err}
+	if !done {
+		return resourcev2.Record{}, stillRunning("Deletion of "+k.noun+" "+g.Label(), upid)
 	}
 	last := proxmox.Entry{ID: g.ID, Raw: g.Raw}
 	if ref.Incarnation != nil {
@@ -232,6 +336,35 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 		last.Incarnation = *ref.Incarnation
 	}
 	return k.record(ref, last)
+}
+
+// haActs says, for each state of HA's manager in which it starts or moves a
+// guest (pve-ha-manager's Manager.pm), why a delete waits and what to do. In
+// the other states (stopped, request_stop, freeze, error, and any other word)
+// HA leaves a stopped guest alone, and Proxmox deletes it.
+var haActs = map[string]string{
+	"started":               haStarts,
+	"request_start":         haStarts,
+	"request_start_balance": haStarts,
+	"migrate":               haMoves,
+	"relocate":              haMoves,
+	"recovery":              haRecovers,
+	"fence":                 haRecovers,
+}
+
+const (
+	haStarts   = "HA keeps the %[1]s started. Set its requested state to stopped (ha-manager set %[2]s --state stopped, or Datacenter › HA), then delete it once it has stopped."
+	haMoves    = "HA is moving the %[1]s to another node. Delete it once the move has ended and it is stopped."
+	haRecovers = "HA is going to recover the %[1]s on another node, whose node failed. Delete it once HA has recovered it and it is stopped."
+)
+
+// notStopped refuses the delete of a guest that runs; cause is Proxmox's own
+// refusal, if it was asked. CONFLICT, not INVALID_REQUEST: the host takes
+// only the former for proof that nothing was deleted.
+func (k *kind) notStopped(cause error) error {
+	return &resourcev2.ResourceOperationError{
+		Err: cause, Code: "CONFLICT", Title: "Not stopped", Message: "Stop the " + k.noun + " before deleting it.",
+	}
 }
 
 // find locates the referenced guest of this kind on its current node. When
@@ -313,7 +446,8 @@ func configChanges(input resourcev2.Value) (map[string]string, []string, string,
 }
 
 // waitTask waits for a guest task for at most taskWaitBound. done is false
-// when the bound expired with the task still running.
+// when the bound expired with the task still running. An error that is no
+// failure of the task says that its result is not known.
 func waitTask(ctx context.Context, client *proxmox.Client, node, upid string) (done bool, err error) {
 	taskType := resUPIDType(upid)
 	span := trace.SpanFromContext(ctx)
@@ -334,6 +468,16 @@ func waitTask(ctx context.Context, client *proxmox.Client, node, upid string) (d
 		resLog().Warnw(ctx, "proxmox task failed", append([]any{"node", node, "task_type", taskType, "wait_ms", waited}, resClassFields(err)...)...)
 	default:
 		resLog().Debugw(ctx, "proxmox task finished", "node", node, "task_type", taskType, "wait_ms", waited)
+	}
+	var failed *proxmox.TaskError
+	if err != nil && !errors.As(err, &failed) && !errors.Is(ctx.Err(), context.Canceled) {
+		// Proxmox took the write, so why its task cannot be read is not why
+		// the write failed, if it did. The cause is only logged: the SDK drops
+		// the message of an error that wraps a deadline.
+		err = &resourcev2.ResourceOperationError{
+			Code: "TIMEOUT", Title: "Result not known",
+			Message: "Proxmox started the task " + upid + ", but its result could not be read. Read the object again before another try.",
+		}
 	}
 	return err == nil, err
 }

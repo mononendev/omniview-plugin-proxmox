@@ -80,7 +80,7 @@ func (f *fakePVE) serve(w http.ResponseWriter, r *http.Request) {
 		_, hello, err := conn.Read(ctx)
 		if err != nil || string(hello) != "root@pam!omni:PVEVNC:tk\n" {
 			f.t.Errorf("first message = %q, %v; want the user:ticket handshake", hello, err)
-			conn.CloseNow()
+			_ = conn.CloseNow()
 			return
 		}
 		_ = conn.Write(ctx, websocket.MessageBinary, []byte("OK"))
@@ -105,7 +105,7 @@ func startSession(t *testing.T, handler sdkexec.TTYHandlerFunc, opts sdkexec.Ses
 	if err != nil {
 		t.Skipf("no pty: %v", err)
 	}
-	t.Cleanup(func() { term.Close() })
+	t.Cleanup(func() { _ = term.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	s := &session{

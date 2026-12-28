@@ -16,15 +16,24 @@ import (
 // config reads; writes collects everything that is not a read.
 type identityPVE struct {
 	smbios     string
+	meta       string // of the container, "" for none
 	snaptime   string
 	configCode int
 	writes     []string
+	// refusal, when set, is the status line's code and reason that every write is answered with.
+	refusal struct {
+		code   int
+		reason string
+	}
 }
 
 func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api2/json")
 	answer := func(data string) { _, _ = w.Write([]byte(`{"data":` + data + `}`)) }
 	switch {
+	case r.Method != http.MethodGet && f.refusal.code != 0:
+		f.writes = append(f.writes, r.Method+" "+path)
+		answerWithReason(w, f.refusal.code, f.refusal.reason, `{"data":null}`)
 	case r.Method != http.MethodGet:
 		f.writes = append(f.writes, r.Method+" "+path)
 		answer(`"UPID:pve1:1"`)
@@ -43,6 +52,8 @@ func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(f.configCode)
 	case path == "/nodes/pve1/qemu/100/config" && f.smbios != "":
 		answer(`{"smbios1":"uuid=` + f.smbios + `"}`)
+	case path == "/nodes/pve1/lxc/200/config" && f.meta != "":
+		answer(`{"meta":"` + f.meta + `"}`)
 	case strings.HasSuffix(path, "/config"):
 		answer(`{}`)
 	case path == "/nodes/pve1/qemu/100/snapshot":
@@ -51,6 +62,10 @@ func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(`[{"name":"current"}]`)
 	case strings.Contains(path, "/tasks/"):
 		answer(`{"status":"stopped","exitstatus":"OK"}`)
+	case strings.HasSuffix(path, "/tasks"):
+		answer(`[]`)
+	case strings.HasSuffix(path, "/status/current"):
+		answer(`{"status":"stopped"}`)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -194,6 +209,29 @@ func TestWritesReachTheListedGuest(t *testing.T) {
 	}
 }
 
+// The host reads from the plugin's answer whether a write was made: one that Proxmox refused was not, and one whose
+// answer was lost is not known.
+func TestTheHostIsToldThatAWriteProxmoxRefusedWasNotMade(t *testing.T) {
+	f := newIdentityPVE()
+	p, err := startedProvider(t, f.ServeHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := identityWrites(p, listReferences(t, p, typeVM)["qemu/100"], listReferences(t, p, typeSnapshot)["qemu/100/pre"])
+	for _, answer := range []struct {
+		code    int
+		reason  string
+		refused bool
+	}{{500, "Configuration file 'nodes/pve1/qemu/100.conf' does not exist", true}, {504, "Gateway Timeout", false}} {
+		f.refusal.code, f.refusal.reason = answer.code, answer.reason
+		for _, name := range []string{"start", "stop", "delete", "rollback", "delete snapshot"} {
+			if err := writes[name](); err == nil || resourcev2.IsWriteRefused(err) != answer.refused {
+				t.Errorf("%s answered %d: %v, refused %v, want %v", name, answer.code, err, resourcev2.IsWriteRefused(err), answer.refused)
+			}
+		}
+	}
+}
+
 func TestWritesRefuseAGuestRecreatedUnderTheSameID(t *testing.T) {
 	f := newIdentityPVE()
 	p, err := startedProvider(t, f.ServeHTTP)
@@ -209,6 +247,58 @@ func TestWritesRefuseAGuestRecreatedUnderTheSameID(t *testing.T) {
 	}
 	if len(f.writes) != 0 {
 		t.Fatalf("refused writes reached Proxmox: %v", f.writes)
+	}
+}
+
+// Proxmox VE 9 gives every guest a uid of its own, the one identity a container has.
+func TestDeleteAndActionsRefuseAContainerRecreatedUnderTheSameID(t *testing.T) {
+	f := newIdentityPVE()
+	f.meta = "ctime=1,rtime=1000,uid=old"
+	p, err := startedProvider(t, f.ServeHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := listReferences(t, p, typeContainer)["lxc/200"]
+	if ct.Incarnation == nil || *ct.Incarnation != "old" {
+		t.Fatalf("incarnation %v", ct.Incarnation)
+	}
+	f.meta = "ctime=2,rtime=2000,uid=new"
+	writes := identityWrites(p, ct, ct)
+	for _, name := range []string{"start", "stop", "delete"} {
+		if err := writes[name](); resourcev2.ErrorCode(err) != "CONFLICT" {
+			t.Errorf("%s: %v, want CONFLICT", name, err)
+		}
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("refused writes reached Proxmox: %v", f.writes)
+	}
+}
+
+// The host deletes only an object whose record has a revision, and a caller
+// that names one means the object in that state.
+func TestDeleteTakesTheListedRevisionAndNoOther(t *testing.T) {
+	f := newIdentityPVE()
+	p, err := startedProvider(t, f.ServeHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{typeVM, typeContainer, typeSnapshot} {
+		page, err := p.Enumerate(hostCtx(p), resourcev2.EnumerateRequest{PageSize: 10, Target: resourcev2.ReadTarget{
+			Route: lab, Provider: providerID, Authority: "test-authority", Type: typ, Scope: resourcev2.QueryScope{}, Representation: representationID,
+		}})
+		if err != nil || len(page.Records) != 1 || page.Records[0].SourceRevision == nil {
+			t.Fatalf("%s: %+v, %v", typ, page.Records, err)
+		}
+		rec, other := page.Records[0], "another"
+		for revision, code := range map[*string]string{&other: "CONFLICT", rec.SourceRevision: ""} {
+			f.writes = nil
+			_, err := p.Mutate(hostCtx(p), resourcev2.MutationRequest{
+				Route: lab, Reference: rec.Reference, Operation: "delete", Input: resourcev2.Value{Kind: "null"}, ExpectedRevision: revision,
+			})
+			if resourcev2.ErrorCode(err) != code || (len(f.writes) == 0) != (code != "") {
+				t.Errorf("%s at %s: %v, wrote %v", typ, *revision, err, f.writes)
+			}
+		}
 	}
 }
 

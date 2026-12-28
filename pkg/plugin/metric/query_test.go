@@ -17,15 +17,6 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
-// body is a resource body as the host passes it.
-func body(fields map[string]any) *resourcev2.Value {
-	v, err := resourcev2.ValueFromNative(fields)
-	if err != nil {
-		panic(err)
-	}
-	return &v
-}
-
 // now anchors every test; the fake RRD holds one sample per minute for the
 // last 70 minutes, with cpu = minute/100 and gaps (nulls) at minutes 3 and 1.
 var now = time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/omniviewdev/plugin-sdk/pkg/sdk"
+	signalsplugin "github.com/omniviewdev/plugin-sdk/pkg/signals/plugin"
 	sdkmetric "github.com/omniviewdev/plugin-sdk/pkg/v1/metric"
 )
 
@@ -85,8 +86,8 @@ var kinds = map[string]kind{
 	keyContainer: {guestType: "lxc", series: guestSeries},
 }
 
-// Register adds the metric capability to the plugin, and the signals capability that serves the same series to a
-// plugin's page.
+// Register adds the metric and signals capabilities to the plugin. Both read
+// the same archives: the app's pages read signals.
 func Register(plugin *sdk.Plugin) {
 	if err := sdkmetric.RegisterPlugin(plugin, sdkmetric.PluginOpts{
 		ProviderInfo: sdkmetric.ProviderInfo{
@@ -100,7 +101,7 @@ func Register(plugin *sdk.Plugin) {
 	}); err != nil {
 		panic(err)
 	}
-	if err := registerSignals(plugin); err != nil {
+	if err := signalsplugin.RegisterPlugin(plugin, &signalsProvider{now: time.Now}); err != nil {
 		panic(err)
 	}
 }

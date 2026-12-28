@@ -2,6 +2,9 @@ package resource
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -160,13 +163,33 @@ func (k *kind) registration() resourcev2.Registration[proxmox.Client] {
 		r.Source = k.source
 	}
 	if k.writes != nil {
-		r.Mutate = k.writes.mutate
+		mutate, action := k.writes.mutate, k.writes.action
+		if mutate != nil {
+			r.Mutate = func(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
+				record, err := mutate(ctx, client, request)
+				return record, writeOutcome(err)
+			}
+		}
 		if k.writes.descriptors != nil {
-			r.Action = k.writes.action
+			r.Action = func(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+				value, err := action(ctx, client, request)
+				return value, writeOutcome(err)
+			}
 			r.Actions = k.writes.descriptors()
 		}
 	}
 	return r
+}
+
+// writeOutcome tells the host that a write which Proxmox did not run was not made. Each handler sends at most one write
+// request, and its kind decides what proves that Proxmox did not run it (proxmox.WriteNotRun): Proxmox's own refusal
+// of a task write, an unchanged configuration after a config edit, never a command of the guest agent. Any other
+// failure is judged by its class, which the handler chose so that a write that may have happened is not called refused.
+func writeOutcome(err error) error {
+	if proxmox.WriteNotRun(err) {
+		return resourcev2.WriteRefused(err)
+	}
+	return err
 }
 
 func (k *kind) get(ctx context.Context, client *proxmox.Client, request resourcev2.GetRequest) (resourcev2.Record, error) {
@@ -273,8 +296,50 @@ func sameIncarnation(requested, got *string) bool {
 	return requested == nil || got != nil && *requested == *got
 }
 
+// revision names the state of a native entry. Proxmox has none of its own, so
+// it is a digest of the entry without refsField, which the plugin adds. The
+// usage of a running guest changes it at each poll; that of a stopped one, the
+// only kind that can be deleted, is constant.
+func revision(raw json.RawMessage) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", err
+	}
+	delete(fields, refsField)
+	native, err := json.Marshal(fields)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(native)
+	return hex.EncodeToString(sum[:16]), nil
+}
+
+// expectRevision refuses a write that was meant for another state of the
+// object than the one read now. A nil expected means any.
+func (k *kind) expectRevision(expected *string, id string, raw json.RawMessage) error {
+	if expected == nil {
+		return nil
+	}
+	current, err := revision(raw)
+	if err != nil {
+		return err
+	}
+	if current != *expected {
+		return k.changed(id)
+	}
+	return nil
+}
+
+func (k *kind) changed(id string) error {
+	return &resourcev2.ResourceOperationError{
+		Code: "CONFLICT", Title: "Changed",
+		Message: "The " + k.noun + " " + id + " changed since it was read. Nothing was done.",
+	}
+}
+
 // record wraps a native entry, keeping its integers exact. The reference
-// gets the entry's own incarnation, whatever the request named.
+// gets the entry's own incarnation, whatever the request named. The host
+// deletes only an object that has a revision, so the kinds with writes do.
 func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resourcev2.Record, error) {
 	ref.Incarnation = k.incarnation(e)
 	body, err := resourcev2.JSONToValue(e.Raw)
@@ -284,12 +349,20 @@ func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resour
 			Message: "The Proxmox API returned an object that is not a JSON object: " + e.ID + ".",
 		}
 	}
-	return resourcev2.Record{
+	rec := resourcev2.Record{
 		Reference:      ref,
 		Body:           body,
 		Representation: nativeRepresentation(),
 		Coverage:       resourcev2.Coverage{Kind: "complete"},
-	}, nil
+	}
+	if k.writes != nil {
+		current, err := revision(e.Raw)
+		if err != nil {
+			return resourcev2.Record{}, err
+		}
+		rec.SourceRevision = &current
+	}
+	return rec, nil
 }
 
 func (k *kind) notFound(id string) error {
@@ -361,6 +434,18 @@ func (k *kind) ClassifyError(err error) error {
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "UNAUTHORIZED", Title: "Unauthorized",
 			Message: "The Proxmox API token was rejected.",
+		}
+	case isWrite && proxmox.WriteNotRun(err) && errors.As(err, &apiErr):
+		reason, _, _ := strings.Cut(strings.TrimSpace(apiErr.Reason), "\n")
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "CONFLICT", Title: "Refused by Proxmox",
+			Message: "Proxmox VE did not " + writeErr.what + ": " + strings.TrimSuffix(reason, ".") + ". Nothing was changed.",
+		}
+	case isWrite && errors.As(err, &apiErr) && apiErr.Kind == proxmox.TaskWrite:
+		// No answer of Proxmox's own came: the task may have started.
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "PROVIDER_ERROR", Title: "Result not known",
+			Message: "Whether Proxmox VE did " + writeErr.what + " is not known: " + proxmoxSaid(err) + " Read the object again before another try.",
 		}
 	case proxmox.IsStatus(err, http.StatusForbidden):
 		return &resourcev2.ResourceOperationError{

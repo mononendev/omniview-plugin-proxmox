@@ -1,5 +1,5 @@
 import type { PageHeaderCommand, PageHeaderMenuItem } from '@omniviewdev/kit';
-import type { ContextV1, DetailPageV1, DetailTab, DetailPageViewV1, DetailSection, DetailSource, DetailView, ResourceDeleteTargetV1 } from '@omniviewdev/runtime/ui/pages/v1';
+import type { ContextV1, DetailPageV1, DetailTab, DetailPageViewV1, DetailSection, DetailSource, DetailView } from '@omniviewdev/runtime/ui/pages/v1';
 import { callAction, extensionRootOf, jsonToValue, parseAppError, resourceVisualKey, useBinding, type PluginGraphBinding } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
@@ -19,6 +19,7 @@ import { modesOf, NO_SSH, shellCommand, shellModeItems, shellSettingsOf, SHELL_T
 import { HostKeySheet } from '../ssh/hostKeySheet';
 
 import { cephOverview } from './cephSections';
+import { deleteCommandOf } from './delete';
 import type { KindDefinition } from './definition';
 import { guestName } from './guest';
 import { typeKeyOf } from './list';
@@ -100,13 +101,6 @@ function useRelated(entry: Entry | undefined, enabled: boolean) {
   return useMemo(() => (graph.data === undefined ? undefined : relatedSections(graph.data)), [graph.data]);
 }
 
-function deleteTargetOf(kind: KindDefinition, entry: Entry): ResourceDeleteTargetV1 | undefined {
-  const deletable = GUEST_TYPES.has(entry.type) ? entry.data.status === 'stopped' : entry.type === RESOURCE_KEYS.snapshot;
-  if (!deletable) return undefined;
-  const { reference, sourceRevision } = entry.record.record;
-  return { reference, name: kind.name(entry), kind: kind.kind, ...(sourceRevision === undefined ? {} : { expectedRevision: sourceRevision }) };
-}
-
 /** A type's page's one data hook: which connection it reads, the object and the state it is in, what the page adds to the summary, and the commands of the header. */
 export function useKindDetailPage(kind: KindDefinition, context: ContextV1): DetailPageViewV1 {
   const { plugin, route, panel, deleteResources } = context;
@@ -158,15 +152,16 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
         ? [{ id: 'ssh-host-key', label: 'SSH host key…', icon: 'key-round', onSelect: () => setHostKey(true), ...(shellSettings.ssh ? {} : { disabled: NO_SSH }) } as const]
         : []),
     ];
-    const target = deleteTargetOf(kind, entry);
+    const remove = deleteCommandOf(kind, entry);
     const danger: PageHeaderCommand | undefined =
-      target === undefined || deleteResources === undefined
+      remove === undefined || deleteResources === undefined
         ? undefined
         : {
             id: 'delete',
             label: 'Delete',
+            ...(remove.disabledReason === undefined ? {} : { disabledReason: remove.disabledReason }),
             onSelect: () => {
-              deleteResources([target]);
+              if (remove.target !== undefined) deleteResources([remove.target]);
             },
           };
     detail = {
@@ -200,7 +195,7 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
 
   const source: DetailSource = { state: status, view: detail, refreshing: view.refreshing, refresh: view.refresh ?? NOTHING };
   const record = entry !== undefined && status.kind === 'ready' ? entry.record : undefined;
-  const target = entry === undefined || detail === undefined ? undefined : deleteTargetOf(kind, entry);
+  const target = entry === undefined || detail === undefined ? undefined : deleteCommandOf(kind, entry)?.target;
   return {
     scope: [connectionFace(connection)],
     source,

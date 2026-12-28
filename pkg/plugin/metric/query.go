@@ -131,28 +131,17 @@ type resolved struct {
 	msg    string
 }
 
-func execute(ctx context.Context, client *proxmox.Client, q sdkmetric.ResourceMetricsQuery, now time.Time, st *queryStats) *sdkmetric.ResourceMetricsResponse {
-	targets := make([]*resolved, len(q.Targets))
-	guestNodes, lookupErr := guestNodes(ctx, client, q.Targets)
-	for i, t := range q.Targets {
+// fetch resolves the targets and reads the RRD archive of each, one read per
+// target and a few at a time. A target that could not be read has a status.
+func fetch(ctx context.Context, client *proxmox.Client, asked []sdkmetric.ResourceMetricTarget, frame proxmox.RRDTimeframe, st *queryStats) ([]*resolved, [][]proxmox.RRDPoint) {
+	targets := make([]*resolved, len(asked))
+	guestNodes, lookupErr := guestNodes(ctx, client, asked)
+	for i, t := range asked {
 		targets[i] = resolveTarget(t, guestNodes, lookupErr)
 	}
 
-	start, end := q.StartTime, q.EndTime
-	frame := proxmox.RRDHour
-	if q.Shape == shapeRange {
-		if end.After(now) {
-			end = now
-		}
-		frame = proxmox.TimeframeFor(now.Sub(start))
-	}
-
-	// One RRD read per target, a few at a time.
-	type read struct {
-		points []proxmox.RRDPoint
-		err    error
-	}
-	reads := make([]read, len(targets))
+	reads := make([][]proxmox.RRDPoint, len(targets))
+	errs := make([]error, len(targets))
 	sem := make(chan struct{}, rrdConcurrency)
 	var wg sync.WaitGroup
 	for i, t := range targets {
@@ -166,31 +155,48 @@ func execute(ctx context.Context, client *proxmox.Client, q sdkmetric.ResourceMe
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
-				reads[i].err = ctx.Err()
+				errs[i] = ctx.Err()
 				return
 			}
 			if t.kind.guestType == "" {
-				reads[i].points, reads[i].err = client.NodeRRD(ctx, t.node, frame)
+				reads[i], errs[i] = client.NodeRRD(ctx, t.node, frame)
 			} else {
-				reads[i].points, reads[i].err = client.GuestRRD(ctx, t.node, t.kind.guestType, t.vmid, frame)
+				reads[i], errs[i] = client.GuestRRD(ctx, t.node, t.kind.guestType, t.vmid, frame)
 			}
 		}()
 	}
 	wg.Wait()
 
-	results := make([]sdkmetric.ResourceMetricResult, 0, len(targets)*len(q.MetricIDs))
 	for i, t := range targets {
-		if t.status == "" {
-			st.reads++
-			st.points += len(reads[i].points)
-			if err := reads[i].err; err != nil {
-				logger().Debugw(ctx, "metric read failed", append([]any{"kind", t.key}, errFields(err)...)...)
-				t.status, t.msg = statusFailed, describeError(err, t)
-				if proxmox.IsStatus(err, http.StatusForbidden) || proxmox.IsStatus(err, http.StatusUnauthorized) {
-					t.status = statusDenied
-				}
+		if t.status != "" {
+			continue
+		}
+		st.reads++
+		st.points += len(reads[i])
+		if err := errs[i]; err != nil {
+			logger().Debugw(ctx, "metric read failed", append([]any{"kind", t.key}, errFields(err)...)...)
+			t.status, t.msg = statusFailed, describeError(err, t)
+			if proxmox.IsStatus(err, http.StatusForbidden) || proxmox.IsStatus(err, http.StatusUnauthorized) {
+				t.status = statusDenied
 			}
 		}
+	}
+	return targets, reads
+}
+
+func execute(ctx context.Context, client *proxmox.Client, q sdkmetric.ResourceMetricsQuery, now time.Time, st *queryStats) *sdkmetric.ResourceMetricsResponse {
+	start, end := q.StartTime, q.EndTime
+	frame := proxmox.RRDHour
+	if q.Shape == shapeRange {
+		if end.After(now) {
+			end = now
+		}
+		frame = proxmox.TimeframeFor(now.Sub(start))
+	}
+	targets, reads := fetch(ctx, client, q.Targets, frame, st)
+
+	results := make([]sdkmetric.ResourceMetricResult, 0, len(targets)*len(q.MetricIDs))
+	for i, t := range targets {
 		for _, id := range q.MetricIDs {
 			res := sdkmetric.ResourceMetricResult{ResourceToken: t.token, MetricID: id, IdentityScope: "name"}
 			s, known := find(t.kind.series, id)
@@ -200,9 +206,9 @@ func execute(ctx context.Context, client *proxmox.Client, q sdkmetric.ResourceMe
 			case t.status != "":
 				res.Status, res.Message = t.status, t.msg
 			case q.Shape == shapeCurrent:
-				fillCurrent(&res, reads[i].points, s)
+				fillCurrent(&res, reads[i], s)
 			default:
-				fillRange(&res, reads[i].points, s, start, end)
+				fillRange(&res, reads[i], s, start, end)
 			}
 			results = append(results, res)
 		}

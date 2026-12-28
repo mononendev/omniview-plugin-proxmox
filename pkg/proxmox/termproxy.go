@@ -112,7 +112,7 @@ func (c *Client) termProxy(ctx context.Context, authorize func(*http.Request), t
 	if target.GuestType == "qemu" && target.Serial != "" {
 		form.Set("serial", target.Serial)
 	}
-	err = c.send(ctx, authorize, http.MethodPost, target.path()+"/termproxy", nil, form, &tp)
+	err = c.send(ctx, authorize, notAWrite, http.MethodPost, target.path()+"/termproxy", nil, form, &tp)
 	return tp, err
 }
 
@@ -269,7 +269,7 @@ func (c *Client) dialTerminal(
 	if err != nil {
 		pkgLogger().Debugw(ctx, "proxmox terminal handshake failed",
 			append(target.logFields(), classFields(err)...)...)
-		conn.CloseNow()
+		_ = conn.CloseNow()
 		return nil, err
 	}
 
