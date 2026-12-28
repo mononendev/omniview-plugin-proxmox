@@ -96,8 +96,6 @@ type Client struct {
 	ClusterID string
 	base      *url.URL
 	auth      string
-	// user is the token's user, which Proxmox writes into the UPID of each task the token starts.
-	user string
 	// console holds the optional user login for console sessions, which
 	// PVE does not open for API tokens.
 	console consoleLogin
@@ -141,7 +139,6 @@ func NewClient(c Cluster) (*Client, error) {
 		ClusterID: c.ID,
 		base:      base,
 		auth:      "PVEAPIToken=" + c.TokenID + "=" + c.TokenSecret,
-		user:      c.TokenID,
 		console:   consoleLoginFor(c),
 		http:      &http.Client{Transport: transport, Timeout: requestTimeout},
 	}, nil
@@ -180,34 +177,30 @@ func (c *Client) ClusterResources(ctx context.Context, typ ResourceType) ([]Clus
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) error {
-	return c.do(ctx, Write{}, http.MethodGet, path, query, nil, into)
+	return c.do(ctx, notAWrite, http.MethodGet, path, query, nil, into)
 }
 
-// post sends a form-encoded POST write; into, if not nil, receives the data.
-func (c *Client) post(ctx context.Context, w Write, path string, form url.Values, into any) error {
-	return c.do(ctx, w, http.MethodPost, path, nil, form, into)
+// post sends a form-encoded POST of kind; into, if not nil, receives the data.
+func (c *Client) post(ctx context.Context, kind WriteKind, path string, form url.Values, into any) error {
+	return c.do(ctx, kind, http.MethodPost, path, nil, form, into)
 }
 
-// put sends a form-encoded PUT write; into, if not nil, receives the data.
-func (c *Client) put(ctx context.Context, w Write, path string, form url.Values, into any) error {
-	return c.do(ctx, w, http.MethodPut, path, nil, form, into)
+// put sends a form-encoded PUT of kind; into, if not nil, receives the data.
+func (c *Client) put(ctx context.Context, kind WriteKind, path string, form url.Values, into any) error {
+	return c.do(ctx, kind, http.MethodPut, path, nil, form, into)
 }
 
-// del sends a DELETE write with query parameters; into, if not nil, receives the data.
-func (c *Client) del(ctx context.Context, w Write, path string, query url.Values, into any) error {
-	return c.do(ctx, w, http.MethodDelete, path, query, nil, into)
+// del sends a DELETE of kind with query parameters; into, if not nil, receives the data.
+func (c *Client) del(ctx context.Context, kind WriteKind, path string, query url.Values, into any) error {
+	return c.do(ctx, kind, http.MethodDelete, path, query, nil, into)
 }
 
 // do sends one API request with the token. form, when not nil, is the
 // urlencoded body. into, when not nil, receives the response's data, which
 // must be present; with a nil into the data is ignored (writes often answer
 // null).
-func (c *Client) do(ctx context.Context, w Write, method, path string, query, form url.Values, into any) error {
-	send := func() error { return c.send(ctx, c.authorizeToken, w.Kind, method, path, query, form, into) }
-	if w.Kind == TaskWrite {
-		return c.taskWrite(ctx, w, send)
-	}
-	return send()
+func (c *Client) do(ctx context.Context, kind WriteKind, method, path string, query, form url.Values, into any) error {
+	return c.send(ctx, c.authorizeToken, kind, method, path, query, form, into)
 }
 
 // endpoint returns the URL of an API path. Callers build paths from
@@ -355,8 +348,9 @@ const (
 	// TaskWrite starts a worker: power actions, create, clone, migrate, snapshot create, rollback and delete, and
 	// delete. Proxmox checks the request before it forks the worker, and the worker waits for the parent's go, so
 	// Proxmox's own refusal (a 4xx other than 408, or a 500 with its reason in the status line) and pveproxy's
-	// refusals before it forwards the request (501, 595) prove that nothing was done. Every other 5xx (a proxy's
-	// 502, 503, 504, 520, 524, pveproxy's 596 and above) is an answer that was lost.
+	// refusals before it forwards the request (501, 595) prove that nothing was done. The exception is a 500 about
+	// the node's task list under /var/log/pve/tasks/, which the parent writes after it let the worker go. Every other
+	// 5xx (a proxy's 502, 503, 504, 520, 524, pveproxy's 596 and above) is an answer that was lost.
 	TaskWrite
 	// ConfigWrite edits a configuration synchronously, key after key (PUT …/config): an error can come after some
 	// keys were written, so its status proves nothing. The client reads the configuration again (UpdateGuestConfig).
@@ -366,47 +360,6 @@ const (
 	AgentWrite
 )
 
-// Write is a write request: its kind and, for a TaskWrite, the guest whose task list tells whether its worker started.
-type Write struct {
-	Kind       WriteKind
-	Node, VMID string
-}
-
-// taskWrite sends a TaskWrite. Proxmox's own 500 can come after the worker was forked: the parent lists the worker in
-// the node's active tasks after the child was let go, and a lock timeout there is a 500 with Proxmox's reason. Such an
-// answer is a refusal only when the guest's task list on the node holds no task of this client that was not there
-// before the request: the list is compared with itself, not with this computer's clock. A list that cannot be read
-// proves nothing.
-func (c *Client) taskWrite(ctx context.Context, w Write, send func() error) error {
-	before, beforeErr := c.guestTasks(ctx, w.Node, w.VMID, false)
-	err := send()
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || !apiErr.NotRun || apiErr.StatusCode != http.StatusInternalServerError {
-		return err
-	}
-	if beforeErr != nil {
-		apiErr.NotRun = false
-		return err
-	}
-	after, afterErr := c.guestTasks(ctx, w.Node, w.VMID, false)
-	apiErr.NotRun = afterErr == nil && !c.newTask(before, after)
-	return err
-}
-
-// newTask reports whether after lists a task of this client that before does not.
-func (c *Client) newTask(before, after []Task) bool {
-	seen := make(map[string]bool, len(before))
-	for _, t := range before {
-		seen[t.UPID] = true
-	}
-	for _, t := range after {
-		if !seen[t.UPID] && t.Owner() == c.user {
-			return true
-		}
-	}
-	return false
-}
-
 // refusedTask reports whether the answer to a TaskWrite is a refusal before any work.
 func (e *APIError) refusedTask() bool {
 	switch code := e.StatusCode; {
@@ -415,7 +368,8 @@ func (e *APIError) refusedTask() bool {
 	case code >= 400 && code < 500, code == http.StatusNotImplemented, code == 595:
 		return true
 	case code == http.StatusInternalServerError:
-		return e.ownReason()
+		// The only error after the worker was let go is the parent's record of it among the node's active tasks.
+		return e.ownReason() && !strings.Contains(e.Reason, "/var/log/pve/tasks/")
 	}
 	return false
 }

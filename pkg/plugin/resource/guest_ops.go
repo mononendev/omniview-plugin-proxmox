@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -278,12 +279,11 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 			Code: "CONFLICT", Title: "Task running",
 			Message: "A " + tasks[0].Type + " task of the " + k.noun + " is running (" + tasks[0].UPID + "). Delete it once the task has ended.",
 		}
-	case state.HA.Managed == 1 && state.HA.State != "stopped" && state.HA.State != "disabled" && state.HA.State != "ignored":
-		// HA starts the guest again, seconds after its state says stopped.
+	case state.HA.Managed == 1 && haActs[state.HA.State] != "":
+		// HA starts or moves the guest whatever its state says now.
 		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
-			Code: "CONFLICT", Title: "Kept running by HA",
-			Message: "HA keeps the " + k.noun + " in the state " + state.HA.State + ". Set its requested state to stopped (ha-manager set " + sid +
-				" --state stopped, or Datacenter › HA), then delete it.",
+			Code: "CONFLICT", Title: "Started by HA",
+			Message: fmt.Sprintf(haActs[state.HA.State], k.noun, sid),
 		}
 	case state.Status != "stopped":
 		return resourcev2.Record{}, k.notStopped(nil)
@@ -318,6 +318,26 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 	}
 	return k.record(ref, last)
 }
+
+// haActs says, for each state of HA's manager in which it starts or moves a
+// guest (pve-ha-manager's Manager.pm), why a delete waits and what to do. In
+// the other states (stopped, request_stop, freeze, error, and any other word)
+// HA leaves a stopped guest alone, and Proxmox deletes it.
+var haActs = map[string]string{
+	"started":               haStarts,
+	"request_start":         haStarts,
+	"request_start_balance": haStarts,
+	"migrate":               haMoves,
+	"relocate":              haMoves,
+	"recovery":              haRecovers,
+	"fence":                 haRecovers,
+}
+
+const (
+	haStarts   = "HA keeps the %[1]s started. Set its requested state to stopped (ha-manager set %[2]s --state stopped, or Datacenter › HA), then delete it once it has stopped."
+	haMoves    = "HA is moving the %[1]s to another node. Delete it once the move has ended and it is stopped."
+	haRecovers = "HA is going to recover the %[1]s on another node, whose node failed. Delete it once HA has recovered it and it is stopped."
+)
 
 // notStopped refuses the delete of a guest that runs; cause is Proxmox's own
 // refusal, if it was asked. CONFLICT, not INVALID_REQUEST: the host takes

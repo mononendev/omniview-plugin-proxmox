@@ -41,12 +41,6 @@ func (g GuestRef) Label() string {
 	return g.Name + " (" + g.ID + ")"
 }
 
-// task is a TaskWrite about the guest.
-func (g GuestRef) task() Write {
-	_, vmid, _ := strings.Cut(g.ID, "/")
-	return Write{Kind: TaskWrite, Node: g.Node, VMID: vmid}
-}
-
 // path returns the guest's API path, /nodes/{node}/{type}/{vmid}, plus suffix.
 func (g GuestRef) path(suffix string) string {
 	typ, vmid, _ := strings.Cut(g.ID, "/")
@@ -91,7 +85,7 @@ func (c *Client) FindGuest(ctx context.Context, id string) (GuestRef, error) {
 type GuestState struct {
 	Status string `json:"status"`
 	Lock   string `json:"lock"`
-	// HA is whether HA manages the guest, and the state it is asked to keep it in.
+	// HA is whether HA manages the guest, and the state of HA's manager for it (not the requested state).
 	HA struct {
 		Managed int    `json:"managed"`
 		State   string `json:"state"`
@@ -100,35 +94,28 @@ type GuestState struct {
 
 // Task is a task of a node's list.
 type Task struct {
-	UPID string `json:"upid"`
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	UPID    string `json:"upid"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	EndTime int64  `json:"endtime"`
 }
 
-// Owner is the user that started the task, the last field of its UPID; a token's tasks have the token's ID.
-func (t Task) Owner() string {
-	fields := strings.Split(strings.TrimSuffix(t.UPID, ":"), ":")
-	if len(fields) < 8 {
-		return ""
-	}
-	return fields[7]
-}
-
-// guestTasks lists the tasks of guest vmid on node, the newest first: those that run, or all.
-func (c *Client) guestTasks(ctx context.Context, node, vmid string, active bool) ([]Task, error) {
-	source := "all"
-	if active {
-		source = "active"
-	}
-	var tasks []Task
-	err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/tasks", url.Values{"vmid": {vmid}, "source": {source}}, &tasks)
-	return tasks, err
-}
-
-// ActiveTasks lists the tasks of the guest that run now.
+// ActiveTasks lists the tasks of the guest that run now. The node's list of
+// active tasks can still hold one that ended, with its status and end time,
+// until the node archives it: such a task is left out.
 func (c *Client) ActiveTasks(ctx context.Context, g GuestRef) ([]Task, error) {
 	_, vmid, _ := strings.Cut(g.ID, "/")
-	return c.guestTasks(ctx, g.Node, vmid, true)
+	var listed []Task
+	if err := c.get(ctx, "/nodes/"+url.PathEscape(g.Node)+"/tasks", url.Values{"vmid": {vmid}, "source": {"active"}}, &listed); err != nil {
+		return nil, err
+	}
+	running := listed[:0]
+	for _, t := range listed {
+		if t.Status == "" && t.EndTime == 0 {
+			running = append(running, t)
+		}
+	}
+	return running, nil
 }
 
 // GuestState reads the guest's state from its node, not from
@@ -143,7 +130,7 @@ func (c *Client) GuestState(ctx context.Context, g GuestRef) (GuestState, error)
 // stop, suspend, resume) and returns the task's UPID.
 func (c *Client) GuestStatusAction(ctx context.Context, g GuestRef, action string) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.task(), g.path("/status/"+url.PathEscape(action)), url.Values{}, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/status/"+url.PathEscape(action)), url.Values{}, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -156,7 +143,7 @@ func (c *Client) GuestStatusAction(ctx context.Context, g GuestRef, action strin
 func (c *Client) DeleteGuest(ctx context.Context, g GuestRef) (string, error) {
 	var upid string
 	query := url.Values{"purge": {"1"}, "destroy-unreferenced-disks": {"1"}}
-	if err := c.del(ctx, g.task(), g.path(""), query, &upid); err != nil {
+	if err := c.del(ctx, TaskWrite, g.path(""), query, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -219,7 +206,7 @@ func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[stri
 	if digest != "" {
 		form.Set("digest", digest)
 	}
-	err := c.put(ctx, Write{Kind: ConfigWrite}, g.path("/config"), form, nil)
+	err := c.put(ctx, ConfigWrite, g.path("/config"), form, nil)
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		switch {
@@ -260,7 +247,7 @@ func (c *Client) CreateGuest(ctx context.Context, node, guestType string, vmid i
 	}
 	values.Set("vmid", strconv.Itoa(vmid))
 	var upid string
-	if err := c.post(ctx, Write{Kind: TaskWrite, Node: node, VMID: strconv.Itoa(vmid)}, "/nodes/"+url.PathEscape(node)+"/"+url.PathEscape(guestType), values, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, "/nodes/"+url.PathEscape(node)+"/"+url.PathEscape(guestType), values, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -269,7 +256,7 @@ func (c *Client) CreateGuest(ctx context.Context, node, guestType string, vmid i
 // CloneGuest clones the guest with POST .../clone and returns the task's UPID.
 func (c *Client) CloneGuest(ctx context.Context, g GuestRef, form url.Values) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.task(), g.path("/clone"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/clone"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -279,7 +266,7 @@ func (c *Client) CloneGuest(ctx context.Context, g GuestRef, form url.Values) (s
 // returns the task's UPID.
 func (c *Client) MigrateGuest(ctx context.Context, g GuestRef, form url.Values) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.task(), g.path("/migrate"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/migrate"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -307,7 +294,7 @@ func (c *Client) AgentExec(ctx context.Context, g GuestRef, command []string, in
 	var out struct {
 		PID int64 `json:"pid"`
 	}
-	if err := c.post(ctx, Write{Kind: AgentWrite}, g.path("/agent/exec"), form, &out); err != nil {
+	if err := c.post(ctx, AgentWrite, g.path("/agent/exec"), form, &out); err != nil {
 		return 0, err
 	}
 	return out.PID, nil
@@ -345,7 +332,7 @@ func (c *Client) CreateSnapshot(ctx context.Context, g GuestRef, name, descripti
 		form.Set("vmstate", "1")
 	}
 	var upid string
-	if err := c.post(ctx, g.task(), g.path("/snapshot"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/snapshot"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -355,7 +342,7 @@ func (c *Client) CreateSnapshot(ctx context.Context, g GuestRef, name, descripti
 // returns the task's UPID.
 func (c *Client) DeleteSnapshot(ctx context.Context, g GuestRef, name string) (string, error) {
 	var upid string
-	if err := c.del(ctx, g.task(), g.path("/snapshot/"+url.PathEscape(name)), nil, &upid); err != nil {
+	if err := c.del(ctx, TaskWrite, g.path("/snapshot/"+url.PathEscape(name)), nil, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -365,7 +352,7 @@ func (c *Client) DeleteSnapshot(ctx context.Context, g GuestRef, name string) (s
 // POST .../snapshot/{name}/rollback and returns the task's UPID.
 func (c *Client) RollbackSnapshot(ctx context.Context, g GuestRef, name string) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.task(), g.path("/snapshot/"+url.PathEscape(name)+"/rollback"), url.Values{}, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/snapshot/"+url.PathEscape(name)+"/rollback"), url.Values{}, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil

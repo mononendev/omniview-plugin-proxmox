@@ -86,63 +86,70 @@ func TestACommandOfTheGuestAgentIsNeverCalledNotRun(t *testing.T) {
 	}
 }
 
-// task is a task list item of the node, as Proxmox lists it.
-func task(user, typ, id string, start int) string {
+// task is a task list item of the node, as Proxmox lists it; a task that ended has its status and end time.
+func task(user, typ, id string, start int, ended bool) string {
 	upid := fmt.Sprintf("UPID:pve1:0000%04d:00001:%08X:%s:%s:%s:", start, start, typ, id, user)
-	return fmt.Sprintf(`{"upid":%q,"type":%q,"id":%q,"user":%q,"starttime":%d,"node":"pve1"}`, upid, typ, id, user, start)
+	item := fmt.Sprintf(`"upid":%q,"type":%q,"id":%q,"user":%q,"starttime":%d,"node":"pve1"`, upid, typ, id, user, start)
+	if ended {
+		item += fmt.Sprintf(`,"endtime":%d,"status":"OK"`, start+5)
+	}
+	return "{" + item + "}"
 }
 
-// Proxmox's own 500 can come after the worker was forked: the parent lists the worker in the node's active tasks after
-// the child started, and a lock timeout there is a 500 with Proxmox's reason. The node's task list tells.
+// Proxmox's only error after it let the worker go is its record of the worker in the node's active tasks, under
+// /var/log/pve/tasks/: such a 500 leaves the task running. Every other reason of its own comes before the fork.
 func TestATaskWriteRefusedAfterItsWorkerStartedIsNotKnown(t *testing.T) {
+	f, client := newFakePVE(t)
 	const reason = "can't lock file '/var/log/pve/tasks/.active.lock' - got timeout"
-	earlier := task("root@pam!t", "vzstart", "200", 100)
-	for _, c := range []struct {
-		name      string
-		started   string
-		tasksCode int
-		refused   bool
-	}{
-		{name: "no task of ours came", refused: true},
-		{name: "a task of another user came", started: task("root@pam", "vzstart", "200", 200), refused: true},
-		{name: "our worker started", started: task("root@pam!t", "vzstart", "200", 200)},
-		{name: "the task list cannot be read", tasksCode: http.StatusForbidden},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f, client := newFakePVE(t)
-			f.tasks, f.startedTask, f.tasksCode = []string{earlier}, c.started, c.tasksCode
-			f.writeCode, f.writeReason = http.StatusInternalServerError, reason
-			_, err := act(cts, client, "start", "lxc/200")
-			if got := resourcev2.IsWriteRefused(err); got != c.refused {
-				t.Fatalf("refused = %v, want %v: %v", got, c.refused, err)
-			}
-			if opErr := opError(t, cts, err); !strings.Contains(opErr.Message, reason) {
-				t.Fatalf("message %q", opErr.Message)
-			}
-		})
+	f.writeCode, f.writeReason = http.StatusInternalServerError, reason
+	_, err := act(cts, client, "start", "lxc/200")
+	if opErr := opError(t, cts, err); resourcev2.IsWriteRefused(err) || !strings.Contains(opErr.Message, reason) || opErr.Code == "CONFLICT" {
+		t.Fatalf("refused %v: %+v", resourcev2.IsWriteRefused(err), opErr)
+	}
+	if len(f.writes) != 1 {
+		t.Fatalf("writes %+v", f.writes)
 	}
 }
 
-// A delete waits for the guest's tasks, and for HA to let the guest stop.
-func TestDeleteRefusesAGuestWithATaskOrThatHAKeepsStarted(t *testing.T) {
+// A delete waits for the guest's running tasks, and for HA where it starts or moves the guest.
+func TestDeleteRefusesAGuestWithATaskOrThatHAStartsOrMoves(t *testing.T) {
 	f, client := newFakePVE(t)
-	f.active = []string{task("root@pam", "vzdump", "200", 300)}
+	f.active = []string{task("root@pam", "vzdump", "200", 300, false)}
 	_, err := mutate(cts, client, "delete", "lxc/200", nil)
 	if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "vzdump") {
 		t.Fatalf("delete during a backup: %+v", opErr)
 	}
-	f.active = nil
-	f.current = map[string]string{"lxc/200": `{"status":"stopped","ha":{"managed":1,"state":"started"}}`}
-	_, err = mutate(cts, client, "delete", "lxc/200", nil)
-	if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "ha-manager set ct:200 --state stopped") {
-		t.Fatalf("delete of a guest that HA starts: %+v", opErr)
+	for state, says := range map[string]string{
+		"started":               "ha-manager set ct:200 --state stopped",
+		"request_start":         "ha-manager set ct:200 --state stopped",
+		"request_start_balance": "ha-manager set ct:200 --state stopped",
+		"migrate":               "moving",
+		"relocate":              "moving",
+		"recovery":              "recover",
+		"fence":                 "recover",
+	} {
+		f.active = nil
+		f.current = map[string]string{"lxc/200": `{"status":"stopped","ha":{"managed":1,"state":"` + state + `"}}`}
+		_, err = mutate(cts, client, "delete", "lxc/200", nil)
+		if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, says) {
+			t.Errorf("HA %s: %+v", state, opErr)
+		}
 	}
 	if len(f.writes) != 0 {
 		t.Fatalf("writes %+v", f.writes)
 	}
-	f.current = map[string]string{"lxc/200": `{"status":"stopped","ha":{"managed":1,"state":"stopped"}}`}
-	if _, err := mutate(cts, client, "delete", "lxc/200", nil); err != nil || len(f.writes) != 1 {
-		t.Fatalf("delete of a guest that HA keeps stopped: %v, writes %+v", err, f.writes)
+}
+
+// A task that ended and is still in the list of the active ones, and HA states in which HA leaves a stopped guest
+// alone, do not keep a person from a delete that Proxmox permits.
+func TestDeleteOfAStoppedGuestThatNothingRunsIsSent(t *testing.T) {
+	for _, state := range []string{"stopped", "error", "freeze", "request_stop", "", "some_new_state"} {
+		f, client := newFakePVE(t)
+		f.active = []string{task("root@pam", "vzdump", "200", 300, true)}
+		f.current = map[string]string{"lxc/200": `{"status":"stopped","ha":{"managed":1,"state":"` + state + `"}}`}
+		if _, err := mutate(cts, client, "delete", "lxc/200", nil); err != nil || len(f.writes) != 1 {
+			t.Errorf("HA %q: %v, writes %+v", state, err, f.writes)
+		}
 	}
 }
 
