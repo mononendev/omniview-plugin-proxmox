@@ -55,6 +55,9 @@ type kindWrites struct {
 	descriptors func() []sdkaction.Descriptor
 	action      func(context.Context, *proxmox.Client, resourcev2.ActionRequest) (resourcev2.Value, error)
 	mutate      func(context.Context, *proxmox.Client, resourcev2.MutationRequest) (resourcev2.Record, error)
+	// preview answers the dry runs of the actions that declare one, and holds
+	// their runs to its revision; nil for a kind without.
+	preview func(context.Context, *proxmox.Client, resourcev2.ActionRequest) (sdkaction.Preview, error)
 }
 
 var _ resourcev2.ErrorClassifier = (*kind)(nil)
@@ -80,7 +83,11 @@ func clusterKind(typ, label, noun string, apiType proxmox.ResourceType, entryTyp
 					out = append(out, e.Entry)
 				}
 			}
-			if err := addRefs(ctx, client, entryType, out); err != nil {
+			details, err := addRefs(ctx, client, entryType, out)
+			if err != nil {
+				return nil, err
+			}
+			if err := deriveFacts(ctx, client, entryType, out, details); err != nil {
 				return nil, err
 			}
 			return out, nil
@@ -100,6 +107,7 @@ func guestKind(typ, label, noun, guestType string) *kind {
 		descriptors: k.actionDescriptors,
 		action:      k.observeAction(k.action),
 		mutate:      k.observeMutate(k.mutate),
+		preview:     k.previewAction,
 	}
 	return k
 }
@@ -148,6 +156,7 @@ func (k *kind) resourceType() resourcev2.ResourceType {
 		DefaultRepresentation: representationID,
 		Capabilities:          capabilities,
 		AcquireOnConnect:      k.acquireOnConnect,
+		Facts:                 factsOf(k.typ),
 	}
 }
 
@@ -176,6 +185,9 @@ func (k *kind) registration() resourcev2.Registration[proxmox.Client] {
 				return value, writeOutcome(err)
 			}
 			r.Actions = k.writes.descriptors()
+		}
+		if k.writes.preview != nil {
+			r.PreviewAction, r.PinsRevision = k.writes.preview, true
 		}
 	}
 	return r
@@ -354,6 +366,7 @@ func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resour
 		Body:           body,
 		Representation: nativeRepresentation(),
 		Coverage:       resourcev2.Coverage{Kind: "complete"},
+		Derived:        e.Derived,
 	}
 	if k.writes != nil {
 		current, err := revision(e.Raw)

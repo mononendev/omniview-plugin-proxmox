@@ -1,0 +1,93 @@
+schema: omniview.checks/v1
+checks:
+  - id: proxmox/storage.nearly-full
+    version: 1.0.0
+    title: A storage is nearly full
+    description: >-
+      An active storage is used to 90 percent (a parameter) or more. A full storage stops backups and the writes of
+      the guests on it: a virtual machine whose disk cannot grow is paused. A storage that several nodes share is
+      told once, on one node.
+    category: reliability
+    class: storage.capacity.nearly-full
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Storage"}
+    params:
+      percent: {schema: {type: integer, minimum: 50, maximum: 100}, default: 90}
+    when: self.facts.storageState.reports == 'true' && self.facts.usedPercent >= double(params.percent)
+    evidence:
+      usedPercent: self.facts.usedPercent
+    message: 'It is {evidence.usedPercent} percent full.'
+    bind:
+      users: {related: {follow: [{rel: uses, dir: in}]}}
+      backups: {related: {follow: [{rel: proxmox.backs_up_to, dir: in}]}}
+    explains:
+      - {class: guests.paused.io-error, via: users, reason: A disk of the virtual machine is on it.}
+      - {class: backup.job.failed, via: users, reason: The backup was written to it.}
+      - {class: backup.guest.failed, via: backups, reason: The backup was written to it.}
+    fixes:
+      - id: free
+        title: Free space on the storage
+        steps: checks/steps/storage-full.md
+    tests:
+      fires: [checks/fixtures/storage-full.fires.yaml]
+      clears: [checks/fixtures/storage-full.clears.yaml]
+      unknown: [checks/fixtures/storage-full.unknown.yaml]
+  - id: proxmox/storage.not-active
+    version: 1.0.0
+    title: A storage is not active
+    description: >-
+      A storage that is enabled on the node is not active there: a network share does not answer, a disk is not
+      mounted, a pool was not imported. Guests whose disks are on it do not start, and backups to it fail. To keep a
+      storage off a node on purpose, restrict it to the other nodes.
+    category: availability
+    class: storage.unavailable
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Storage"}
+    when: self.facts.storageState.status == 'inactive'
+    message: It is enabled on this node and not active.
+    bind:
+      users: {related: {follow: [{rel: uses, dir: in}]}}
+      backups: {related: {follow: [{rel: proxmox.backs_up_to, dir: in}]}}
+    explains:
+      - {class: guests.onboot.not-running, via: users, reason: A disk of the guest is on it.}
+      - {class: backup.job.failed, via: users, reason: The backup was written to it.}
+      - {class: backup.guest.failed, via: backups, reason: The backup was written to it.}
+    fixes:
+      - id: activate
+        title: Find out why the storage is not active
+        steps: checks/steps/storage-not-active.md
+    tests:
+      fires: [checks/fixtures/storage-inactive.fires.yaml]
+      clears: [checks/fixtures/storage-inactive.clears.yaml]
+      unknown: [checks/fixtures/storage-inactive.unknown.yaml]
+  - id: proxmox/storage.thin-metadata-full
+    version: 1.0.0
+    title: An LVM thin pool's metadata is nearly full
+    description: >-
+      The metadata of the LVM thin pool behind the storage is used to 80 percent (a parameter) or more. When it is
+      full, the pool turns read-only and the guests on it stop writing, and their data can be damaged.
+    category: reliability
+    class: storage.thinpool.metadata-full
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Storage"}
+    params:
+      percent: {schema: {type: integer, minimum: 50, maximum: 100}, default: 80}
+    when: self.facts.storageState.type == 'lvmthin' && double(self.facts.thinPool.metadataPercent) >= double(params.percent)
+    evidence:
+      metadataPercent: self.facts.thinPool.metadataPercent
+    message: 'Its thin pool metadata is {evidence.metadataPercent} percent full.'
+    bind:
+      users: {related: {follow: [{rel: uses, dir: in}]}}
+    explains:
+      - {class: guests.paused.io-error, via: users, reason: A disk of the virtual machine is on it.}
+    fixes:
+      - id: grow
+        title: Grow the thin pool's metadata
+        steps: checks/steps/thin-metadata.md
+    tests:
+      fires: [checks/fixtures/storage-thin.fires.yaml]
+      clears: [checks/fixtures/storage-thin.clears.yaml]
+      unknown: [checks/fixtures/storage-thin.unknown.yaml]

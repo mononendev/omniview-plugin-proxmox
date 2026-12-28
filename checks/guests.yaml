@@ -1,0 +1,406 @@
+schema: omniview.checks/v1
+checks:
+  - id: proxmox/vm.io-error
+    version: 1.0.0
+    title: A virtual machine is paused by an I/O error
+    description: >-
+      QEMU paused the virtual machine because a write to one of its disks failed, mostly because its storage is
+      full. It does nothing until it is resumed.
+    category: availability
+    class: guests.paused.io-error
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    when: self.facts.guestState.status == 'io-error'
+    message: It is paused because a write to one of its disks failed.
+    fixes:
+      - id: resume
+        title: Resume the virtual machine
+        action: {plugin: proxmox, id: resume}
+        verify: {within: 5m}
+        rollback: {none: true, reason: A resumed virtual machine is not paused again.}
+        automation: never
+      - id: investigate
+        title: Find out why its disk failed
+        steps: checks/steps/io-error.md
+    tests:
+      fires: [checks/fixtures/vm-io-error.fires.yaml]
+      clears: [checks/fixtures/vm-io-error.clears.yaml]
+      unknown: [checks/fixtures/vm-io-error.unknown.yaml]
+  - id: proxmox/vm.not-started-at-boot
+    version: 1.0.0
+    title: A virtual machine that starts at boot did not start
+    description: >-
+      The virtual machine is set to start when its node boots, and the start at the node's last boot failed. Nobody
+      started it since. A virtual machine that HA manages is left to HA, one that was stopped after a successful
+      start is left alone, and one made after the boot was never asked to start.
+    category: availability
+    class: guests.onboot.not-running
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    when: self.facts.bootStart.result == 'failed'
+    evidence:
+      reason: self.facts.bootStart.reason
+      since: self.facts.bootStart.since
+    message: 'It did not start at the boot of its node: {evidence.reason}.'
+    fixes:
+      - id: start
+        title: Start the virtual machine
+        action: {plugin: proxmox, id: start}
+        verify: {within: 5m}
+        rollback: {none: true, reason: A start cannot be taken back. Shut the virtual machine down if it must not run.}
+        automation: never
+      - id: investigate
+        title: Find out why the start failed
+        steps: checks/steps/not-started-at-boot.md
+    tests:
+      fires: [checks/fixtures/vm-boot.fires.yaml]
+      clears: [checks/fixtures/vm-boot.clears.yaml]
+      unknown: [checks/fixtures/vm-boot.unknown.yaml]
+  - id: proxmox/vm.locked
+    version: 1.0.0
+    title: A virtual machine stays locked
+    description: >-
+      The virtual machine has a lock, and no task of it has run for ten minutes (a parameter). Proxmox VE locks a
+      guest while a backup, a migration, a snapshot or a clone runs; a lock that a task left behind refuses those
+      and most other changes, and the next backup of it fails. A hibernated virtual machine (lock suspended) is left
+      alone.
+    category: reliability
+    class: guests.lock.stuck
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    params:
+      minutes: {schema: {type: integer, minimum: 1, maximum: 1440}, default: 10}
+    clock: 1m
+    when: >-
+      self.facts.guestState.lock != '' && self.facts.guestState.lock != 'suspended'
+      && self.facts.lockState.running == 'false'
+      && (has(self.facts.lockState.lastEnd) ? now - timestamp(self.facts.lockState.lastEnd) > duration(string(params.minutes) + 'm') : true)
+    evidence:
+      lock: self.facts.guestState.lock
+      lastTaskEnded: "has(self.facts.lockState.lastEnd) ? self.facts.lockState.lastEnd : 'never'"
+    message: 'It is locked ({evidence.lock}) and no task of it runs. Its last task ended: {evidence.lastTaskEnded}.'
+    fixes:
+      - id: unlock
+        title: Remove the lock
+        steps: checks/steps/guest-locked.md
+    tests:
+      fires: [checks/fixtures/vm-locked.fires.yaml]
+      clears: [checks/fixtures/vm-locked.clears.yaml]
+      unknown: [checks/fixtures/vm-locked.unknown.yaml]
+  - id: proxmox/vm.ha-error
+    version: 1.0.0
+    title: HA cannot keep a virtual machine in its state
+    description: >-
+      The HA manager has the virtual machine in the state error (it gave up), fence (its node is being fenced) or
+      recovery (it looks for a node to start it on). In error, HA does nothing more until a person acts.
+    category: availability
+    class: ha.resource.error
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    when: self.facts.guestState.ha in ['error', 'fence', 'recovery']
+    evidence:
+      state: self.facts.guestState.ha
+    message: 'HA has it in the state {evidence.state}.'
+    fixes:
+      - id: investigate
+        title: Find out why HA failed
+        steps: checks/steps/ha-error.md
+    tests:
+      fires: [checks/fixtures/vm-ha.fires.yaml]
+      clears: [checks/fixtures/vm-ha.clears.yaml]
+      unknown: [checks/fixtures/vm-ha.unknown.yaml]
+  - id: proxmox/vm.not-backed-up
+    version: 1.0.0
+    title: No backup job covers a virtual machine
+    description: >-
+      No enabled backup job of the cluster includes the virtual machine. Templates are left out. A virtual machine
+      that needs no backup can have this check turned off.
+    category: reliability
+    class: backup.guest.not-covered
+    severity: info
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    when: self.facts.guestState.template == 'false' && self.facts.notBackedUp
+    message: No backup job covers it.
+    fixes:
+      - id: add
+        title: Add it to a backup job
+        steps: checks/steps/not-backed-up.md
+    tests:
+      fires: [checks/fixtures/vm-backup-job.fires.yaml]
+      clears: [checks/fixtures/vm-backup-job.clears.yaml]
+      unknown: [checks/fixtures/vm-backup-job.unknown.yaml]
+  - id: proxmox/vm.backup-failed
+    version: 1.0.0
+    title: The last backup of a virtual machine failed
+    description: >-
+      The newest backup of the virtual machine in the backup tasks of the last eight days failed. A later backup
+      that succeeds ends it.
+    category: reliability
+    class: backup.guest.failed
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    when: self.facts.lastBackup.result == 'failed'
+    evidence:
+      reason: self.facts.lastBackup.reason
+      since: self.facts.lastBackup.end
+      storage: self.facts.lastBackup.storage
+    message: 'Its last backup failed: {evidence.reason}.'
+    fixes:
+      - id: investigate
+        title: Find out why the backup failed
+        steps: checks/steps/backup-failed.md
+    tests:
+      fires: [checks/fixtures/vm-backup.fires.yaml]
+      clears: [checks/fixtures/vm-backup.clears.yaml]
+      unknown: [checks/fixtures/vm-backup.unknown.yaml]
+  - id: proxmox/vm.replication-failed
+    version: 1.0.0
+    title: A replication job of a virtual machine fails
+    description: >-
+      A storage replication job of the virtual machine failed twice or more in a row. The copy on the other node
+      grows old: a failover there loses what was written since its last good sync.
+    category: reliability
+    class: replication.job.failed
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    when: self.facts.replication.failing == 'true'
+    evidence:
+      job: self.facts.replication.job
+      failures: self.facts.replication.failCount
+      error: self.facts.replication.error
+      since: "has(self.facts.replication.since) ? self.facts.replication.since : 'never'"
+    message: 'Its replication job {evidence.job} failed {evidence.failures} times: {evidence.error}.'
+    fixes:
+      - id: investigate
+        title: Find out why replication fails
+        steps: checks/steps/replication-failed.md
+    tests:
+      fires: [checks/fixtures/vm-replication.fires.yaml]
+      clears: [checks/fixtures/vm-replication.clears.yaml]
+      unknown: [checks/fixtures/vm-replication.unknown.yaml]
+  - id: proxmox/vm.old-snapshot
+    version: 1.0.0
+    title: A virtual machine has an old snapshot
+    description: >-
+      A snapshot of the virtual machine was taken more than 30 days ago (a parameter). A snapshot keeps every block
+      that changed since it was taken, so an old one holds space and slows some storage down. It is not a backup.
+    category: hygiene
+    class: hygiene.snapshot.old
+    severity: info
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
+    params:
+      days: {schema: {type: integer, minimum: 1, maximum: 3650}, default: 30}
+    clock: 1h
+    each: {in: self.facts.snapshots, as: snapshot, key: snapshot}
+    when: now - timestamp(self.facts.snapshotTimes[snapshot]) > duration(string(params.days * 24) + 'h')
+    evidence:
+      taken: self.facts.snapshotTimes[snapshot]
+    message: 'The snapshot {snapshot} was taken on {evidence.taken}.'
+    fixes:
+      - id: delete
+        title: Delete the snapshot
+        action: {plugin: proxmox, id: delete-snapshot}
+        params: {name: snapshot}
+        verify: {within: 10m}
+        rollback: {none: true, reason: A deleted snapshot cannot be restored.}
+        automation: never
+    tests:
+      fires: [checks/fixtures/vm-snapshot.fires.yaml]
+      clears: [checks/fixtures/vm-snapshot.clears.yaml]
+      unknown: [checks/fixtures/vm-snapshot.unknown.yaml]
+  - id: proxmox/container.not-started-at-boot
+    version: 1.0.0
+    title: A container that starts at boot did not start
+    description: >-
+      The container is set to start when its node boots, and the start at the node's last boot failed. Nobody
+      started it since. A container that HA manages is left to HA, one that was stopped after a successful start is
+      left alone, and one made after the boot was never asked to start.
+    category: availability
+    class: guests.onboot.not-running
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Container"}
+    when: self.facts.bootStart.result == 'failed'
+    evidence:
+      reason: self.facts.bootStart.reason
+      since: self.facts.bootStart.since
+    message: 'It did not start at the boot of its node: {evidence.reason}.'
+    fixes:
+      - id: start
+        title: Start the container
+        action: {plugin: proxmox, id: start}
+        verify: {within: 5m}
+        rollback: {none: true, reason: A start cannot be taken back. Shut the container down if it must not run.}
+        automation: never
+      - id: investigate
+        title: Find out why the start failed
+        steps: checks/steps/not-started-at-boot.md
+    tests:
+      fires: [checks/fixtures/container-boot.fires.yaml]
+      clears: [checks/fixtures/container-boot.clears.yaml]
+      unknown: [checks/fixtures/container-boot.unknown.yaml]
+  - id: proxmox/container.locked
+    version: 1.0.0
+    title: A container stays locked
+    description: >-
+      The container has a lock, and no task of it has run for ten minutes (a parameter). Proxmox VE locks a guest
+      while a backup, a migration, a snapshot or a clone runs; a lock that a task left behind refuses those and most
+      other changes, and the next backup of it fails. A hibernated container (lock suspended) is left alone.
+    category: reliability
+    class: guests.lock.stuck
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Container"}
+    params:
+      minutes: {schema: {type: integer, minimum: 1, maximum: 1440}, default: 10}
+    clock: 1m
+    when: >-
+      self.facts.guestState.lock != '' && self.facts.guestState.lock != 'suspended'
+      && self.facts.lockState.running == 'false'
+      && (has(self.facts.lockState.lastEnd) ? now - timestamp(self.facts.lockState.lastEnd) > duration(string(params.minutes) + 'm') : true)
+    evidence:
+      lock: self.facts.guestState.lock
+      lastTaskEnded: "has(self.facts.lockState.lastEnd) ? self.facts.lockState.lastEnd : 'never'"
+    message: 'It is locked ({evidence.lock}) and no task of it runs. Its last task ended: {evidence.lastTaskEnded}.'
+    fixes:
+      - id: unlock
+        title: Remove the lock
+        steps: checks/steps/guest-locked.md
+    tests:
+      fires: [checks/fixtures/container-locked.fires.yaml]
+      clears: [checks/fixtures/container-locked.clears.yaml]
+      unknown: [checks/fixtures/container-locked.unknown.yaml]
+  - id: proxmox/container.ha-error
+    version: 1.0.0
+    title: HA cannot keep a container in its state
+    description: >-
+      The HA manager has the container in the state error (it gave up), fence (its node is being fenced) or recovery
+      (it looks for a node to start it on). In error, HA does nothing more until a person acts.
+    category: availability
+    class: ha.resource.error
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Container"}
+    when: self.facts.guestState.ha in ['error', 'fence', 'recovery']
+    evidence:
+      state: self.facts.guestState.ha
+    message: 'HA has it in the state {evidence.state}.'
+    fixes:
+      - id: investigate
+        title: Find out why HA failed
+        steps: checks/steps/ha-error.md
+    tests:
+      fires: [checks/fixtures/container-ha.fires.yaml]
+      clears: [checks/fixtures/container-ha.clears.yaml]
+      unknown: [checks/fixtures/container-ha.unknown.yaml]
+  - id: proxmox/container.not-backed-up
+    version: 1.0.0
+    title: No backup job covers a container
+    description: >-
+      No enabled backup job of the cluster includes the container. Templates are left out. A container that needs no
+      backup can have this check turned off.
+    category: reliability
+    class: backup.guest.not-covered
+    severity: info
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Container"}
+    when: self.facts.guestState.template == 'false' && self.facts.notBackedUp
+    message: No backup job covers it.
+    fixes:
+      - id: add
+        title: Add it to a backup job
+        steps: checks/steps/not-backed-up.md
+    tests:
+      fires: [checks/fixtures/container-backup-job.fires.yaml]
+      clears: [checks/fixtures/container-backup-job.clears.yaml]
+      unknown: [checks/fixtures/container-backup-job.unknown.yaml]
+  - id: proxmox/container.backup-failed
+    version: 1.0.0
+    title: The last backup of a container failed
+    description: >-
+      The newest backup of the container in the backup tasks of the last eight days failed. A later backup that
+      succeeds ends it.
+    category: reliability
+    class: backup.guest.failed
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Container"}
+    when: self.facts.lastBackup.result == 'failed'
+    evidence:
+      reason: self.facts.lastBackup.reason
+      since: self.facts.lastBackup.end
+      storage: self.facts.lastBackup.storage
+    message: 'Its last backup failed: {evidence.reason}.'
+    fixes:
+      - id: investigate
+        title: Find out why the backup failed
+        steps: checks/steps/backup-failed.md
+    tests:
+      fires: [checks/fixtures/container-backup.fires.yaml]
+      clears: [checks/fixtures/container-backup.clears.yaml]
+      unknown: [checks/fixtures/container-backup.unknown.yaml]
+  - id: proxmox/container.replication-failed
+    version: 1.0.0
+    title: A replication job of a container fails
+    description: >-
+      A storage replication job of the container failed twice or more in a row. The copy on the other node grows
+      old: a failover there loses what was written since its last good sync.
+    category: reliability
+    class: replication.job.failed
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Container"}
+    when: self.facts.replication.failing == 'true'
+    evidence:
+      job: self.facts.replication.job
+      failures: self.facts.replication.failCount
+      error: self.facts.replication.error
+      since: "has(self.facts.replication.since) ? self.facts.replication.since : 'never'"
+    message: 'Its replication job {evidence.job} failed {evidence.failures} times: {evidence.error}.'
+    fixes:
+      - id: investigate
+        title: Find out why replication fails
+        steps: checks/steps/replication-failed.md
+    tests:
+      fires: [checks/fixtures/container-replication.fires.yaml]
+      clears: [checks/fixtures/container-replication.clears.yaml]
+      unknown: [checks/fixtures/container-replication.unknown.yaml]
+  - id: proxmox/container.old-snapshot
+    version: 1.0.0
+    title: A container has an old snapshot
+    description: >-
+      A snapshot of the container was taken more than 30 days ago (a parameter). A snapshot keeps every block that
+      changed since it was taken, so an old one holds space and slows some storage down. It is not a backup.
+    category: hygiene
+    class: hygiene.snapshot.old
+    severity: info
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Container"}
+    params:
+      days: {schema: {type: integer, minimum: 1, maximum: 3650}, default: 30}
+    clock: 1h
+    each: {in: self.facts.snapshots, as: snapshot, key: snapshot}
+    when: now - timestamp(self.facts.snapshotTimes[snapshot]) > duration(string(params.days * 24) + 'h')
+    evidence:
+      taken: self.facts.snapshotTimes[snapshot]
+    message: 'The snapshot {snapshot} was taken on {evidence.taken}.'
+    fixes:
+      - id: delete
+        title: Delete the snapshot
+        action: {plugin: proxmox, id: delete-snapshot}
+        params: {name: snapshot}
+        verify: {within: 10m}
+        rollback: {none: true, reason: A deleted snapshot cannot be restored.}
+        automation: never
+    tests:
+      fires: [checks/fixtures/container-snapshot.fires.yaml]
+      clears: [checks/fixtures/container-snapshot.clears.yaml]
+      unknown: [checks/fixtures/container-snapshot.unknown.yaml]

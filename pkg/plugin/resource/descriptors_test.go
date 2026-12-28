@@ -29,7 +29,7 @@ func TestALateTeardownKeepsTheProbeOfTheNextStart(t *testing.T) {
 	late, live := &proxmox.Client{}, &proxmox.Client{}
 	state.set("c", cephProbe{client: live, ceph: true})
 	state.forget("c", late)
-	if ceph, probed := state.get("c"); !ceph || !probed {
+	if probe, probed := state.get("c"); !probe.ceph || !probed {
 		t.Fatal("the probe of the live client is gone")
 	}
 	state.forget("c", live)

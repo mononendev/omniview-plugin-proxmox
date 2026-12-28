@@ -1,5 +1,5 @@
 import type { OverviewPageV1, ContextV1, DetailPageViewV1, DetailSection, DetailSource, DetailState } from '@omniviewdev/runtime/ui/pages/v1';
-import { useConnectionReadiness, useResourceTypes } from '@omniviewdev/runtime/ui/v2';
+import { useConnectionFindings, useConnectionReadiness, useResourceTypes } from '@omniviewdev/runtime/ui/v2';
 import { useMemo } from 'react';
 
 import { connectionFace, useChosenConnection } from '../connection/chosen';
@@ -23,7 +23,7 @@ const refreshNothing = (): Promise<void> => Promise.resolve();
  * The overview's one data hook: the connection's health, capacity, workload counts, per-node load, storage and busiest guests, all from the watched `/cluster/resources` types (refreshed as they are), plus `ceph status`
  * on clusters where connecting found Ceph. A connection that is not connected says so and offers Connect: a page never starts a connection by being opened.
  */
-export function useOverviewPage({ plugin, route }: ContextV1): DetailPageViewV1 {
+export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailPageViewV1 {
   const connection = useChosenConnection(plugin, route.connection);
   const connectionID = connection.chosen?.id;
   const readiness = useConnectionReadiness({ pluginID: PLUGIN_ID, connectionID: connectionID ?? '', enabled: connectionID !== undefined });
@@ -39,6 +39,8 @@ export function useOverviewPage({ plugin, route }: ContextV1): DetailPageViewV1 
   const cephStatus = ceph.entries[0]?.data;
   const summary = useMemo(() => (cephStatus === undefined || ceph.state.kind === 'failed' ? undefined : summarizeCephStatus(cephStatus)), [cephStatus, ceph.state.kind]);
   const stale = cluster.error !== undefined;
+  // What the plugin's checks found on the connection: the one judge of what is wrong.
+  const found = useConnectionFindings(findings, reading === undefined ? undefined : { connection: reading });
 
   let state: DetailState;
   let sections: readonly DetailSection[] = NO_SECTIONS;
@@ -70,7 +72,7 @@ export function useOverviewPage({ plugin, route }: ContextV1): DetailPageViewV1 
     state = { kind: 'loading' };
   } else {
     state = { kind: 'ready' };
-    sections = overviewSections(overview, summary, stale);
+    sections = overviewSections(overview, summary, stale, found);
   }
 
   const guestCount = overview.summary.virtualMachines.total + overview.summary.containers.total;

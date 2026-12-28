@@ -1,11 +1,13 @@
 import type { StatItem } from '@omniviewdev/kit';
-import type { DetailListRow, DetailSection } from '@omniviewdev/runtime/ui/pages/v1';
+import type { DetailSection } from '@omniviewdev/runtime/ui/pages/v1';
 
 import { objectRef } from '../kinds/sections';
 import { none, RATIO_COLUMN_WIDTH, ratioCell, statusCell, USAGE_THRESHOLDS } from '../kinds/cells';
 import { RESOURCE_KEYS } from '../constants';
+import type { ConnectionFindingsV1 } from '@omniviewdev/runtime/ui/v2';
 import { type CephStatusSummary } from '../utils/cephStatus';
-import type { ClusterOverview, GuestBreakdown, GuestLoad, Issue } from '../utils/clusterOverview';
+import { attentionSection } from './attention';
+import type { ClusterOverview, GuestBreakdown, GuestLoad } from '../utils/clusterOverview';
 import type { Capacity } from '../utils/clusterSummary';
 import { formatBytes, formatDuration, formatPercent, statusRole } from '../utils/format';
 
@@ -26,17 +28,6 @@ function toneOf(fraction: number | undefined, thresholds: readonly { readonly at
   const hit = [...thresholds].reverse().find((threshold) => fraction >= threshold.at);
   return hit === undefined ? undefined : (hit.tone as StatItem['tone']);
 }
-
-/** The words under a connection's figures: what is wrong, or that nothing is. */
-export function issueRows(issues: readonly Issue[]): readonly DetailListRow[] {
-  return issues.map((issue, index) => ({
-    id: `${index}:${issue.message}`,
-    lead: { kind: 'status', label: issue.severity === 'danger' ? 'Error' : 'Warning', role: issue.severity === 'danger' ? 'error' : 'attention' },
-    title: { kind: 'text', text: issue.message },
-  }));
-}
-
-export const ALL_WELL = 'All nodes online, all storage available and under 85% full, every guest running or stopped.';
 
 function guestParts(guests: GuestBreakdown): string {
   const parts = [`${guests.stopped} stopped`];
@@ -158,21 +149,9 @@ function sectionsOf(overview: ClusterOverview): readonly DetailSection[] {
 }
 
 /** The Overview of a connection: what needs attention, the capacity and workload figures, then its nodes, storage and busiest guests. */
-export function overviewSections(overview: ClusterOverview, ceph: CephStatusSummary | undefined, stale: boolean): readonly DetailSection[] {
-  const issues: Issue[] = [
-    ...(stale ? [{ severity: 'warning' as const, message: 'The last refresh failed; figures may be stale' }] : []),
-    ...overview.issues,
-    ...(ceph?.health.checks ?? []).filter((check) => !check.muted).map((check): Issue => ({ severity: check.severity === 'HEALTH_ERR' ? 'danger' : 'warning', message: `Ceph: ${check.summary}` })),
-  ];
+export function overviewSections(overview: ClusterOverview, ceph: CephStatusSummary | undefined, stale: boolean, found: ConnectionFindingsV1): readonly DetailSection[] {
   return [
-    {
-      kind: 'list',
-      id: 'attention',
-      title: issues.length === 0 ? 'Health' : 'Needs attention',
-      ...(issues.length === 0 ? {} : { count: issues.length }),
-      placement: 'main',
-      rows: issues.length === 0 ? [{ id: 'well', lead: { kind: 'status', label: 'Healthy', role: 'healthy' }, title: { kind: 'text', text: ALL_WELL } }] : issueRows(issues),
-    },
+    attentionSection(found, ceph, stale),
     { kind: 'stats', id: 'capacity', title: 'Capacity', placement: 'main', items: capacityStats(overview, ceph) },
     { kind: 'stats', id: 'workload', title: 'Workload', placement: 'main', items: workloadStats(overview) },
     ...sectionsOf(overview),

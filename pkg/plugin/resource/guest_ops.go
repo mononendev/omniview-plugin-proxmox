@@ -41,7 +41,12 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 		return resourcev2.Value{}, resourcev2.NewError("UNSUPPORTED", "Guest actions act on one guest, not on a type.")
 	}
 	ref := request.Reference
+	if request.ExpectedRevision != nil && !pinnedActions[request.Action] {
+		return resourcev2.Value{}, resourcev2.WriteRefused(resourcev2.NewError("UNSUPPORTED", "The action "+request.Action+" cannot be held to a revision."))
+	}
 	switch request.Action {
+	case actionDeleteSnapshot:
+		return k.deleteGuestSnapshot(ctx, client, request)
 	case actionLive:
 		return k.guestLive(ctx, client, request)
 	case actionHostView:
@@ -74,6 +79,9 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 	}
 	for _, a := range k.actions() {
 		if a.id == request.Action {
+			if err := k.holdToRevision(ctx, client, request); err != nil {
+				return resourcev2.Value{}, err
+			}
 			return k.lifecycle(ctx, client, ref, a)
 		}
 	}

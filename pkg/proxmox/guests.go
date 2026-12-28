@@ -84,6 +84,9 @@ func (c *Client) FindGuest(ctx context.Context, id string) (GuestRef, error) {
 // has none.
 type GuestState struct {
 	Status string `json:"status"`
+	// QMPStatus is QEMU's own status of a VM that runs: running, paused,
+	// io-error, suspended…; empty for a container.
+	QMPStatus string `json:"qmpstatus"`
 	Lock   string `json:"lock"`
 	// HA is whether HA manages the guest, and the state of HA's manager for it (not the requested state).
 	HA struct {

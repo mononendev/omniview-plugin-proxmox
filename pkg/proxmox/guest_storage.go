@@ -2,6 +2,7 @@ package proxmox
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,6 +41,11 @@ type GuestDetail struct {
 	Storage []string
 	// Incarnation is the guest's guestIncarnation.
 	Incarnation string
+	// OnBoot is the guest's onboot option: start it when its node boots.
+	OnBoot bool
+	// Digest is the digest of the guest's configuration file, which changes
+	// with every change of it, a snapshot included.
+	Digest string
 }
 
 type cachedGuest struct {
@@ -107,10 +113,11 @@ func (c *Client) GuestDetails(ctx context.Context, guests []Guest) map[string]Gu
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			config, _, err := c.GuestConfig(ctx, GuestRef{ID: g.ID, Node: g.Node})
+			config, digest, err := c.GuestConfig(ctx, GuestRef{ID: g.ID, Node: g.Node})
 			if err == nil {
 				read[i] = &cachedGuest{node: g.Node, readAt: now, detail: GuestDetail{
 					Storage: configStorage(config), Incarnation: guestIncarnation(g.ID, config),
+					OnBoot: configFlag(config, "onboot"), Digest: digest,
 				}}
 				return
 			}
@@ -167,6 +174,21 @@ func guestIncarnation(id string, config map[string]any) string {
 		return uid
 	}
 	return id
+}
+
+// configFlag reads a boolean option of a config, which Proxmox gives as 1 or 0.
+func configFlag(config map[string]any, key string) bool {
+	switch v := config[key].(type) {
+	case json.Number:
+		return v.String() == "1"
+	case float64:
+		return v == 1
+	case string:
+		return v == "1"
+	case bool:
+		return v
+	}
+	return false
 }
 
 // configOption returns an option of a config value such as

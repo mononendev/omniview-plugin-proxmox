@@ -19,7 +19,7 @@ func taskKind() *kind {
 		label:         "Tasks",
 		noun:          "task",
 		sourceEnabled: true,
-		relationships: []resourcev2.RelationshipDescriptor{relTaskNode},
+		relationships: []resourcev2.RelationshipDescriptor{relTaskNode, relTaskStorage},
 		list: func(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry, error) {
 			tasks, err := client.ClusterTasks(ctx)
 			if err != nil {
@@ -38,6 +38,9 @@ func taskKind() *kind {
 				if tasks[i].Raw, err = withTaskRefs(e.Raw, head.Node); err != nil {
 					return nil, fmt.Errorf("encode task %s: %w", e.ID, err)
 				}
+			}
+			if err := deriveTasks(ctx, client, tasks); err != nil {
+				return nil, err
 			}
 			return tasks, nil
 		},

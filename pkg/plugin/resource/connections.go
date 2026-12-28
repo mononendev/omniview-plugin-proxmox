@@ -122,7 +122,10 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			}
 			managers.Store(client, m)
 			nodeaccess.Register(conn.ID, m)
-			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph})
+			// The cluster's identifier needs Sys.Audit on /: a token without it
+			// connects all the same, and its findings are the connection's own.
+			quorum, _ := client.ClusterQuorum(ctx)
+			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph, clusterID: quorum.ClusterID})
 			return finish(nil, hasCeph)
 		},
 		OnStop: func(_ context.Context, conn types.Connection, client *proxmox.Client) error {

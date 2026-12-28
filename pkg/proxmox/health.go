@@ -1,0 +1,708 @@
+package proxmox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The reads behind the plugin's checks. Each is cached for as long as what it
+// reads can be old without a check saying something false, and a failed read
+// is cached for a minute at most, so that a token without the right asks once
+// a minute and not at every poll. A read that failed gives no value: the facts
+// that depend on it are left out, and a check that reads them cannot tell.
+
+// errorTTL bounds how long a failed read is remembered.
+const errorTTL = time.Minute
+
+// healthCache holds the reads of one client.
+type healthCache struct {
+	mu      sync.Mutex
+	entries map[string]*cacheEntry
+	// offline is when the plugin first saw each node not online.
+	offline map[string]time.Time
+	// boots is the boot time of each node, kept while uptime agrees with it.
+	boots map[string]int64
+	// disks schedules the SMART reads: lastAny is the last read of any node.
+	disksLastAny time.Time
+	started      time.Time
+	snapshots    map[string]snapshotRead
+	backupRuns   map[string]BackupRun
+	now          func() time.Time
+}
+
+type cacheEntry struct {
+	mu    sync.Mutex
+	at    time.Time
+	ttl   time.Duration
+	value any
+	err   error
+}
+
+// Now is the time of the client's checks: the clock that SetClock gave, or the
+// system's.
+func (c *Client) Now() time.Time { return c.health.clock() }
+
+// SetClock makes the reads of the checks see the time that now gives: a test
+// replays recorded answers at the time they were recorded.
+func (c *Client) SetClock(now func() time.Time) {
+	c.health.mu.Lock()
+	defer c.health.mu.Unlock()
+	c.health.now = now
+}
+
+func (h *healthCache) clock() time.Time {
+	h.mu.Lock()
+	now := h.now
+	h.mu.Unlock()
+	if now != nil {
+		return now()
+	}
+	return time.Now()
+}
+
+func (h *healthCache) entry(key string) *cacheEntry {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.entries == nil {
+		h.entries = map[string]*cacheEntry{}
+	}
+	e, ok := h.entries[key]
+	if !ok {
+		e = &cacheEntry{}
+		h.entries[key] = e
+	}
+	return e
+}
+
+// cached returns the value of key, reading it when it is older than ttl. One
+// read of a key runs at a time: sources that poll at once share it.
+func cached[T any](ctx context.Context, c *Client, key string, ttl time.Duration, read func(context.Context) (T, error)) (T, error) {
+	e := c.health.entry(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := c.health.clock()
+	if !e.at.IsZero() && now.Sub(e.at) < e.ttl {
+		if e.err != nil {
+			var zero T
+			return zero, e.err
+		}
+		return e.value.(T), nil
+	}
+	value, err := read(ctx)
+	if err != nil && ctx.Err() != nil {
+		// A read that was called off says nothing of the cluster.
+		return value, err
+	}
+	e.at, e.value, e.err, e.ttl = now, value, err, ttl
+	if err != nil {
+		e.ttl = min(ttl, errorTTL)
+	}
+	return value, err
+}
+
+// RecentClusterResources is ClusterResources read at most every nine seconds:
+// what the facts of one kind read of the others, which their own sources read
+// every ten.
+func (c *Client) RecentClusterResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
+	return cached(ctx, c, "resources/"+string(typ), 9*time.Second, func(ctx context.Context) ([]ClusterResource, error) {
+		return c.ClusterResources(ctx, typ)
+	})
+}
+
+// Permissions are the privileges of the token by ACL path, as
+// GET /access/permissions gives them.
+type Permissions map[string]map[string]int
+
+// Has says whether the token holds priv on path: the privileges of the
+// closest listed path at or above it.
+func (p Permissions) Has(path, priv string) bool {
+	for {
+		if privs, ok := p[path]; ok {
+			_, has := privs[priv]
+			return has
+		}
+		if path == "/" || path == "" {
+			return false
+		}
+		i := strings.LastIndexByte(path, '/')
+		path = path[:i]
+		if path == "" {
+			path = "/"
+		}
+	}
+}
+
+// AllGuests says whether the token sees every guest: VM.Audit on /vms and on
+// no guest path without it. Lists filtered by that right are then whole.
+func (p Permissions) AllGuests() bool {
+	if !p.Has("/vms", "VM.Audit") {
+		return false
+	}
+	for path, privs := range p {
+		if strings.HasPrefix(path, "/vms/") {
+			if _, has := privs["VM.Audit"]; !has {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// NodeTasks says whether the token sees every task of a node, not only its own.
+func (p Permissions) NodeTasks(node string) bool {
+	return p.Has("/nodes/"+node, "Sys.Audit")
+}
+
+// TokenPermissions reads the privileges of the token.
+func (c *Client) TokenPermissions(ctx context.Context) (Permissions, error) {
+	return cached(ctx, c, "permissions", 10*time.Minute, func(ctx context.Context) (Permissions, error) {
+		var p Permissions
+		err := c.get(ctx, "/access/permissions", nil, &p)
+		return p, err
+	})
+}
+
+// Quorum is what GET /cluster/status says of the cluster as a whole.
+type Quorum struct {
+	// ClusterID is Proxmox VE's random identifier of the cluster, or of a
+	// standalone node; empty before Proxmox VE 9.
+	ClusterID string
+	// Quorate is false when the node that answered has no quorum. A
+	// standalone node always has it.
+	Quorate bool
+	// Local is the node that answered the request.
+	Local string
+}
+
+// ClusterQuorum reads /cluster/status, which needs Sys.Audit on /.
+func (c *Client) ClusterQuorum(ctx context.Context) (Quorum, error) {
+	return cached(ctx, c, "quorum", 30*time.Second, func(ctx context.Context) (Quorum, error) {
+		var raw []struct {
+			Type      string `json:"type"`
+			Name      string `json:"name"`
+			Local     int    `json:"local"`
+			Quorate   *int   `json:"quorate"`
+			ClusterID string `json:"cluster-id"`
+		}
+		if err := c.get(ctx, "/cluster/status", nil, &raw); err != nil {
+			return Quorum{}, err
+		}
+		q := Quorum{Quorate: true}
+		for _, e := range raw {
+			switch e.Type {
+			case "cluster":
+				q.Quorate = e.Quorate != nil && *e.Quorate == 1
+				if e.ClusterID != "" {
+					q.ClusterID = e.ClusterID
+				}
+			case "node":
+				if e.Local == 1 {
+					q.Local = e.Name
+				}
+				if q.ClusterID == "" && e.ClusterID != "" {
+					q.ClusterID = e.ClusterID
+				}
+			}
+		}
+		return q, nil
+	})
+}
+
+// LRMReports is the time of the last report of the HA local resource manager
+// of each node (GET /cluster/ha/status/current, Sys.Audit on /). The LRM
+// writes one every few seconds, also when HA manages nothing.
+func (c *Client) LRMReports(ctx context.Context) (map[string]int64, error) {
+	return cached(ctx, c, "lrm", 30*time.Second, func(ctx context.Context) (map[string]int64, error) {
+		var raw []struct {
+			Type      string `json:"type"`
+			Node      string `json:"node"`
+			Timestamp int64  `json:"timestamp"`
+		}
+		if err := c.get(ctx, "/cluster/ha/status/current", nil, &raw); err != nil {
+			return nil, err
+		}
+		out := map[string]int64{}
+		for _, e := range raw {
+			if e.Type == "lrm" && e.Node != "" && e.Timestamp > 0 {
+				out[e.Node] = e.Timestamp
+			}
+		}
+		return out, nil
+	})
+}
+
+// NotBackedUp is the set of guests (qemu/100, lxc/200) that no backup job
+// covers (GET /cluster/backup-info/not-backed-up, Sys.Audit on /).
+func (c *Client) NotBackedUp(ctx context.Context) (map[string]bool, error) {
+	return cached(ctx, c, "not-backed-up", 10*time.Minute, func(ctx context.Context) (map[string]bool, error) {
+		var raw []struct {
+			Type string `json:"type"`
+			VMID int64  `json:"vmid"`
+		}
+		if err := c.get(ctx, "/cluster/backup-info/not-backed-up", nil, &raw); err != nil {
+			return nil, err
+		}
+		out := map[string]bool{}
+		for _, e := range raw {
+			out[e.Type+"/"+strconv.FormatInt(e.VMID, 10)] = true
+		}
+		return out, nil
+	})
+}
+
+// StorageDefinition is one entry of the cluster's storage configuration.
+type StorageDefinition struct {
+	Storage  string `json:"storage"`
+	Type     string `json:"type"`
+	VGName   string `json:"vgname"`
+	ThinPool string `json:"thinpool"`
+}
+
+// StorageDefinitions reads GET /storage, filtered by Datastore.Audit.
+func (c *Client) StorageDefinitions(ctx context.Context) (map[string]StorageDefinition, error) {
+	return cached(ctx, c, "storage-config", 10*time.Minute, func(ctx context.Context) (map[string]StorageDefinition, error) {
+		var raw []StorageDefinition
+		if err := c.get(ctx, "/storage", nil, &raw); err != nil {
+			return nil, err
+		}
+		out := make(map[string]StorageDefinition, len(raw))
+		for _, d := range raw {
+			out[d.Storage] = d
+		}
+		return out, nil
+	})
+}
+
+// ThinPool is one LVM thin pool of a node.
+type ThinPool struct {
+	LV           string `json:"lv"`
+	VG           string `json:"vg"`
+	MetadataSize int64  `json:"metadata_size"`
+	MetadataUsed int64  `json:"metadata_used"`
+}
+
+// ThinPools reads GET /nodes/{node}/disks/lvmthin (Sys.Audit on the node).
+func (c *Client) ThinPools(ctx context.Context, node string) ([]ThinPool, error) {
+	return cached(ctx, c, "lvmthin/"+node, 5*time.Minute, func(ctx context.Context) ([]ThinPool, error) {
+		var raw []ThinPool
+		err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/disks/lvmthin", nil, &raw)
+		return raw, err
+	})
+}
+
+// ZFSPool is one ZFS pool of a node and its health (ONLINE, DEGRADED…).
+type ZFSPool struct {
+	Name   string `json:"name"`
+	Health string `json:"health"`
+}
+
+// ZFSPools reads GET /nodes/{node}/disks/zfs (Sys.Audit on the node). It runs
+// `zpool list` on the node.
+func (c *Client) ZFSPools(ctx context.Context, node string) ([]ZFSPool, error) {
+	return cached(ctx, c, "zfs/"+node, 5*time.Minute, func(ctx context.Context) ([]ZFSPool, error) {
+		var raw []ZFSPool
+		err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/disks/zfs", nil, &raw)
+		return raw, err
+	})
+}
+
+// Certificate is one certificate file of a node and when it ends.
+type Certificate struct {
+	File     string `json:"filename"`
+	NotAfter int64  `json:"notafter"`
+}
+
+// Certificates reads GET /nodes/{node}/certificates/info (Sys.Audit on the node).
+func (c *Client) Certificates(ctx context.Context, node string) ([]Certificate, error) {
+	return cached(ctx, c, "certificates/"+node, time.Hour, func(ctx context.Context) ([]Certificate, error) {
+		var raw []Certificate
+		err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/certificates/info", nil, &raw)
+		return raw, err
+	})
+}
+
+// Disk is one disk of a node and its SMART health: PASSED or OK when SMART
+// says it is good, FAILED when it says it is failing, UNKNOWN when the disk
+// has none (a virtual disk) or smartctl could not tell.
+type Disk struct {
+	Path   string `json:"devpath"`
+	Health string `json:"health"`
+}
+
+// Bounds of the SMART reads: GET /nodes/{node}/disks/list runs smartctl on
+// every disk of the node, which can wake a disk that sleeps.
+const (
+	diskReadEvery   = 6 * time.Hour
+	diskReadSpacing = 10 * time.Minute
+)
+
+// errNotRead is the answer for a read the schedule has not made yet.
+var errNotRead = errors.New("not read yet")
+
+// DiskHealth gives the SMART health of the disks of a node from the last read.
+// A node is read at most every six hours, one node of the cluster at a time
+// with ten minutes between two reads, and none in the first ten minutes of the
+// client: a start of the plugin reads no node at once. Until a node was read it
+// fails with an error.
+func (c *Client) DiskHealth(ctx context.Context, node string) ([]Disk, error) {
+	e := c.health.entry("disks/" + node)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := c.health.clock()
+	if !e.at.IsZero() && now.Sub(e.at) < e.ttl {
+		if e.err != nil {
+			return nil, e.err
+		}
+		return e.value.([]Disk), nil
+	}
+	c.health.mu.Lock()
+	if c.health.started.IsZero() {
+		c.health.started = now
+	}
+	due := now.Sub(c.health.started) >= diskReadSpacing && now.Sub(c.health.disksLastAny) >= diskReadSpacing
+	if due {
+		c.health.disksLastAny = now
+	}
+	c.health.mu.Unlock()
+	if !due {
+		if e.at.IsZero() {
+			return nil, errNotRead
+		}
+		// What was read stays until the next read: SMART changes slowly.
+		if e.err != nil {
+			return nil, e.err
+		}
+		return e.value.([]Disk), nil
+	}
+	var raw []Disk
+	err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/disks/list", nil, &raw)
+	if err != nil && ctx.Err() != nil {
+		return nil, err
+	}
+	e.at, e.value, e.err, e.ttl = now, raw, err, diskReadEvery
+	if err != nil {
+		e.ttl = errorTTL
+	}
+	return raw, err
+}
+
+// ReplicationState is the state of one replication job.
+type ReplicationState struct {
+	ID        string `json:"id"`
+	Guest     string `json:"guest"`
+	FailCount int64  `json:"fail_count"`
+	Error     string `json:"error"`
+	LastSync  int64  `json:"last_sync"`
+	LastTry   int64  `json:"last_try"`
+}
+
+// Replication gives the state of the replication jobs by guest VMID. It reads
+// GET /cluster/replication, and only when jobs exist the state of each of the
+// nodes (GET /nodes/{node}/replication, Sys.Audit on the node).
+func (c *Client) Replication(ctx context.Context, nodes []string) (map[string][]ReplicationState, error) {
+	jobs, err := cached(ctx, c, "replication-jobs", 5*time.Minute, func(ctx context.Context) ([]json.RawMessage, error) {
+		var raw []json.RawMessage
+		err := c.get(ctx, "/cluster/replication", nil, &raw)
+		return raw, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]ReplicationState{}
+	if len(jobs) == 0 {
+		return out, nil
+	}
+	for _, node := range nodes {
+		states, err := cached(ctx, c, "replication/"+node, 5*time.Minute, func(ctx context.Context) ([]ReplicationState, error) {
+			var raw []ReplicationState
+			err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/replication", nil, &raw)
+			return raw, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range states {
+			out[s.Guest] = append(out[s.Guest], s)
+		}
+	}
+	return out, nil
+}
+
+// nodeTask is one task of a node's task list.
+type nodeTask struct {
+	UPID      string `json:"upid"`
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	StartTime int64  `json:"starttime"`
+	EndTime   int64  `json:"endtime"`
+}
+
+func (c *Client) nodeTasks(ctx context.Context, node string, query url.Values) ([]nodeTask, error) {
+	var raw []nodeTask
+	err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/tasks", query, &raw)
+	return raw, err
+}
+
+// BootStart is what the start of the guests at a node's boot did: the
+// startall task that pve-guests runs at every boot.
+type BootStart struct {
+	// Done is false while no startall task of this boot has ended.
+	Done bool
+	// End is when the startall task ended.
+	End int64
+	// Failed holds the reason of each guest whose start failed, by VMID.
+	Failed map[string]string
+	// Started holds the guests that were started, by VMID.
+	Started map[string]bool
+}
+
+var (
+	startLine       = regexp.MustCompile(`^Starting (?:VM|CT) (\d+)$`)
+	startFailedLine = regexp.MustCompile(`^Starting (?:VM|CT) (\d+) failed: (.*)$`)
+)
+
+// maxBootLogLines bounds the read of a startall log: two lines per guest.
+const maxBootLogLines = 5000
+
+// BootStartOf reads the startall task of the boot of node at boot (a Unix
+// time) and its log. It needs Sys.Audit on the node to see the task.
+func (c *Client) BootStartOf(ctx context.Context, node string, boot int64) (BootStart, error) {
+	key := "startall/" + node + "/" + strconv.FormatInt(boot, 10)
+	e := c.health.entry(key)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := c.health.clock()
+	if !e.at.IsZero() && now.Sub(e.at) < e.ttl {
+		if e.err != nil {
+			return BootStart{}, e.err
+		}
+		return e.value.(BootStart), nil
+	}
+	value, err := c.readBootStart(ctx, node, boot)
+	if err != nil && ctx.Err() != nil {
+		return value, err
+	}
+	e.at, e.value, e.err = now, value, err
+	switch {
+	case err != nil:
+		e.ttl = errorTTL
+	case value.Done:
+		// A task that ended does not change.
+		e.ttl = 24 * time.Hour
+	default:
+		e.ttl = 2 * time.Minute
+	}
+	return value, err
+}
+
+func (c *Client) readBootStart(ctx context.Context, node string, boot int64) (BootStart, error) {
+	// The boot time comes from the uptime, which is rounded.
+	tasks, err := c.nodeTasks(ctx, node, url.Values{
+		"typefilter": {"startall"}, "since": {strconv.FormatInt(boot-120, 10)}, "limit": {"5"}, "source": {"all"},
+	})
+	if err != nil {
+		return BootStart{}, err
+	}
+	// The first startall of this boot: one that a person ran later starts no
+	// guest that the boot did not.
+	var task *nodeTask
+	for i := range tasks {
+		t := &tasks[i]
+		if t.EndTime > 0 && t.StartTime >= boot-120 && (task == nil || t.StartTime < task.StartTime) {
+			task = t
+		}
+	}
+	if task == nil {
+		return BootStart{}, nil
+	}
+	lines, err := c.TaskLog(ctx, node, task.UPID, 0, maxBootLogLines)
+	if err != nil {
+		return BootStart{}, err
+	}
+	out := BootStart{Done: true, End: task.EndTime, Failed: map[string]string{}, Started: map[string]bool{}}
+	starting := ""
+	for _, line := range lines {
+		text := strings.TrimSpace(line.T)
+		if m := startFailedLine.FindStringSubmatch(text); m != nil {
+			out.Failed[m[1]] = m[2]
+			delete(out.Started, m[1])
+			starting = ""
+			continue
+		}
+		if m := startLine.FindStringSubmatch(text); m != nil {
+			starting = m[1]
+			out.Started[starting] = true
+			continue
+		}
+		if starting != "" && text != "" && !strings.HasPrefix(text, "Waiting for ") && !strings.HasPrefix(text, "TASK ") {
+			// The start was refused before its task began: the line is why.
+			out.Failed[starting] = text
+			delete(out.Started, starting)
+			starting = ""
+		}
+	}
+	return out, nil
+}
+
+// StartedSince says whether the guest was started successfully on node after
+// the Unix time after, by a task of its own (qmstart, vzstart).
+func (c *Client) StartedSince(ctx context.Context, node, guestType, vmid string, after int64) (bool, error) {
+	key := "started/" + node + "/" + vmid + "/" + strconv.FormatInt(after, 10)
+	return cached(ctx, c, key, 5*time.Minute, func(ctx context.Context) (bool, error) {
+		typ := map[string]string{"qemu": "qmstart", "lxc": "vzstart"}[guestType]
+		tasks, err := c.nodeTasks(ctx, node, url.Values{
+			"vmid": {vmid}, "typefilter": {typ}, "since": {strconv.FormatInt(after+1, 10)}, "limit": {"20"}, "source": {"archive"},
+		})
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(tasks, func(t nodeTask) bool { return t.Status == "OK" }), nil
+	})
+}
+
+// LastTask is the newest task of a guest on a node.
+type LastTask struct {
+	// None is true when the node lists no task of the guest.
+	None bool
+	// Running is true while the newest task runs.
+	Running bool
+	// End is when the newest task ended.
+	End int64
+}
+
+// GuestLastTask reads the newest task of a guest on its node (Sys.Audit on the
+// node to see the tasks of others).
+func (c *Client) GuestLastTask(ctx context.Context, node, vmid string) (LastTask, error) {
+	return cached(ctx, c, "last-task/"+node+"/"+vmid, 2*time.Minute, func(ctx context.Context) (LastTask, error) {
+		tasks, err := c.nodeTasks(ctx, node, url.Values{"vmid": {vmid}, "limit": {"1"}, "source": {"all"}})
+		if err != nil {
+			return LastTask{}, err
+		}
+		if len(tasks) == 0 {
+			return LastTask{None: true}, nil
+		}
+		t := tasks[0]
+		if t.EndTime == 0 || t.Status == "" || t.Status == "RUNNING" {
+			return LastTask{Running: true}, nil
+		}
+		return LastTask{End: t.EndTime}, nil
+	})
+}
+
+// NodeBoot is the boot time of a node from its uptime. A later uptime that
+// agrees with it within two minutes keeps it, so that the time does not move
+// with the rounding of the uptime.
+func (c *Client) NodeBoot(node string, uptime int64) int64 {
+	now := c.health.clock().Unix()
+	boot := now - uptime
+	c.health.mu.Lock()
+	defer c.health.mu.Unlock()
+	if c.health.boots == nil {
+		c.health.boots = map[string]int64{}
+	}
+	if kept, ok := c.health.boots[node]; ok && kept-boot < 120 && boot-kept < 120 {
+		return kept
+	}
+	c.health.boots[node] = boot
+	return boot
+}
+
+// OfflineSince is when the plugin first saw the node not online; the zero time
+// for a node that is online. The time is the plugin's own: it is lost when the
+// plugin starts again.
+func (c *Client) OfflineSince(node string, online bool) time.Time {
+	now := c.health.clock()
+	c.health.mu.Lock()
+	defer c.health.mu.Unlock()
+	if c.health.offline == nil {
+		c.health.offline = map[string]time.Time{}
+	}
+	if online {
+		delete(c.health.offline, node)
+		return time.Time{}
+	}
+	since, ok := c.health.offline[node]
+	if !ok {
+		since = now
+		c.health.offline[node] = since
+	}
+	return since
+}
+
+// Snapshot is one snapshot of a guest and when it was taken.
+type Snapshot struct {
+	Name string
+	Time int64
+}
+
+// snapshotRead is the last read of a guest's snapshots.
+type snapshotRead struct {
+	digest string
+	at     time.Time
+	list   []Snapshot
+}
+
+// snapshotReadEvery is how often the snapshots of a guest whose configuration
+// did not change are read again. A snapshot changes the configuration file,
+// whose digest the guest's configuration read gives.
+const snapshotReadEvery = 6 * time.Hour
+
+// SnapshotReads bounds the snapshot reads of one list of guests.
+type SnapshotReads struct{ Left int }
+
+// GuestSnapshotList gives the snapshots of a guest, read again when the digest
+// of its configuration is not the one of the last read, or six hours later,
+// while reads are left. ok is false when they were never read.
+func (c *Client) GuestSnapshotList(ctx context.Context, g GuestRef, digest string, reads *SnapshotReads) ([]Snapshot, bool) {
+	c.health.mu.Lock()
+	read, known := c.health.snapshots[g.ID]
+	c.health.mu.Unlock()
+	now := c.health.clock()
+	fresh := known && read.digest == digest && now.Sub(read.at) < snapshotReadEvery
+	if fresh || reads.Left <= 0 {
+		return read.list, known && read.digest == digest
+	}
+	reads.Left--
+	raws, err := c.GuestSnapshots(ctx, g)
+	if err != nil {
+		return read.list, known && read.digest == digest
+	}
+	list := make([]Snapshot, 0, len(raws))
+	for _, raw := range raws {
+		var head struct {
+			Name     string `json:"name"`
+			SnapTime int64  `json:"snaptime"`
+		}
+		if json.Unmarshal(raw, &head) != nil || head.Name == "" || head.Name == "current" {
+			continue
+		}
+		list = append(list, Snapshot{Name: head.Name, Time: head.SnapTime})
+	}
+	c.health.mu.Lock()
+	if c.health.snapshots == nil {
+		c.health.snapshots = map[string]snapshotRead{}
+	}
+	c.health.snapshots[g.ID] = snapshotRead{digest: digest, at: now, list: list}
+	c.health.mu.Unlock()
+	return list, true
+}
+
+// ForgetGuests drops what is kept of guests that are no longer listed.
+func (c *Client) ForgetGuests(listed map[string]bool, guestType string) {
+	c.health.mu.Lock()
+	defer c.health.mu.Unlock()
+	for id := range c.health.snapshots {
+		if strings.HasPrefix(id, guestType+"/") && !listed[id] {
+			delete(c.health.snapshots, id)
+		}
+	}
+}

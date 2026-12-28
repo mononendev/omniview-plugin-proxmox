@@ -1,0 +1,1666 @@
+{
+ "/access/permissions": {
+  "/": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  },
+  "/access": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  },
+  "/access/groups": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  },
+  "/nodes": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  },
+  "/pool": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  },
+  "/sdn": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  },
+  "/storage": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  },
+  "/vms": {
+   "Datastore.Allocate": 1,
+   "Datastore.AllocateSpace": 1,
+   "Datastore.AllocateTemplate": 1,
+   "Datastore.Audit": 1,
+   "Group.Allocate": 1,
+   "Mapping.Audit": 1,
+   "Mapping.Modify": 1,
+   "Mapping.Use": 1,
+   "Permissions.Modify": 1,
+   "Pool.Allocate": 1,
+   "Pool.Audit": 1,
+   "Realm.Allocate": 1,
+   "Realm.AllocateUser": 1,
+   "SDN.Allocate": 1,
+   "SDN.Audit": 1,
+   "SDN.Use": 1,
+   "Sys.AccessNetwork": 1,
+   "Sys.Audit": 1,
+   "Sys.Console": 1,
+   "Sys.Incoming": 1,
+   "Sys.Modify": 1,
+   "Sys.PowerMgmt": 1,
+   "Sys.Syslog": 1,
+   "User.Modify": 1,
+   "VM.Allocate": 1,
+   "VM.Audit": 1,
+   "VM.Backup": 1,
+   "VM.Clone": 1,
+   "VM.Config.CDROM": 1,
+   "VM.Config.CPU": 1,
+   "VM.Config.Cloudinit": 1,
+   "VM.Config.Disk": 1,
+   "VM.Config.HWType": 1,
+   "VM.Config.Memory": 1,
+   "VM.Config.Network": 1,
+   "VM.Config.Options": 1,
+   "VM.Console": 1,
+   "VM.GuestAgent.Audit": 1,
+   "VM.GuestAgent.FileRead": 1,
+   "VM.GuestAgent.FileSystemMgmt": 1,
+   "VM.GuestAgent.FileWrite": 1,
+   "VM.GuestAgent.Unrestricted": 1,
+   "VM.Migrate": 1,
+   "VM.PowerMgmt": 1,
+   "VM.Replicate": 1,
+   "VM.Snapshot": 1,
+   "VM.Snapshot.Rollback": 1
+  }
+ },
+ "/cluster/backup-info/not-backed-up": [
+  {
+   "name": "pxc-290",
+   "type": "qemu",
+   "vmid": 290
+  },
+  {
+   "name": "sb-202",
+   "type": "lxc",
+   "vmid": 202
+  },
+  {
+   "name": "sb-201",
+   "type": "lxc",
+   "vmid": 201
+  },
+  {
+   "name": "sb-vm",
+   "type": "qemu",
+   "vmid": 300
+  }
+ ],
+ "/cluster/ha/status/current": [
+  {
+   "id": "quorum",
+   "node": "pve1",
+   "quorate": 1,
+   "status": "OK",
+   "type": "quorum"
+  },
+  {
+   "id": "master",
+   "node": "pve1",
+   "status": "pve1 (idle, Mon Dec 28 19:06:14 2026)",
+   "timestamp": 1798484774,
+   "type": "master"
+  },
+  {
+   "armed-state": "standby",
+   "id": "fencing",
+   "node": "pve1",
+   "status": "standby (CRM watchdog standby)",
+   "type": "fencing"
+  },
+  {
+   "id": "lrm:pve1",
+   "maintenance-request-queued": 0,
+   "maintenance-requested": 0,
+   "node": "pve1",
+   "status": "pve1 (idle, watchdog standby, Mon Dec 28 19:52:20 2026)",
+   "timestamp": 1798487540,
+   "type": "lrm"
+  }
+ ],
+ "/cluster/replication": [],
+ "/cluster/resources?type=node": [
+  {
+   "cgroup-mode": 2,
+   "cpu": 0.0854600402955003,
+   "disk": 5225197568,
+   "hastate": "online",
+   "id": "node/pve1",
+   "level": "",
+   "maxcpu": 6,
+   "maxdisk": 12573614080,
+   "maxmem": 8324440064,
+   "mem": 3201900544,
+   "node": "pve1",
+   "status": "online",
+   "type": "node",
+   "uptime": 97746
+  }
+ ],
+ "/cluster/resources?type=storage": [
+  {
+   "content": "images,rootdir",
+   "disk": 67115485,
+   "id": "storage/pve1/sbpool",
+   "maxdisk": 10081756637,
+   "node": "pve1",
+   "plugintype": "rbd",
+   "shared": 1,
+   "status": "available",
+   "storage": "sbpool",
+   "type": "storage"
+  },
+  {
+   "content": "backup",
+   "id": "storage/pve1/pxc-gone",
+   "node": "pve1",
+   "plugintype": "dir",
+   "shared": 0,
+   "status": "unknown",
+   "storage": "pxc-gone",
+   "type": "storage"
+  },
+  {
+   "content": "images,rootdir",
+   "disk": 1095317323,
+   "id": "storage/pve1/local-lvm",
+   "maxdisk": 21063794688,
+   "node": "pve1",
+   "plugintype": "lvmthin",
+   "shared": 0,
+   "status": "available",
+   "storage": "local-lvm",
+   "type": "storage"
+  },
+  {
+   "content": "images,rootdir",
+   "disk": 8675328,
+   "id": "storage/pve1/tank",
+   "maxdisk": 5721030656,
+   "node": "pve1",
+   "plugintype": "zfspool",
+   "shared": 0,
+   "status": "available",
+   "storage": "tank",
+   "type": "storage"
+  },
+  {
+   "content": "iso,snippets,backup,vztmpl",
+   "disk": 5225197568,
+   "id": "storage/pve1/local",
+   "maxdisk": 12573614080,
+   "node": "pve1",
+   "plugintype": "dir",
+   "shared": 0,
+   "status": "available",
+   "storage": "local",
+   "type": "storage"
+  }
+ ],
+ "/cluster/resources?type=vm": [
+  {
+   "cpu": 0,
+   "disk": 8126464,
+   "diskread": 1904640,
+   "diskwrite": 0,
+   "id": "lxc/201",
+   "maxcpu": 1,
+   "maxdisk": 1073741824,
+   "maxmem": 134217728,
+   "mem": 1712128,
+   "memhost": 0,
+   "name": "sb-201",
+   "netin": 874671,
+   "netout": 602,
+   "node": "pve1",
+   "rtime": 1798358909535,
+   "status": "running",
+   "template": 0,
+   "type": "lxc",
+   "uptime": 97687,
+   "vmid": 201
+  },
+  {
+   "cpu": 0,
+   "disk": 12509184,
+   "diskread": 10256384,
+   "diskwrite": 2326528,
+   "id": "lxc/202",
+   "maxcpu": 1,
+   "maxdisk": 1020702720,
+   "maxmem": 134217728,
+   "mem": 1949696,
+   "memhost": 0,
+   "name": "sb-202",
+   "netin": 874491,
+   "netout": 602,
+   "node": "pve1",
+   "rtime": 1798358926031,
+   "status": "running",
+   "template": 0,
+   "type": "lxc",
+   "uptime": 97687,
+   "vmid": 202
+  },
+  {
+   "cpu": 0,
+   "disk": 0,
+   "diskread": 0,
+   "diskwrite": 0,
+   "id": "qemu/290",
+   "lock": "backup",
+   "maxcpu": 1,
+   "maxdisk": 0,
+   "maxmem": 67108864,
+   "mem": 0,
+   "memhost": 0,
+   "name": "pxc-290",
+   "netin": 0,
+   "netout": 0,
+   "node": "pve1",
+   "rtime": 1798486436826,
+   "status": "stopped",
+   "template": 0,
+   "type": "qemu",
+   "uptime": 0,
+   "vmid": 290
+  },
+  {
+   "cpu": 0.0692971465684085,
+   "disk": 0,
+   "diskread": 333362274,
+   "diskwrite": 225808896,
+   "id": "qemu/300",
+   "maxcpu": 1,
+   "maxdisk": 3221225472,
+   "maxmem": 536870912,
+   "mem": 325050368,
+   "memhost": 533426176,
+   "name": "sb-vm",
+   "netin": 4107505,
+   "netout": 91860,
+   "node": "pve1",
+   "rtime": 1798358960556,
+   "status": "running",
+   "template": 0,
+   "type": "qemu",
+   "uptime": 97691,
+   "vmid": 300
+  }
+ ],
+ "/cluster/status": [
+  {
+   "cluster-id": "abcdefghijklmnopqrst",
+   "id": "node/pve1",
+   "level": "",
+   "local": 1,
+   "name": "pve1",
+   "nodeid": 0,
+   "online": 1,
+   "type": "node"
+  }
+ ],
+ "/cluster/tasks": [
+  {
+   "endtime": 1798487529,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798487529,
+   "status": "OK",
+   "type": "qmsnapshot",
+   "upid": "UPID:pve1:001944BB:009521FF:6B32BDE9:qmsnapshot:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486842,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798486842,
+   "status": "could not activate storage 'pxc-gone': unable to activate storage 'pxc-gone' - directory is expected to be a mount point but is not mounted: '/mnt/pxc-gone'",
+   "type": "vzdump",
+   "upid": "UPID:pve1:00193698:0094157E:6B32BB3A:vzdump:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486837,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798486837,
+   "status": "job errors",
+   "type": "vzdump",
+   "upid": "UPID:pve1:00193662:009413B5:6B32BB35:vzdump:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486833,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798486833,
+   "status": "OK",
+   "type": "vzdump",
+   "upid": "UPID:pve1:00193643:00941208:6B32BB31:vzdump:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486831,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798486829,
+   "status": "OK",
+   "type": "qmstop",
+   "upid": "UPID:pve1:00193617:009410B1:6B32BB2D:qmstop:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486607,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798486607,
+   "status": "OK",
+   "type": "qmpause",
+   "upid": "UPID:pve1:00193154:0093B9E9:6B32BA4F:qmpause:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486605,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798486602,
+   "status": "OK",
+   "type": "qmstart",
+   "upid": "UPID:pve1:00193115:0093B7EC:6B32BA4A:qmstart:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486437,
+   "id": "290",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798486436,
+   "status": "OK",
+   "type": "qmcreate",
+   "upid": "UPID:pve1:00192D50:00937736:6B32B9A4:qmcreate:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798483887,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798483886,
+   "status": "OK",
+   "type": "vzdestroy",
+   "upid": "UPID:pve1:0018F652:008F92D3:6B32AFAE:vzdestroy:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798483880,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798483877,
+   "status": "OK",
+   "type": "vzstop",
+   "upid": "UPID:pve1:0018F609:008F8FAA:6B32AFA5:vzstop:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798483871,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798483865,
+   "status": "OK",
+   "type": "vzstart",
+   "upid": "UPID:pve1:0018F398:008F8ABF:6B32AF99:vzstart:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798483812,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798483811,
+   "status": "OK",
+   "type": "vzdump",
+   "upid": "UPID:pve1:0018F23A:008F7584:6B32AF63:vzdump:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798483792,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798483788,
+   "status": "OK",
+   "tokenid": "admin",
+   "type": "vzcreate",
+   "upid": "UPID:pve1:0018F172:008F6CCD:6B32AF4C:vzcreate:292:root@pam!admin:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798482331,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798482330,
+   "status": "OK",
+   "tokenid": "admin",
+   "type": "vzdestroy",
+   "upid": "UPID:pve1:0018D2CD:008D3330:6B32A99A:vzdestroy:292:root@pam!admin:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798482318,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798482318,
+   "status": "no such logical volume pve/vm-999-disk-0",
+   "type": "vzstart",
+   "upid": "UPID:pve1:0018D28B:008D2E71:6B32A98E:vzstart:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798482292,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798482289,
+   "status": "OK",
+   "tokenid": "admin",
+   "type": "vzcreate",
+   "upid": "UPID:pve1:0018D1AC:008D2306:6B32A971:vzcreate:292:root@pam!admin:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798482270,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798482269,
+   "status": "OK",
+   "tokenid": "admin",
+   "type": "vzdestroy",
+   "upid": "UPID:pve1:0018D112:008D1B6A:6B32A95D:vzdestroy:292:root@pam!admin:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798482259,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798482258,
+   "status": "no such logical volume pve/vm-999-disk-0",
+   "type": "vzstart",
+   "upid": "UPID:pve1:0018D0D0:008D173D:6B32A952:vzstart:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798482234,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798482230,
+   "status": "OK",
+   "tokenid": "admin",
+   "type": "vzcreate",
+   "upid": "UPID:pve1:0018CFF1:008D0C0F:6B32A936:vzcreate:292:root@pam!admin:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798480936,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798480936,
+   "status": "OK",
+   "type": "vzdestroy",
+   "upid": "UPID:pve1:0018B4C7:008B127C:6B32A428:vzdestroy:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798480913,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798480907,
+   "status": "OK",
+   "type": "vzshutdown",
+   "upid": "UPID:pve1:0018B313:008B075B:6B32A40B:vzshutdown:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798480883,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798480877,
+   "status": "OK",
+   "type": "vzstart",
+   "upid": "UPID:pve1:0018B03E:008AFB87:6B32A3ED:vzstart:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798480842,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798480840,
+   "status": "OK",
+   "type": "vzdump",
+   "upid": "UPID:pve1:0018AF50:008AED44:6B32A3C8:vzdump:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798480797,
+   "id": "292",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798480794,
+   "status": "OK",
+   "tokenid": "admin",
+   "type": "vzcreate",
+   "upid": "UPID:pve1:0018AE08:008ADB00:6B32A39A:vzcreate:292:root@pam!admin:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798480443,
+   "id": "vdd",
+   "node": "pve1",
+   "saved": "1",
+   "starttime": 1798480434,
+   "status": "OK",
+   "type": "cephcreateosd",
+   "upid": "UPID:pve1:00187ADB:008A4E71:6B32A232:cephcreateosd:vdd:root@pam:",
+   "user": "root@pam"
+  }
+ ],
+ "/nodes/pve1/certificates/info": [
+  {
+   "filename": "pve-root-ca.pem",
+   "notafter": 2113632418,
+   "notbefore": 1798272418,
+   "public-key-bits": 4096,
+   "public-key-type": "rsaEncryption"
+  },
+  {
+   "filename": "pve-ssl.pem",
+   "notafter": 1861344418,
+   "notbefore": 1798272418,
+   "public-key-bits": 2048,
+   "public-key-type": "rsaEncryption"
+  }
+ ],
+ "/nodes/pve1/disks/list": [
+  {
+   "devpath": "/dev/vda",
+   "health": "UNKNOWN",
+   "size": 42949672960,
+   "transport": "virtio",
+   "type": "unknown",
+   "used": "BIOS boot",
+   "wearout": "N/A"
+  },
+  {
+   "devpath": "/dev/vdb",
+   "health": "UNKNOWN",
+   "size": 6442450944,
+   "transport": "virtio",
+   "type": "unknown",
+   "used": "ZFS",
+   "wearout": "N/A"
+  },
+  {
+   "devpath": "/dev/vdc",
+   "health": "UNKNOWN",
+   "size": 6442450944,
+   "transport": "virtio",
+   "type": "unknown",
+   "used": "ZFS",
+   "wearout": "N/A"
+  },
+  {
+   "devpath": "/dev/vdd",
+   "health": "UNKNOWN",
+   "size": 2147483648,
+   "transport": "virtio",
+   "type": "unknown",
+   "wearout": "N/A"
+  },
+  {
+   "bluestore": 1,
+   "devpath": "/dev/vde",
+   "health": "UNKNOWN",
+   "osdencrypted": 0,
+   "size": 10737418240,
+   "transport": "virtio",
+   "type": "unknown",
+   "used": "LVM",
+   "wearout": "N/A"
+  },
+  {
+   "bluestore": 1,
+   "devpath": "/dev/vdf",
+   "health": "UNKNOWN",
+   "osdencrypted": 0,
+   "size": 10737418240,
+   "transport": "virtio",
+   "type": "unknown",
+   "used": "LVM",
+   "wearout": "N/A"
+  },
+  {
+   "bluestore": 1,
+   "devpath": "/dev/vdg",
+   "health": "UNKNOWN",
+   "osdencrypted": 0,
+   "size": 10737418240,
+   "transport": "virtio",
+   "type": "unknown",
+   "used": "LVM",
+   "wearout": "N/A"
+  },
+  {
+   "db": 1,
+   "devpath": "/dev/vdh",
+   "health": "UNKNOWN",
+   "size": 6442450944,
+   "transport": "virtio",
+   "type": "unknown",
+   "used": "LVM",
+   "wearout": "N/A"
+  }
+ ],
+ "/nodes/pve1/disks/lvmthin": [
+  {
+   "ctime": "1798358383",
+   "lv": "data",
+   "lv_size": 21063794688,
+   "lv_state": "a",
+   "lv_type": "t",
+   "metadata_size": 1073741824,
+   "metadata_used": 17287243,
+   "used": 1095317323,
+   "vg": "pve"
+  }
+ ],
+ "/nodes/pve1/disks/zfs": [
+  {
+   "alloc": 8679424,
+   "dedup": 1,
+   "frag": 1,
+   "free": 5896900608,
+   "health": "ONLINE",
+   "name": "tank",
+   "size": 5905580032
+  }
+ ],
+ "/nodes/pve1/lxc/201/config": {
+  "arch": "amd64",
+  "cores": 1,
+  "digest": "0cd1eee2924a48c337284869d5b1a08c913fbfb9",
+  "hostname": "sb-201",
+  "memory": 128,
+  "meta": "ctime=1798358909,rtime=1798358909535,uid=5rmahk6doxeoqaymvscc",
+  "nameserver": "192.0.2.10",
+  "net0": "name=eth0,bridge=vmbr0,gw=192.0.2.10,hwaddr=BC:24:11:00:00:01,ip=192.0.2.10/24,type=veth",
+  "onboot": 1,
+  "ostype": "alpine",
+  "rootfs": "tank:subvol-201-disk-0,size=1G",
+  "swap": 0,
+  "unprivileged": 1
+ },
+ "/nodes/pve1/lxc/201/snapshot": [
+  {
+   "description": "You are here!",
+   "digest": "0cd1eee2924a48c337284869d5b1a08c913fbfb9",
+   "name": "current",
+   "running": 1
+  }
+ ],
+ "/nodes/pve1/lxc/202/config": {
+  "arch": "amd64",
+  "cores": 1,
+  "digest": "8c40e1b2266603d186a0a2fc814b392b5f8c237b",
+  "hostname": "sb-202",
+  "memory": 128,
+  "meta": "ctime=1798358926,rtime=1798358926031,uid=wsvidwdvwdw2byxgc5mp",
+  "nameserver": "192.0.2.10",
+  "net0": "name=eth0,bridge=vmbr0,gw=192.0.2.10,hwaddr=BC:24:11:00:00:01,ip=192.0.2.10/24,type=veth",
+  "onboot": 1,
+  "ostype": "alpine",
+  "rootfs": "local-lvm:vm-202-disk-0,size=1G",
+  "swap": 0,
+  "unprivileged": 1
+ },
+ "/nodes/pve1/lxc/202/snapshot": [
+  {
+   "description": "You are here!",
+   "digest": "8c40e1b2266603d186a0a2fc814b392b5f8c237b",
+   "name": "current",
+   "running": 1
+  }
+ ],
+ "/nodes/pve1/qemu/290/config": {
+  "boot": "order=net0",
+  "digest": "cc9a24f027b0b796d3cf84fdc4fe034e5ff58c79",
+  "lock": "backup",
+  "memory": "64",
+  "meta": "creation-qemu=11.1.3,ctime=1798486437,rtime=1798486436826,uid=vggxebynr2tjsba6grvj",
+  "name": "pxc-290",
+  "net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0",
+  "onboot": 1,
+  "parent": "pxcsnap",
+  "smbios1": "uuid=908d0820-dbfb-4090-88bc-12b756300616",
+  "vmgenid": "63b40285-978b-45e7-a8e2-bdbed5061dcc"
+ },
+ "/nodes/pve1/qemu/290/snapshot": [
+  {
+   "description": "",
+   "name": "pxcsnap",
+   "snaptime": 1798487529,
+   "vmstate": 0
+  },
+  {
+   "description": "You are here!",
+   "digest": "cc9a24f027b0b796d3cf84fdc4fe034e5ff58c79",
+   "name": "current",
+   "parent": "pxcsnap",
+   "running": 0
+  }
+ ],
+ "/nodes/pve1/qemu/300/config": {
+  "agent": "1",
+  "boot": "order=scsi0",
+  "cicustom": "user=local:snippets/sb-user.yaml",
+  "cipassword": "**********",
+  "ciuser": "debian",
+  "cores": 1,
+  "cpu": "max",
+  "digest": "7a54eca0dbd0c16cfd03f0cc551b648debc3da9e",
+  "ide2": "local-lvm:vm-300-cloudinit,media=cdrom",
+  "ipconfig0": "ip=192.0.2.10/24,gw=192.0.2.10",
+  "memory": "512",
+  "meta": "creation-qemu=11.1.3,ctime=1798358960,rtime=1798358960556,uid=gu67lypvsg47jtzz7aqe",
+  "name": "sb-vm",
+  "nameserver": "192.0.2.10",
+  "net0": "virtio=BC:24:11:00:00:01,bridge=vmbr0",
+  "onboot": 1,
+  "ostype": "l26",
+  "scsi0": "local-lvm:vm-300-disk-0,discard=on,size=3G",
+  "scsihw": "virtio-scsi-pci",
+  "serial0": "socket",
+  "smbios1": "uuid=510e23c6-0931-4eb8-8e09-7dbf3f75eece",
+  "vga": "serial0",
+  "vmgenid": "2fbb3cdf-d8b9-4cda-89b8-045c02a408b0"
+ },
+ "/nodes/pve1/qemu/300/snapshot": [
+  {
+   "description": "You are here!",
+   "digest": "7a54eca0dbd0c16cfd03f0cc551b648debc3da9e",
+   "name": "current",
+   "running": 1
+  }
+ ],
+ "/nodes/pve1/tasks/UPID:pve1:00000EAC:0000144C:6B314055:startall::root@pam:/log": [
+  {
+   "n": 1,
+   "t": "Starting CT 201"
+  },
+  {
+   "n": 2,
+   "t": "Starting CT 202"
+  },
+  {
+   "n": 3,
+   "t": "Starting VM 300"
+  },
+  {
+   "n": 4,
+   "t": "TASK OK"
+  }
+ ],
+ "/nodes/pve1/tasks/UPID:pve1:000F9199:00523B1B:6B3212A4:vzdump:281:root@pam!admin:/log": [
+  {
+   "n": 1,
+   "t": "INFO: starting new backup job: vzdump 281 --mode stop --compress zstd --storage local --node pve1"
+  },
+  {
+   "n": 2,
+   "t": "INFO: Starting Backup of VM 281 (lxc)"
+  },
+  {
+   "n": 3,
+   "t": "INFO: Backup started at 2026-12-28 07:41:24"
+  },
+  {
+   "n": 4,
+   "t": "INFO: status = stopped"
+  },
+  {
+   "n": 5,
+   "t": "INFO: backup mode: stop"
+  },
+  {
+   "n": 6,
+   "t": "INFO: ionice priority: 7"
+  },
+  {
+   "n": 7,
+   "t": "INFO: CT Name: keeper"
+  },
+  {
+   "n": 8,
+   "t": "INFO: including mount point rootfs ('/') in backup"
+  },
+  {
+   "n": 9,
+   "t": "INFO: creating vzdump archive '/var/lib/vz/dump/vzdump-lxc-281-2026_12_28-07_41_24.tar.zst'"
+  },
+  {
+   "n": 10,
+   "t": "INFO: Total bytes written: 12124160 (12MiB, 14MiB/s)"
+  },
+  {
+   "n": 11,
+   "t": "INFO: archive file size: 4MB"
+  },
+  {
+   "n": 12,
+   "t": "INFO: Finished Backup of VM 281 (00:00:02)"
+  },
+  {
+   "n": 13,
+   "t": "INFO: Backup finished at 2026-12-28 07:41:26"
+  },
+  {
+   "n": 14,
+   "t": "INFO: Backup job finished successfully"
+  },
+  {
+   "n": 15,
+   "t": "INFO: submitted notification 44ce7507-89af-4316-99ae-e59b896775bb to notification queue"
+  },
+  {
+   "n": 16,
+   "t": "TASK OK"
+  }
+ ],
+ "/nodes/pve1/tasks/UPID:pve1:0018AF50:008AED44:6B32A3C8:vzdump:292:root@pam:/log": [
+  {
+   "n": 1,
+   "t": "INFO: starting new backup job: vzdump 292 --storage local --compress zstd --mode stop"
+  },
+  {
+   "n": 2,
+   "t": "INFO: Starting Backup of VM 292 (lxc)"
+  },
+  {
+   "n": 3,
+   "t": "INFO: Backup started at 2026-12-28 18:00:40"
+  },
+  {
+   "n": 4,
+   "t": "INFO: status = stopped"
+  },
+  {
+   "n": 5,
+   "t": "INFO: backup mode: stop"
+  },
+  {
+   "n": 6,
+   "t": "INFO: ionice priority: 7"
+  },
+  {
+   "n": 7,
+   "t": "INFO: CT Name: pxprobe-292"
+  },
+  {
+   "n": 8,
+   "t": "INFO: including mount point rootfs ('/') in backup"
+  },
+  {
+   "n": 9,
+   "t": "INFO: creating vzdump archive '/var/lib/vz/dump/vzdump-lxc-292-2026_12_28-18_00_40.tar.zst'"
+  },
+  {
+   "n": 10,
+   "t": "INFO: Total bytes written: 12113920 (12MiB, 12MiB/s)"
+  },
+  {
+   "n": 11,
+   "t": "INFO: archive file size: 4MB"
+  },
+  {
+   "n": 12,
+   "t": "INFO: Finished Backup of VM 292 (00:00:02)"
+  },
+  {
+   "n": 13,
+   "t": "INFO: Backup finished at 2026-12-28 18:00:42"
+  },
+  {
+   "n": 14,
+   "t": "INFO: Backup job finished successfully"
+  },
+  {
+   "n": 15,
+   "t": "INFO: submitted notification 08a6d325-a35c-4299-983e-0890a89480b4 to notification queue"
+  },
+  {
+   "n": 16,
+   "t": "TASK OK"
+  }
+ ],
+ "/nodes/pve1/tasks/UPID:pve1:0018F23A:008F7584:6B32AF63:vzdump:292:root@pam:/log": [
+  {
+   "n": 1,
+   "t": "INFO: starting new backup job: vzdump 292 --mode stop --storage local --compress zstd"
+  },
+  {
+   "n": 2,
+   "t": "INFO: Starting Backup of VM 292 (lxc)"
+  },
+  {
+   "n": 3,
+   "t": "INFO: Backup started at 2026-12-28 18:50:11"
+  },
+  {
+   "n": 4,
+   "t": "INFO: status = stopped"
+  },
+  {
+   "n": 5,
+   "t": "INFO: backup mode: stop"
+  },
+  {
+   "n": 6,
+   "t": "INFO: ionice priority: 7"
+  },
+  {
+   "n": 7,
+   "t": "INFO: CT Name: pxprobe-292"
+  },
+  {
+   "n": 8,
+   "t": "INFO: including mount point rootfs ('/') in backup"
+  },
+  {
+   "n": 9,
+   "t": "INFO: creating vzdump archive '/var/lib/vz/dump/vzdump-lxc-292-2026_12_28-18_50_11.tar.zst'"
+  },
+  {
+   "n": 10,
+   "t": "INFO: Total bytes written: 12113920 (12MiB, 42MiB/s)"
+  },
+  {
+   "n": 11,
+   "t": "INFO: archive file size: 4MB"
+  },
+  {
+   "n": 12,
+   "t": "INFO: Finished Backup of VM 292 (00:00:01)"
+  },
+  {
+   "n": 13,
+   "t": "INFO: Backup finished at 2026-12-28 18:50:12"
+  },
+  {
+   "n": 14,
+   "t": "INFO: Backup job finished successfully"
+  },
+  {
+   "n": 15,
+   "t": "INFO: submitted notification 5244a7ce-42c6-4c56-b9ba-435ae0707759 to notification queue"
+  },
+  {
+   "n": 16,
+   "t": "TASK OK"
+  }
+ ],
+ "/nodes/pve1/tasks/UPID:pve1:00193643:00941208:6B32BB31:vzdump:290:root@pam:/log": [
+  {
+   "n": 1,
+   "t": "INFO: starting new backup job: vzdump 290 --mode stop --storage local --compress zstd"
+  },
+  {
+   "n": 2,
+   "t": "INFO: Starting Backup of VM 290 (qemu)"
+  },
+  {
+   "n": 3,
+   "t": "INFO: Backup started at 2026-12-28 19:40:33"
+  },
+  {
+   "n": 4,
+   "t": "INFO: status = stopped"
+  },
+  {
+   "n": 5,
+   "t": "INFO: backup mode: stop"
+  },
+  {
+   "n": 6,
+   "t": "INFO: ionice priority: 7"
+  },
+  {
+   "n": 7,
+   "t": "INFO: VM Name: pxc-290"
+  },
+  {
+   "n": 8,
+   "t": "INFO: creating vzdump archive '/var/lib/vz/dump/vzdump-qemu-290-2026_12_28-19_40_33.vma.zst'"
+  },
+  {
+   "n": 9,
+   "t": "INFO: backup contains no disks"
+  },
+  {
+   "n": 10,
+   "t": "INFO: starting diskless backup"
+  },
+  {
+   "n": 11,
+   "t": "INFO: /usr/bin/vma create -v -c /var/lib/vz/dump/vzdump-qemu-290-2026_12_28-19_40_33.tmp/qemu-server.conf exec:zstd --threads=1 > /var/lib/vz/dump/vzdump-qemu-290-2026_12_28-19_40_33.vma.dat"
+  },
+  {
+   "n": 12,
+   "t": "INFO: archive file size: 0KB"
+  },
+  {
+   "n": 13,
+   "t": "INFO: Finished Backup of VM 290 (00:00:00)"
+  },
+  {
+   "n": 14,
+   "t": "INFO: Backup finished at 2026-12-28 19:40:33"
+  },
+  {
+   "n": 15,
+   "t": "INFO: Backup job finished successfully"
+  },
+  {
+   "n": 16,
+   "t": "INFO: submitted notification f4029ccc-49bd-41b9-a889-ccb3ec27355c to notification queue"
+  },
+  {
+   "n": 17,
+   "t": "TASK OK"
+  }
+ ],
+ "/nodes/pve1/tasks/UPID:pve1:00193662:009413B5:6B32BB35:vzdump:290:root@pam:/log": [
+  {
+   "n": 1,
+   "t": "INFO: starting new backup job: vzdump 290 --storage local"
+  },
+  {
+   "n": 2,
+   "t": "INFO: Starting Backup of VM 290 (qemu)"
+  },
+  {
+   "n": 3,
+   "t": "INFO: Backup started at 2026-12-28 19:40:37"
+  },
+  {
+   "n": 4,
+   "t": "INFO: status = stopped"
+  },
+  {
+   "n": 5,
+   "t": "ERROR: Backup of VM 290 failed - VM is locked (migrate)"
+  },
+  {
+   "n": 6,
+   "t": "INFO: Failed at 2026-12-28 19:40:37"
+  },
+  {
+   "n": 7,
+   "t": "INFO: Backup job finished with errors"
+  },
+  {
+   "n": 8,
+   "t": "INFO: submitted notification 615ba5a9-0c1f-48c1-8d36-66d8252ece83 to notification queue"
+  },
+  {
+   "n": 9,
+   "t": ""
+  },
+  {
+   "n": 10,
+   "t": "TASK ERROR: job errors"
+  }
+ ],
+ "/nodes/pve1/tasks/UPID:pve1:00193698:0094157E:6B32BB3A:vzdump:290:root@pam:/log": [
+  {
+   "n": 1,
+   "t": "INFO: submitted notification 6f825330-1bc4-42e0-af0d-701d0058cf75 to notification queue"
+  },
+  {
+   "n": 2,
+   "t": ""
+  },
+  {
+   "n": 3,
+   "t": "TASK ERROR: could not activate storage 'pxc-gone': unable to activate storage 'pxc-gone' - directory is expected to be a mount point but is not mounted: '/mnt/pxc-gone'"
+  }
+ ],
+ "/nodes/pve1/tasks?typefilter=startall": [
+  {
+   "endtime": 1798389857,
+   "id": "",
+   "node": "pve1",
+   "pid": 3756,
+   "pstart": 5196,
+   "starttime": 1798389845,
+   "status": "OK",
+   "type": "startall",
+   "upid": "UPID:pve1:00000EAC:0000144C:6B314055:startall::root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798359880,
+   "id": "",
+   "node": "pve1",
+   "pid": 1565,
+   "pstart": 5772,
+   "starttime": 1798359866,
+   "status": "OK",
+   "type": "startall",
+   "upid": "UPID:pve1:0000061D:0000168C:6B30CB3A:startall::root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798359471,
+   "id": "",
+   "node": "pve1",
+   "pid": 1519,
+   "pstart": 6504,
+   "starttime": 1798359457,
+   "status": "OK",
+   "type": "startall",
+   "upid": "UPID:pve1:000005EF:00001968:6B30C9A1:startall::root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798358850,
+   "id": "",
+   "node": "pve1",
+   "pid": 1556,
+   "pstart": 7071,
+   "starttime": 1798358850,
+   "status": "OK",
+   "type": "startall",
+   "upid": "UPID:pve1:00000614:00001B9F:6B30C742:startall::root@pam:",
+   "user": "root@pam"
+  }
+ ],
+ "/nodes/pve1/tasks?typefilter=vzdump": [
+  {
+   "endtime": 1798486842,
+   "id": "290",
+   "node": "pve1",
+   "pid": 1652376,
+   "pstart": 9704830,
+   "starttime": 1798486842,
+   "status": "could not activate storage 'pxc-gone': unable to activate storage 'pxc-gone' - directory is expected to be a mount point but is not mounted: '/mnt/pxc-gone'",
+   "type": "vzdump",
+   "upid": "UPID:pve1:00193698:0094157E:6B32BB3A:vzdump:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486837,
+   "id": "290",
+   "node": "pve1",
+   "pid": 1652322,
+   "pstart": 9704373,
+   "starttime": 1798486837,
+   "status": "job errors",
+   "type": "vzdump",
+   "upid": "UPID:pve1:00193662:009413B5:6B32BB35:vzdump:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798486833,
+   "id": "290",
+   "node": "pve1",
+   "pid": 1652291,
+   "pstart": 9703944,
+   "starttime": 1798486833,
+   "status": "OK",
+   "type": "vzdump",
+   "upid": "UPID:pve1:00193643:00941208:6B32BB31:vzdump:290:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798483812,
+   "id": "292",
+   "node": "pve1",
+   "pid": 1634874,
+   "pstart": 9401732,
+   "starttime": 1798483811,
+   "status": "OK",
+   "type": "vzdump",
+   "upid": "UPID:pve1:0018F23A:008F7584:6B32AF63:vzdump:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798480842,
+   "id": "292",
+   "node": "pve1",
+   "pid": 1617744,
+   "pstart": 9104708,
+   "starttime": 1798480840,
+   "status": "OK",
+   "type": "vzdump",
+   "upid": "UPID:pve1:0018AF50:008AED44:6B32A3C8:vzdump:292:root@pam:",
+   "user": "root@pam"
+  },
+  {
+   "endtime": 1798443686,
+   "id": "281",
+   "node": "pve1",
+   "pid": 1020313,
+   "pstart": 5389083,
+   "starttime": 1798443684,
+   "status": "OK",
+   "tokenid": "admin",
+   "type": "vzdump",
+   "upid": "UPID:pve1:000F9199:00523B1B:6B3212A4:vzdump:281:root@pam!admin:",
+   "user": "root@pam"
+  }
+ ],
+ "/nodes/pve1/tasks?vmid=290": [
+  {
+   "endtime": 1798487529,
+   "id": "290",
+   "node": "pve1",
+   "pid": 1655995,
+   "pstart": 9773567,
+   "starttime": 1798487529,
+   "status": "OK",
+   "type": "qmsnapshot",
+   "upid": "UPID:pve1:001944BB:009521FF:6B32BDE9:qmsnapshot:290:root@pam:",
+   "user": "root@pam"
+  }
+ ],
+ "/storage": [
+  {
+   "content": "iso,vztmpl,backup,snippets",
+   "digest": "481c839c3ad14ea27195dfd5e30c56b7100e76d8",
+   "path": "/var/lib/vz",
+   "storage": "local",
+   "type": "dir"
+  },
+  {
+   "content": "images,rootdir",
+   "digest": "481c839c3ad14ea27195dfd5e30c56b7100e76d8",
+   "mountpoint": "/tank",
+   "pool": "tank",
+   "sparse": 1,
+   "storage": "tank",
+   "type": "zfspool"
+  },
+  {
+   "content": "images,rootdir",
+   "digest": "481c839c3ad14ea27195dfd5e30c56b7100e76d8",
+   "krbd": 0,
+   "pool": "sbpool",
+   "shared": 1,
+   "storage": "sbpool",
+   "type": "rbd"
+  },
+  {
+   "content": "backup",
+   "digest": "481c839c3ad14ea27195dfd5e30c56b7100e76d8",
+   "is_mountpoint": "1",
+   "path": "/mnt/pxc-gone",
+   "storage": "pxc-gone",
+   "type": "dir"
+  },
+  {
+   "content": "rootdir,images",
+   "digest": "481c839c3ad14ea27195dfd5e30c56b7100e76d8",
+   "storage": "local-lvm",
+   "thinpool": "data",
+   "type": "lvmthin",
+   "vgname": "pve"
+  }
+ ]
+}

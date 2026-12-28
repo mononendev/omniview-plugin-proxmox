@@ -1,0 +1,30 @@
+schema: omniview.checks/v1
+checks:
+  - id: proxmox/task.backup-failed
+    version: 1.0.0
+    title: A backup job failed before it reached a guest
+    description: >-
+      A backup task failed in a way that names no guest: the job could not begin, for example because its storage
+      was not active. A later run of the same job that succeeds ends it, and a task older than eight days is no
+      longer told. A failure of one guest is told on the guest.
+    category: reliability
+    class: backup.job.failed
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Task"}
+    when: >-
+      self.facts.taskType == 'vzdump' && self.facts.backupRun.state == 'failed'
+      && self.facts.backupRun.attributed == 'false' && self.facts.backupRun.superseded == 'false'
+    evidence:
+      reason: self.facts.backupRun.reason
+      since: self.facts.backupRun.end
+      storage: self.facts.backupRun.storage
+    message: 'The backup job failed: {evidence.reason}.'
+    fixes:
+      - id: investigate
+        title: Find out why the backup job failed
+        steps: checks/steps/backup-failed.md
+    tests:
+      fires: [checks/fixtures/task-backup.fires.yaml]
+      clears: [checks/fixtures/task-backup.clears.yaml]
+      unknown: [checks/fixtures/task-backup.unknown.yaml]

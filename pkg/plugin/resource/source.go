@@ -43,7 +43,10 @@ func (k *kind) source(ctx context.Context, client *proxmox.Client, request resou
 }
 
 type seenEntry struct {
-	raw         json.RawMessage
+	raw json.RawMessage
+	// facts is the encoding of the entry's derived facts, which change apart
+	// from its body.
+	facts       []byte
 	incarnation string
 	reference   resourcev2.ResourceReference
 }
@@ -121,7 +124,11 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 	var changes []resourcev2.SourceChange
 	for _, e := range entries {
 		prev, known := p.seen[e.ID]
-		if known && prev.incarnation == e.Incarnation && bytes.Equal(prev.raw, e.Raw) {
+		facts, err := json.Marshal(e.Derived)
+		if err != nil {
+			return err
+		}
+		if known && prev.incarnation == e.Incarnation && bytes.Equal(prev.raw, e.Raw) && bytes.Equal(prev.facts, facts) {
 			current[e.ID] = prev
 			continue
 		}
@@ -132,8 +139,8 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 		if rec.Representation != p.binding {
 			return p.terminate(ctx, resourcev2.SourceResetBindingChanged, "Source binding changed.", "binding_changed", nil)
 		}
-		current[e.ID] = seenEntry{raw: e.Raw, incarnation: e.Incarnation, reference: rec.Reference}
-		observation := resourcev2.SourceObservation{Record: resourcev2.CompactSourceRecord(rec)}
+		current[e.ID] = seenEntry{raw: e.Raw, facts: facts, incarnation: e.Incarnation, reference: rec.Reference}
+		observation := resourcev2.SourceObservation{Record: resourcev2.CompactSourceRecord(rec), Derived: rec.Derived}
 		if initial {
 			observations = append(observations, observation)
 		} else {

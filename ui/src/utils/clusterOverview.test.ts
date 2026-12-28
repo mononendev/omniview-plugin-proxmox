@@ -35,11 +35,6 @@ describe('analyzeCluster', () => {
     expect(overview.storage).toEqual({ used: 100 * 2 ** 30, total: 200 * 2 ** 30 });
   });
 
-  it('raises what needs attention: an offline node, storage over 85 %, a guest that is neither running nor stopped', () => {
-    expect(overview.issues.map((issue) => issue.message)).toEqual(['1 node offline: pve2', 'ceph is 90% full', '1 guest neither running nor stopped: old (102) is paused']);
-    expect(overview.issues.map((issue) => issue.severity)).toEqual(['danger', 'warning', 'warning']);
-  });
-
   it('lists the busiest running guests, by cores and by memory', () => {
     expect(overview.topCpu.map((guest) => guest.name)).toEqual(['web (100)', 'cache (200)']);
     expect(overview.topMemory.map((guest) => guest.name)).toEqual(['web (100)', 'cache (200)']);

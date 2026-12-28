@@ -1,0 +1,104 @@
+# A later backup succeeded, and no backup in eight days (as recorded).
+types:
+- type: proxmox::v1::VirtualMachine
+  displayName: Virtual Machines
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: guestState
+    kind: stringMap
+    track: none
+  - name: onBoot
+    kind: bool
+    track: none
+  - name: bootStart
+    kind: stringMap
+    track: none
+  - name: lockState
+    kind: stringMap
+    track: none
+  - name: notBackedUp
+    kind: bool
+    track: none
+  - name: lastBackup
+    kind: stringMap
+    track: none
+  - name: replication
+    kind: stringMap
+    track: none
+  - name: snapshots
+    kind: strings
+    track: none
+  - name: snapshotTimes
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: qemu/290
+  type: proxmox::v1::VirtualMachine
+  address:
+    id: qemu/290
+  facts:
+    bootStart:
+      result: none
+      since: '2026-12-27T16:44:17Z'
+    guestState:
+      ha: ''
+      lock: backup
+      status: stopped
+      template: 'false'
+    lastBackup:
+      result: ok
+      end: '2026-12-28T19:45:00Z'
+      reason: ''
+      storage: local
+      task: 'UPID:pve1:00193700:00941600:6B32BB50:vzdump:290:root@pam:'
+    lockState:
+      lastEnd: '2026-12-28T19:52:09Z'
+      locked: 'true'
+      running: 'false'
+    notBackedUp: true
+    onBoot: true
+    replication:
+      failing: 'false'
+    snapshotTimes:
+      pxcsnap: '2026-12-28T19:52:09Z'
+    snapshots:
+    - pxcsnap
+- id: qemu/300
+  type: proxmox::v1::VirtualMachine
+  address:
+    id: qemu/300
+  facts:
+    bootStart:
+      result: not-asked
+    lockState:
+      locked: 'false'
+    guestState:
+      ha: ''
+      lock: ''
+      status: running
+      template: 'false'
+    lastBackup:
+      result: none
+    notBackedUp: true
+    onBoot: true
+    replication:
+      failing: 'false'
+    snapshotTimes: {}
+    snapshots: []
+expect:
+- subject: qemu/290
+  check: proxmox/vm.backup-failed
+  outcome: clear
+- subject: qemu/300
+  check: proxmox/vm.backup-failed
+  outcome: clear

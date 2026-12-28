@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+
+import { attentionSection } from './attention';
+
+const finding = {
+  id: 'f1', check: 'proxmox/storage.nearly-full', title: 'A storage is nearly full', severity: 'warning' as const, sentence: 'It is 93.4 percent full.', name: 'local', members: 1, stale: false,
+  target: { connection: 'lab', reference: { address: { provider: 'proxmox', authority: 'a', type: 'proxmox::v1::Storage', scope: [], id: 'storage/pve1/local' } } },
+};
+
+describe('attentionSection', () => {
+  it('says nothing is wrong only where the checks judged everything and found nothing', () => {
+    const well = attentionSection({ state: 'ready', checked: true, total: 0, muted: 0, findings: [] }, undefined, false);
+    expect(well.title).toBe('Health');
+    expect(well.rows.map((row) => row.id)).toEqual(['well']);
+
+    const unchecked = attentionSection({ state: 'ready', checked: false, why: 'denied', notChecked: [{ type: 'proxmox::v1::Node', why: 'denied' }], total: 0, muted: 0, findings: [] }, undefined, false);
+    expect(unchecked.rows.map((row) => row.id)).toEqual(['unchecked']);
+    expect(unchecked.title).toBe('Needs attention');
+
+    const unknown = attentionSection({ state: 'unavailable' }, undefined, false);
+    expect(unknown.rows.map((row) => row.id)).toEqual(['checks']);
+    expect(unknown.rows.some((row) => row.id === 'well')).toBe(false);
+  });
+
+  it('lists what the checks found, with a link to the object, and counts what it leaves out', () => {
+    const found = attentionSection({ state: 'ready', checked: true, total: 13, muted: 1, findings: Array.from({ length: 12 }, (_, i) => ({ ...finding, id: `f${String(i)}` })) }, undefined, true);
+    expect(found.rows[0]?.id).toBe('stale');
+    expect(found.rows.filter((row) => row.id.startsWith('finding:'))).toHaveLength(10);
+    expect(found.rows[1]).toMatchObject({ title: { kind: 'text', text: 'A storage is nearly full' }, detail: 'It is 93.4 percent full.', meta: { kind: 'ref', text: 'local' } });
+    expect(found.rows.map((row) => row.id).slice(-2)).toEqual(['more', 'muted']);
+    expect(found.rows.find((row) => row.id === 'more')?.title).toEqual({ kind: 'text', text: '3 more findings in Problems' });
+  });
+});

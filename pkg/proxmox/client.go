@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -43,6 +44,9 @@ type Entry struct {
 	// It is empty when Proxmox reports nothing that does, or when that could
 	// not be read.
 	Incarnation string
+	// Derived holds the facts the plugin derived for the entry's checks; nil
+	// for none.
+	Derived *resourcev2.DerivedFacts
 }
 
 // ClusterResource is one /cluster/resources entry; Type routes it to a kind.
@@ -102,6 +106,7 @@ type Client struct {
 	http    *http.Client
 	ceph    cephRoute
 	storage guestDetailCache
+	health  healthCache
 }
 
 // NewClient builds a client for cluster. The token secret lives only in the

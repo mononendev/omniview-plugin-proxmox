@@ -1,0 +1,106 @@
+# The node's tasks cannot be read (no Sys.Audit on the node), or the guest's config was not read.
+types:
+- type: proxmox::v1::VirtualMachine
+  displayName: Virtual Machines
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: guestState
+    kind: stringMap
+    track: none
+  - name: onBoot
+    kind: bool
+    track: none
+  - name: bootStart
+    kind: stringMap
+    track: none
+  - name: lockState
+    kind: stringMap
+    track: none
+  - name: notBackedUp
+    kind: bool
+    track: none
+  - name: lastBackup
+    kind: stringMap
+    track: none
+  - name: replication
+    kind: stringMap
+    track: none
+  - name: snapshots
+    kind: strings
+    track: none
+  - name: snapshotTimes
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: qemu/290
+  type: proxmox::v1::VirtualMachine
+  address:
+    id: qemu/290
+  facts:
+    guestState:
+      ha: ''
+      lock: ''
+      status: stopped
+      template: 'false'
+    lastBackup:
+      end: '2026-12-28T19:40:42Z'
+      reason: 'could not activate storage ''pxc-gone'': unable to activate storage ''pxc-gone'' - directory is expected to be a mount point but
+        is not mounted: ''/mnt/pxc-gone'''
+      result: failed
+      storage: pxc-gone
+      task: 'UPID:pve1:00193698:0094157E:6B32BB3A:vzdump:290:root@pam:'
+    lockState:
+      locked: 'false'
+    notBackedUp: true
+    onBoot: true
+    replication:
+      failing: 'false'
+    snapshotTimes:
+      pxcsnap: '2026-12-28T19:52:09Z'
+    snapshots:
+    - pxcsnap
+- id: qemu/2901
+  type: proxmox::v1::VirtualMachine
+  address:
+    id: qemu/2901
+  facts:
+    guestState:
+      ha: ''
+      lock: ''
+      status: stopped
+      template: 'false'
+    lastBackup:
+      end: '2026-12-28T19:40:42Z'
+      reason: 'could not activate storage ''pxc-gone'': unable to activate storage ''pxc-gone'' - directory is expected to be a mount point but
+        is not mounted: ''/mnt/pxc-gone'''
+      result: failed
+      storage: pxc-gone
+      task: 'UPID:pve1:00193698:0094157E:6B32BB3A:vzdump:290:root@pam:'
+    lockState:
+      locked: 'false'
+    notBackedUp: true
+    replication:
+      failing: 'false'
+    snapshotTimes:
+      pxcsnap: '2026-12-28T19:52:09Z'
+    snapshots:
+    - pxcsnap
+expect:
+- subject: qemu/290
+  check: proxmox/vm.not-started-at-boot
+  outcome: unknown
+  reason: missing
+- subject: qemu/2901
+  check: proxmox/vm.not-started-at-boot
+  outcome: unknown
+  reason: missing

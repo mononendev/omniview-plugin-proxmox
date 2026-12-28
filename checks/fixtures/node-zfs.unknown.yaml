@@ -1,0 +1,71 @@
+# The pools were not read.
+types:
+- type: proxmox::v1::Node
+  displayName: Nodes
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: nodeState
+    kind: stringMap
+    track: none
+  - name: quorum
+    kind: stringMap
+    track: none
+  - name: memoryTotal
+    kind: number
+    track: none
+  - name: guestMemory
+    kind: number
+    track: none
+  - name: certificates
+    kind: strings
+    track: none
+  - name: certificateEnds
+    kind: stringMap
+    track: none
+  - name: zfsPools
+    kind: strings
+    track: none
+  - name: zfsHealth
+    kind: stringMap
+    track: none
+  - name: smartDisks
+    kind: strings
+    track: none
+  - name: smartHealth
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: node/pve1
+  type: proxmox::v1::Node
+  address:
+    id: node/pve1
+  facts:
+    nodeState:
+      maintenance: 'false'
+      status: online
+    quorum:
+      local: 'true'
+      quorate: 'true'
+    memoryTotal: 8324440064
+    guestMemory: 805306368
+    certificates:
+    - pve-root-ca.pem
+    - pve-ssl.pem
+    certificateEnds:
+      pve-root-ca.pem: '2036-12-23T08:06:58Z'
+      pve-ssl.pem: '2028-12-25T08:06:58Z'
+expect:
+- subject: node/pve1
+  check: proxmox/zfs.pool-unhealthy
+  outcome: unknown
+  reason: missing

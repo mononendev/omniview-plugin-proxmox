@@ -31,6 +31,9 @@ type refs struct {
 	// disks): empty when it has none, absent when its config could not be
 	// read.
 	Storage *[]string `json:"storage,omitempty"`
+	// Backup is the ID of the storage entry a guest's last backup failed on,
+	// on the node that ran it.
+	Backup string `json:"backup,omitempty"`
 }
 
 // relationship declares an edge read from a refsField path. Targets have no
@@ -49,11 +52,18 @@ func relationship(typ resourcev2.RelationshipType, target, label, inverse, cardi
 	}
 }
 
+// relBacksUpTo is the plugin's own relation from a guest to the storage of its backup.
+const relBacksUpTo resourcev2.RelationshipType = "proxmox.backs_up_to"
+
 var (
 	relGuestNode    = relationship(resourcev2.RelRunsOn, typeNode, "runs on", "runs", "many-to-one", "node")
 	relGuestStorage = relationship(resourcev2.RelUses, typeStorage, "uses storage", "used by", "many-to-many", "storage")
 	relStorageNode  = relationship(resourcev2.RelRunsOn, typeNode, "attached to", "has storage", "many-to-one", "node")
 	relTaskNode     = relationship(resourcev2.RelRunsOn, typeNode, "ran on", "ran", "many-to-one", "node")
+	// A backup task writes to one storage.
+	relTaskStorage = relationship(resourcev2.RelUses, typeStorage, "wrote to", "written by", "many-to-one", "storage")
+	// A guest whose last backup failed is linked to the storage it was written to.
+	relGuestBackup = relationship(relBacksUpTo, typeStorage, "backed up to", "backs up", "many-to-one", "backup")
 
 	relSnapshotVM        = relationship(resourcev2.RelMemberOf, typeVM, "snapshot of", "has snapshot", "many-to-one", "vm")
 	relSnapshotContainer = relationship(resourcev2.RelMemberOf, typeContainer, "snapshot of", "has snapshot", "many-to-one", "container")
@@ -67,7 +77,7 @@ var (
 func relationshipsOf(entryType string) []resourcev2.RelationshipDescriptor {
 	switch entryType {
 	case "qemu", "lxc":
-		return []resourcev2.RelationshipDescriptor{relGuestNode, relGuestStorage}
+		return []resourcev2.RelationshipDescriptor{relGuestNode, relGuestStorage, relGuestBackup}
 	case "storage":
 		return []resourcev2.RelationshipDescriptor{relStorageNode}
 	default:
@@ -97,9 +107,9 @@ func (p *provider) GetRelationships(
 // relationships, and sets the incarnation of guests. A guest's storage and
 // incarnation come from its config; a guest whose config cannot be read is
 // listed without them rather than failing the list.
-func addRefs(ctx context.Context, client *proxmox.Client, entryType string, entries []proxmox.Entry) error {
+func addRefs(ctx context.Context, client *proxmox.Client, entryType string, entries []proxmox.Entry) (map[string]proxmox.GuestDetail, error) {
 	if entryType != "qemu" && entryType != "lxc" && entryType != "storage" {
-		return nil
+		return nil, nil
 	}
 
 	nodes := make([]string, len(entries))
@@ -109,7 +119,7 @@ func addRefs(ctx context.Context, client *proxmox.Client, entryType string, entr
 			Node string `json:"node"`
 		}
 		if err := json.Unmarshal(e.Raw, &head); err != nil {
-			return fmt.Errorf("decode %s: %w", e.ID, err)
+			return nil, fmt.Errorf("decode %s: %w", e.ID, err)
 		}
 		nodes[i] = head.Node
 		if entryType != "storage" && head.Node != "" {
@@ -137,11 +147,11 @@ func addRefs(ctx context.Context, client *proxmox.Client, entryType string, entr
 		}
 		raw, err := withField(entries[i].Raw, refsField, ref)
 		if err != nil {
-			return fmt.Errorf("encode %s: %w", entries[i].ID, err)
+			return nil, fmt.Errorf("encode %s: %w", entries[i].ID, err)
 		}
 		entries[i].Raw = raw
 	}
-	return nil
+	return details, nil
 }
 
 // withField returns obj with field set to value. Keys come out sorted, so

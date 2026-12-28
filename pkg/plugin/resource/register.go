@@ -154,6 +154,8 @@ type cephState struct {
 type cephProbe struct {
 	client *proxmox.Client
 	ceph   bool
+	// clusterID is Proxmox VE's identifier of the cluster, empty when it gave none.
+	clusterID string
 }
 
 func (s *cephState) set(connection string, probe cephProbe) {
@@ -172,11 +174,11 @@ func (s *cephState) forget(connection string, client *proxmox.Client) {
 	s.mu.Unlock()
 }
 
-func (s *cephState) get(connection string) (ceph, probed bool) {
+func (s *cephState) get(connection string) (probe cephProbe, probed bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	probe, probed := s.byConnection[connection]
-	return probe.ceph, probed
+	probe, probed = s.byConnection[connection]
+	return probe, probed
 }
 
 // catalog lists the static kinds, plus the Ceph kinds when the connection
@@ -186,7 +188,8 @@ func (s *cephState) catalog(ctx context.Context, request resourcev2.CatalogReque
 	if err := ctx.Err(); err != nil {
 		return resourcev2.Catalog{}, err
 	}
-	ceph, started := s.get(request.Route.Connection)
+	probe, started := s.get(request.Route.Connection)
+	ceph := probe.ceph
 	if !started {
 		resLog().Debugw(ctx, "catalog requested for a connection that is not started")
 		return resourcev2.Catalog{}, resourcev2.NewError("INVALID_REQUEST", "Connection is not started.")
@@ -200,10 +203,28 @@ func (s *cephState) catalog(ctx context.Context, request resourcev2.CatalogReque
 	types := make([]resourcev2.ResourceType, len(kinds))
 	for i, k := range kinds {
 		types[i] = k.resourceType()
+		types[i].Environment = environment(probe.clusterID)
 	}
 	return resourcev2.Catalog{
 		Provider: providerID, Types: types, Revision: revision, Coverage: resourcev2.Coverage{Kind: "complete"},
 	}, nil
+}
+
+// environmentScheme names Proxmox VE's random identifier of a cluster (or of a
+// standalone node), which /cluster/status gives from Proxmox VE 9. It is the
+// same for every node of a cluster and for its life.
+const environmentScheme = "proxmox.cluster.v1"
+
+// environment is what the types of a connection declare of the cluster behind
+// them: its identifier, which makes the findings of its checks durable. A
+// cluster that gave none declares nothing.
+func environment(clusterID string) []resourcev2.EnvironmentIdentity {
+	if clusterID == "" {
+		return nil
+	}
+	return []resourcev2.EnvironmentIdentity{{
+		Scheme: environmentScheme, ID: clusterID, Strength: resourcev2.EnvironmentStrong, Exclusive: true,
+	}}
 }
 
 func nativeRepresentation() resourcev2.Representation {
