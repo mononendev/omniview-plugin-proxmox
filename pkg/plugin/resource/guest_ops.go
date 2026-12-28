@@ -340,9 +340,10 @@ func waitTask(ctx context.Context, client *proxmox.Client, node, upid string) (d
 	var failed *proxmox.TaskError
 	if err != nil && !errors.As(err, &failed) && !errors.Is(ctx.Err(), context.Canceled) {
 		// Proxmox took the write, so why its task cannot be read is not why
-		// the write failed, if it did.
+		// the write failed, if it did. The cause is only logged: the SDK drops
+		// the message of an error that wraps a deadline.
 		err = &resourcev2.ResourceOperationError{
-			Err: err, Code: "TIMEOUT", Title: "Result not known",
+			Code: "TIMEOUT", Title: "Result not known",
 			Message: "Proxmox started the task " + upid + ", but its result could not be read. Read the object again before another try.",
 		}
 	}

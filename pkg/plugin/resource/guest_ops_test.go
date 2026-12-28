@@ -818,6 +818,16 @@ func TestAWriteWhoseTaskCannotBeReadHasNoKnownResult(t *testing.T) {
 	check("stop", vms, err)
 	_, err = mutate(cts, client, "delete", "lxc/200", nil)
 	check("delete", cts, err)
+
+	// The SDK gives every error that wraps a deadline an empty message.
+	f.taskCode, f.taskStatus, f.exitStatus = 0, "running", ""
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err := waitTask(short, client, "pve2", "UPID:pve2:00001:task"); errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the deadline hides the message: %v", err)
+	} else {
+		check("deadline", vms, err)
+	}
 }
 
 func TestSnapshotOfMissingGuestNamesTheGuest(t *testing.T) {
