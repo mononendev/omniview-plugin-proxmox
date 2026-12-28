@@ -7,18 +7,18 @@
   "scripts": {
     "dev": "vite",
     "build": "pnpm run typecheck && pnpm run lint:views && vite build",
-    "typecheck": "tsc6 --noEmit -p tsconfig.app.json && tsc6 --noEmit -p tsconfig.node.json",
+    "typecheck": "tsc6 --noEmit -p tsconfig.app.json && tsc6 --noEmit -p tsconfig.extensions.json && tsc6 --noEmit -p tsconfig.node.json",
     "lint": "oxlint --react-plugin -D correctness -D react/rules-of-hooks -D react/exhaustive-deps . && pnpm run lint:views",
     "lint:views": "eslint --no-inline-config --config eslint.views.config.mjs src",
     "test": "vitest run"
   },
   "dependencies": {
-    "@omniviewdev/kit": "0.36.1-feature-ui-next.1223.1",
-    "@omniviewdev/runtime": "0.36.1-feature-ui-next.1223.1",
+    "@omniviewdev/kit": "0.37.0",
+    "@omniviewdev/runtime": "0.37.0",
     "react": "19.3.1"
   },
   "devDependencies": {
-    "@omniviewdev/vite-plugin": "0.36.1-feature-ui-next.1223.1",
+    "@omniviewdev/vite-plugin": "0.37.0",
     "@tanstack/react-query": "5.105.0",
     "@testing-library/dom": "10.4.2",
     "@testing-library/jest-dom": "7.0.1",
@@ -34,7 +34,7 @@
     "react-dom": "19.3.1",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.72.1",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vitest": "5.1.2"
   }
 }

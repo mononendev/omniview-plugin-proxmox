@@ -5,7 +5,7 @@ containers and the cluster's Ceph (status, pools, OSDs, monitors, managers, meta
 CephFS). Guests can be started, shut down, stopped, rebooted, edited and destroyed; nodes and guests
 have metrics and shells; nodes and Ceph daemons have logs. See [Operations](#operations).
 
-Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI). It is built on plugin-sdk v0.69.0 and `@omniviewdev/kit`; upgrade the host and plugin together. What moved since 0.4 is listed in [MIGRATING.md](MIGRATING.md).
+Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI). It is built on plugin-sdk v0.86.0 and `@omniviewdev/kit`; upgrade the host and plugin together. What moved since 0.3 is listed in [MIGRATING.md](MIGRATING.md).
 
 ## Setup
 
@@ -263,7 +263,7 @@ detail page also lists the guests on that node with their CPU and memory.
 Logs use the `log.v2` capability: a node and each Ceph OSD, monitor, manager and metadata server
 has one `journal` source (`<node>:<unit|syslog>`, with the `node` and `unit` dimensions, and
 since and tail options); a task has one `task` source, its UPID, whose lines carry no timestamps.
-Metrics are a finite catalog served from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1),
+Metrics are signals (and a finite catalog) served from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1),
 `memory`, `memory_total`, `rootfs`, `rootfs_total`, `net_in`, `net_out`, `load`; guest `cpu`,
 `memory`, `memory_total`, `net_in`, `net_out`, `disk_read`, `disk_write`. Each has a current and a
 range shape.
@@ -342,9 +342,9 @@ before tagging. The workflow fails before the build if the file is missing or ha
 comments, including on a dry run.
 Feature-channel builds do not need it.
 
-The next release is `v0.5.0`. It requires Omniview 0.37.0 or later and Go 1.27 to build, and
-uses plugin-sdk v0.69.0 (resource wire version 5) with the `@omniviewdev/kit` UI; the 0.4 plugin
-cannot run on the new host and this one cannot run on the old. `make package` builds the backend
+Version 0.4.0 requires Omniview 0.37.0 or later and Go 1.27 to build, and uses plugin-sdk v0.86.0
+(resource wire version 5) with the `@omniviewdev/kit` UI; the 0.3 plugin cannot run on the new
+host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
 and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains
 revision `1`. See [MIGRATING.md](MIGRATING.md).

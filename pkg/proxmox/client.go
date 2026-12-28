@@ -290,7 +290,7 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), me
 	if err != nil {
 		return 0, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	status = resp.StatusCode
 	counted := &countingReader{r: resp.Body}
 	defer func() { respBytes = counted.n }()

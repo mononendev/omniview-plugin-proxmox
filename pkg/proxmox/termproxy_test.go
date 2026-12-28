@@ -129,7 +129,7 @@ func TestTerminalSpeaksTermproxyProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	defer func() { _ = term.Close() }()
 
 	buf := make([]byte, 64)
 	n, err := term.Read(buf)

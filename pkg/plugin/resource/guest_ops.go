@@ -121,7 +121,7 @@ func (k *kind) mutate(ctx context.Context, client *proxmox.Client, request resou
 		}
 		return k.create(ctx, client, request)
 	case "delete":
-		return k.delete(ctx, client, request.Reference)
+		return k.delete(ctx, client, request.Reference, request.ExpectedRevision)
 	default:
 		return resourcev2.Record{}, resourcev2.NewError("UNSUPPORTED", "Guests can only be created or deleted.")
 	}
@@ -200,7 +200,7 @@ func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, ref res
 // delete destroys the guest, its unreferenced disks and its backup,
 // replication and HA entries, and returns its last listing. A guest that is
 // not stopped is refused.
-func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference) (resourcev2.Record, error) {
+func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev2.ResourceReference, expected *string) (resourcev2.Record, error) {
 	what := "delete " + k.noun + " " + ref.Address.ID
 	g, err := k.find(ctx, client, ref)
 	if err != nil {
@@ -212,6 +212,9 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
 			Code: "CONFLICT", Title: "Not stopped", Message: "Stop the " + k.noun + " before deleting it.",
 		}
+	}
+	if err := k.expectRevision(expected, g.ID, g.Raw); err != nil {
+		return resourcev2.Record{}, err
 	}
 	upid, err := client.DeleteGuest(ctx, g)
 	if err != nil {

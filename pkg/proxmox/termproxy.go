@@ -269,7 +269,7 @@ func (c *Client) dialTerminal(
 	if err != nil {
 		pkgLogger().Debugw(ctx, "proxmox terminal handshake failed",
 			append(target.logFields(), classFields(err)...)...)
-		conn.CloseNow()
+		_ = conn.CloseNow()
 		return nil, err
 	}
 

@@ -212,6 +212,34 @@ func TestWritesRefuseAGuestRecreatedUnderTheSameID(t *testing.T) {
 	}
 }
 
+// The host deletes only an object whose record has a revision, and a caller
+// that names one means the object in that state.
+func TestDeleteTakesTheListedRevisionAndNoOther(t *testing.T) {
+	f := newIdentityPVE()
+	p, err := startedProvider(t, f.ServeHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{typeVM, typeContainer, typeSnapshot} {
+		page, err := p.Enumerate(hostCtx(p), resourcev2.EnumerateRequest{PageSize: 10, Target: resourcev2.ReadTarget{
+			Route: lab, Provider: providerID, Authority: "test-authority", Type: typ, Scope: resourcev2.QueryScope{}, Representation: representationID,
+		}})
+		if err != nil || len(page.Records) != 1 || page.Records[0].SourceRevision == nil {
+			t.Fatalf("%s: %+v, %v", typ, page.Records, err)
+		}
+		rec, other := page.Records[0], "another"
+		for revision, code := range map[*string]string{&other: "CONFLICT", rec.SourceRevision: ""} {
+			f.writes = nil
+			_, err := p.Mutate(hostCtx(p), resourcev2.MutationRequest{
+				Route: lab, Reference: rec.Reference, Operation: "delete", Input: resourcev2.Value{Kind: "null"}, ExpectedRevision: revision,
+			})
+			if resourcev2.ErrorCode(err) != code || (len(f.writes) == 0) != (code != "") {
+				t.Errorf("%s at %s: %v, wrote %v", typ, *revision, err, f.writes)
+			}
+		}
+	}
+}
+
 // A VMID can be used again at once: what was cached of the deleted guest must
 // not become the new one's identity, or its first action would be refused.
 func TestCreatedGuestHasItsOwnIncarnation(t *testing.T) {

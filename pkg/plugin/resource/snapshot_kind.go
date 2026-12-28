@@ -263,11 +263,11 @@ func (k *kind) snapshotAction(ctx context.Context, client *proxmox.Client, reque
 
 // snapshotMutate takes or deletes a snapshot.
 func (k *kind) snapshotMutate(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
-	if request.ExpectedRevision != nil {
-		return resourcev2.Record{}, resourcev2.NewError("INVALID_REQUEST", "Snapshots take no expected revision.")
-	}
 	switch request.Operation {
 	case "create":
+		if request.ExpectedRevision != nil {
+			return resourcev2.Record{}, resourcev2.NewError("INVALID_REQUEST", "Snapshot creation takes no expected revision.")
+		}
 		return k.createSnapshot(ctx, client, request)
 	case "delete":
 		return k.deleteSnapshot(ctx, client, request)
@@ -323,6 +323,9 @@ func (k *kind) deleteSnapshot(ctx context.Context, client *proxmox.Client, reque
 	rec, err := k.currentSnapshot(ctx, client, request.Route, request.Reference)
 	if err != nil {
 		return resourcev2.Record{}, err
+	}
+	if want := request.ExpectedRevision; want != nil && *want != *rec.SourceRevision {
+		return resourcev2.Record{}, k.changed(request.Reference.Address.ID)
 	}
 	g, name, err := k.snapshotGuest(ctx, client, request.Reference.Address.ID)
 	if err != nil {
