@@ -144,13 +144,13 @@ function NodeValues({ live, history }: { readonly live: NodeLive; readonly histo
     <Stack gap={12}>
       {live.unavailable.length === 0 ? null : <Notice tone="info" title="Not available on this node">{live.unavailable.join(' · ')}</Notice>}
       <StatStrip label="Now" items={items} />
-      <SectionCard title="CPU" meta="since this tab opened">
+      <SectionCard title="CPU" meta="since this tab opened" pad>
         <LineChart label="CPU, live" series={chart(history, [{ key: 'cpu', label: 'Used', tone: 'blue', area: true }, { key: 'ioWait', label: 'IO wait', tone: 'warning' }])} format={formatPercent} min={0} />
       </SectionCard>
-      <SectionCard title="Memory" meta="since this tab opened">
+      <SectionCard title="Memory" meta="since this tab opened" pad>
         <LineChart label="Memory, live" series={chart(history, [{ key: 'memoryUsed', label: 'Used, ZFS cache counted', tone: 'blue', area: true }, { key: 'memoryUsedWithoutZfsCache', label: 'Used, freeable ZFS cache left out', tone: 'success' }])} format={formatBytes} min={0} />
       </SectionCard>
-      <SectionCard title="Pressure" meta="share of time tasks stalled">
+      <SectionCard title="Pressure" meta="share of time tasks stalled" pad>
         <LineChart label="Pressure, live" series={chart(history, [{ key: 'cpuPressure', label: 'CPU', tone: 'blue' }, { key: 'memoryPressure', label: 'Memory', tone: 'warning' }, { key: 'ioPressure', label: 'IO', tone: 'red' }])} format={formatPercent} min={0} />
       </SectionCard>
       <SectionCard title="Disks" meta="latency per completed request">
@@ -181,10 +181,10 @@ function GuestValues({ live, history }: { readonly live: GuestLive; readonly his
   return (
     <Stack gap={12}>
       <StatStrip label="Now" items={items} />
-      <SectionCard title="CPU" meta="cores used, since this tab opened">
+      <SectionCard title="CPU" meta="cores used, since this tab opened" pad>
         <LineChart label="CPU cores, live" series={chart(history, [{ key: 'cores', label: 'Cores', tone: 'blue', area: true }])} format={(v) => v.toFixed(2)} min={0} />
       </SectionCard>
-      <SectionCard title="Memory" meta="since this tab opened">
+      <SectionCard title="Memory" meta="since this tab opened" pad>
         <LineChart label="Memory, live" series={chart(history, [{ key: 'memory', label: 'In use', tone: 'blue', area: true }])} format={formatBytes} min={0} />
       </SectionCard>
       <SectionCard title="Block I/O" meta="submitted by the guest's tasks; ZFS, kernel RBD and network storage are not counted">

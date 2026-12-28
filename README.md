@@ -5,7 +5,7 @@ containers and the cluster's Ceph (status, pools, OSDs, monitors, managers, meta
 CephFS). Guests can be started, shut down, stopped, rebooted, edited and destroyed; nodes and guests
 have metrics and shells; nodes and Ceph daemons have logs. See [Operations](#operations).
 
-Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI). It is built on plugin-sdk v0.69.0 and `@omniviewdev/kit`; upgrade the host and plugin together. What moved since 0.4 is listed in [MIGRATING.md](MIGRATING.md).
+Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI); the nightly 0.0.0-nightly.20261226.180.1 passes the same contract check. It is built on plugin-sdk v0.69.0 and `@omniviewdev/kit`, `@omniviewdev/runtime` and `@omniviewdev/vite-plugin` 0.37.0; upgrade the host and plugin together. What moved since 0.4 is listed in [MIGRATING.md](MIGRATING.md).
 
 ## Setup
 
@@ -163,7 +163,7 @@ the shells already open keep running until the keepalives decide. At most 9 sess
 shells, and the node's broker when it runs (so 8 shells fit beside a broker, 9 without one). At most
 16 nodes are connected at once.
 Stopping the connection, or quitting Omniview, ends every SSH shell. The Shell button opens the mode
-`shell` names; the Shell menu offers each mode and says why one is not available. A failed shell never
+`shell` names; the page's ⋯ menu (Open shell with) offers each mode and says why one is not available, and holds the node's SSH host key. A failed shell never
 switches modes by itself: its error names the other mode. `pct enter` needs `root` on the node. A
 container shell is an error only when `pct enter` itself failed before the container's shell started
 (not root, `pct` missing, the container stopped or on another node); a shell you end, with any status,
@@ -486,10 +486,16 @@ detail page also lists the guests on that node with their CPU and memory.
 Logs use the `log.v2` capability: a node and each Ceph OSD, monitor, manager and metadata server
 has one `journal` source (`<node>:<unit|syslog>`, with the `node` and `unit` dimensions, and
 since and tail options); a task has one `task` source, its UPID, whose lines carry no timestamps.
-Metrics are a finite catalog served from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1),
-`memory`, `memory_total`, `rootfs`, `rootfs_total`, `net_in`, `net_out`, `load`; guest `cpu`,
-`memory`, `memory_total`, `net_in`, `net_out`, `disk_read`, `disk_write`. Each has a current and a
-range shape.
+Metrics come from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1), `memory`,
+`memory_total`, `rootfs`, `rootfs_total`, `net_in`, `net_out`, `load`; guest `cpu`, `memory`,
+`memory_total`, `net_in`, `net_out`, `disk_read`, `disk_write`. The same series are served twice:
+as a finite catalog (capability `metric`, current and range shapes), which the host's own views
+read, and as native series signals (capability `signals`, source provider `rrd`), which the Metrics
+tab reads through the host's `useSignalQuery`. The host polls and shares the reads. A current read
+answers the newest RRD sample; a range read answers each slot of the host's grid with the mean of
+the samples in it, and a gap where there is none. The tab asks for the last hour on a 1-minute
+grid, the last day on 30 minutes and the last week on 3 hours, the steps of the RRD archives. Each
+metric without a value says why: a missing `Sys.Audit` or `VM.Audit`, no sample, or no answer.
 
 ## Summary page
 
@@ -574,7 +580,8 @@ comments, including on a dry run.
 Feature-channel builds do not need it.
 
 The next release is `v0.5.0`. It requires Omniview 0.37.0 or later and Go 1.27 to build, and
-uses plugin-sdk v0.69.0 (resource wire version 5) with the `@omniviewdev/kit` UI; the 0.4 plugin
+uses plugin-sdk v0.69.0 (resource wire version 5) with `@omniviewdev/kit`, `@omniviewdev/runtime`
+and `@omniviewdev/vite-plugin` 0.37.0; the 0.4 plugin
 cannot run on the new host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
 and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains

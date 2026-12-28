@@ -37,8 +37,8 @@ type StatusSource interface {
 // Texts are the plugin's words in the manager's messages.
 var Texts = sshaccess.Texts{
 	ConfigFile: "clusters.yaml",
-	Compare:    "the node's own console (Shell > Console (API), or a local login)",
-	Approve:    "Approve it from the node's page: Shell menu > SSH host key.",
+	Compare:    "the node's console (⋯ > Open shell with > Console (API))",
+	Approve:    "Approve it on the node's page: ⋯ > SSH host key.",
 }
 
 // brokerTexts are the plugin's words in the brokers' failures.

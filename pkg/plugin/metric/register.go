@@ -85,7 +85,8 @@ var kinds = map[string]kind{
 	keyContainer: {guestType: "lxc", series: guestSeries},
 }
 
-// Register adds the metric capability to the plugin.
+// Register adds the metric capability to the plugin, and the signals capability that serves the same series to a
+// plugin's page.
 func Register(plugin *sdk.Plugin) {
 	if err := sdkmetric.RegisterPlugin(plugin, sdkmetric.PluginOpts{
 		ProviderInfo: sdkmetric.ProviderInfo{
@@ -97,6 +98,9 @@ func Register(plugin *sdk.Plugin) {
 		ResourceMetricsCatalogFunc: catalog,
 		QueryResourcesFunc:         queryResources,
 	}); err != nil {
+		panic(err)
+	}
+	if err := registerSignals(plugin); err != nil {
 		panic(err)
 	}
 }

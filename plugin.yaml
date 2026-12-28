@@ -23,6 +23,7 @@ capabilities:
     - resource
     - exec
     - metric
+    - signals
     - log.v2
     - ui
 accent:

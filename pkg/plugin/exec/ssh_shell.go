@@ -33,8 +33,8 @@ const pctPath = "/usr/sbin/pct"
 const (
 	// useTermproxy and useSSH name the other mode in error suggestions: a
 	// failed shell never switches modes by itself.
-	useTermproxy = "Or open the shell with Console (API) from the Shell menu."
-	useSSH       = "Or open the shell with SSH from the Shell menu."
+	useTermproxy = "Or use ⋯ > Open shell with > Console (API)."
+	useSSH       = "Or use ⋯ > Open shell with > SSH."
 )
 
 // managerFunc returns the SSH connections of a session's started

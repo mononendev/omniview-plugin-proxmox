@@ -102,9 +102,9 @@ func modeHandler(managers managerFunc, termproxy, ssh sdkexec.TTYHandlerFunc) sd
 		case sshsection.ShellTermproxy:
 			return termproxy(ctx, opts, tty, stopCh, resize)
 		}
-		suggestion := "Choose Console (API) from the Shell menu."
+		suggestion := "Use ⋯ > Open shell with > Console (API)."
 		if m, ok := managers(ctx); ok && m.Configured() {
-			suggestion = "Choose SSH or Console (API) from the Shell menu."
+			suggestion = "Use ⋯ > Open shell with > SSH or Console (API)."
 		}
 		stopCh <- shellError(errors.New("unknown shell mode"), "Unknown shell mode",
 			fmt.Sprintf("The shell mode %q is not ssh or termproxy.", opts.Params[ParamMode]), suggestion, false)

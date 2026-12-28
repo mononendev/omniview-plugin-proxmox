@@ -152,7 +152,7 @@ export function endpointText(endpoint: SSHEndpoint): string {
 
 /** The sentence that says how to compare the fingerprint on the node itself, out of band. */
 export function compareText(key: OfferedKey): string {
-  const where = key.jump ? `a local login on the ${key.hop}` : "the node's own console (Shell › Console (API) on the node, or a local login)";
+  const where = key.jump ? `a local login on the ${key.hop}` : "the node's own console (⋯ › Open shell with › Console (API), or a local login)";
   return `On ${where}, run ${key.verify} and approve only if it prints ${key.fingerprint}.`;
 }
 

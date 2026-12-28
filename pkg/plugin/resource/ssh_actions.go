@@ -53,7 +53,7 @@ var sshTrustAction = sdkaction.Descriptor{
 	Confirmation: &sdkaction.Confirmation{
 		Title: "Trust the SSH host key of {name}?",
 		Message: "Trust the key only if its fingerprint is identical to the one the node prints on its own console " +
-			"(Shell > Console (API), or a local login) with ssh-keygen -lf /etc/ssh/ssh_host_<type>_key.pub. " +
+			"(⋯ > Open shell with > Console (API), or a local login) with ssh-keygen -lf /etc/ssh/ssh_host_<type>_key.pub. " +
 			"A wrong key lets someone else read and change everything in the node's shells.",
 		Label: "Trust key",
 	},

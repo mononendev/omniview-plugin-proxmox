@@ -217,6 +217,7 @@ function FilterBar({ action, applied, onApply, answer }: { readonly action: stri
         <SearchField
           size="row"
           label="Filter by name"
+          placeholder="Name"
           value={draft.name}
           onValueChange={set('name')}
           onSubmit={apply}

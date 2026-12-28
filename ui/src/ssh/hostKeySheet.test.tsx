@@ -56,6 +56,19 @@ describe('the SSH host key dialog', () => {
     expect(screen.getByText(/run ssh-keygen -lf \/etc\/ssh\/ssh_host_ed25519_key\.pub and approve only if it prints/)).toBeInTheDocument();
   });
 
+  it('puts the focus on Close, also once Check host key has offered a key, so that Enter never trusts it', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer(idle)).mockResolvedValueOnce(answer(unknown));
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    // The footer's Close, not the sheet's own close button.
+    const focused = () => (document.activeElement as HTMLElement | null)?.textContent;
+    const check = await screen.findByRole('button', { name: 'Check host key' });
+    await waitFor(() => expect(focused()).toBe('Close'));
+    check.focus();
+    fireEvent.click(check);
+    await screen.findByRole('button', { name: 'Trust this key' });
+    await waitFor(() => expect(focused()).toBe('Close'));
+  });
+
   it('trusts exactly the fingerprint shown, through the host’s run lane, which asks the person', async () => {
     vi.mocked(runtime.callAction).mockResolvedValueOnce(answer(unknown));
     vi.mocked(runtime.runAction).mockResolvedValue({ status: 'ok', value: answer({ trusted: offered }) });

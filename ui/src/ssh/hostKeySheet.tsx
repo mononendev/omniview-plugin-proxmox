@@ -156,7 +156,8 @@ export function HostKeySheet({ entry, onClose }: HostKeySheetProps) {
       size="standard"
       meta="Compare the key on the node's own console before you trust it."
       onClose={onClose}
-      footer={<FormActions primary={primary} cancel={{ label: 'Close', onSelect: onClose }} />}
+      // Close takes the focus when the dialog opens and again when a key is offered (the lane is made anew), so Enter never trusts a key: the Trust button sits where Check host key was.
+      footer={<FormActions key={pending === undefined ? 'check' : 'trust'} autoFocus="cancel" primary={primary} cancel={{ label: 'Close', onSelect: onClose }} />}
     >
       {body}
     </Sheet>
