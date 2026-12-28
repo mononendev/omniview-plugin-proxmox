@@ -4,7 +4,7 @@ import { typeVisualKey, type VisualKey } from '@omniviewdev/runtime/ui/v2';
 import { useLayoutEffect, useMemo } from 'react';
 
 import { connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
-import { PROVIDER, RESOURCE_KEYS } from '../constants';
+import { PROVIDER } from '../constants';
 import type { Entry } from '../data/entries';
 import { useKindRows } from '../data/useKindRows';
 import { logsMenuItem } from '../logs';
@@ -13,6 +13,7 @@ import { NO_SSH_SETTINGS, shellMenuItems, shellSettingsOf } from '../shell';
 import { formatPercent } from '../utils/format';
 
 import type { KindColumn, KindDefinition } from './definition';
+import { listDeletes } from './delete';
 import { holdWindow, windowOf } from './host';
 
 // The ONE list page of the plugin: any type, drawn from its definition. The host's list page draws the definition (the columns, the words) and the source the page's hook answers; nothing
@@ -48,13 +49,6 @@ export const tableColumns = (kind: KindDefinition): ReadonlyArray<DataTableColum
 
 /** The visual key of a type: what the tile, the sidebar and the tab draw it as. */
 export const typeKeyOf = (kind: Pick<KindDefinition, 'type'>): VisualKey => typeVisualKey(PROVIDER, kind.type);
-
-/** What the page lets be deleted: Proxmox refuses to destroy a running guest, so only a stopped one is offered it; a snapshot goes whatever state its guest is in. */
-function deletable(kind: KindDefinition): true | ((entry: Entry) => boolean) | undefined {
-  if (kind.type === RESOURCE_KEYS.virtualMachine || kind.type === RESOURCE_KEYS.container) return (entry) => entry.data.status === 'stopped';
-  if (kind.type === RESOURCE_KEYS.snapshot) return true;
-  return undefined;
-}
 
 export function listDefinition(kind: KindDefinition): ListPageDefinition<Entry> {
   return {
@@ -117,7 +111,7 @@ export function useKindPage(kind: KindDefinition, { plugin, route, panel }: Cont
   );
   const frame = kindFrame(kind, connection);
   if (chosen === undefined) return { frame, source: pending ? WAITING : NO_CONNECTIONS };
-  const remove = deletable(kind);
+  const remove = listDeletes(kind);
   return {
     frame,
     source,
