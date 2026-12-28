@@ -12,6 +12,7 @@ import (
 
 	v1 "github.com/omniviewdev/systems-broker/api/v1"
 	"github.com/omniviewdev/systems-broker/pkg/client"
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 	"github.com/omniviewdev/systems-broker/pkg/observation"
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 
@@ -65,7 +66,7 @@ const brokerReadTimeout = 10 * time.Second
 // broker runs. A broker that is off, not bundled or does not start is part
 // of the answer, not a failure of the action: the page shows why there are
 // no values.
-func liveRead(ctx context.Context, connection, node string, timeout time.Duration, read func(context.Context, *nodeaccess.Access, *nodeaccess.BrokerLease) (map[string]any, error)) (resourcev2.Value, error) {
+func liveRead(ctx context.Context, connection, node string, timeout time.Duration, read func(context.Context, *nodeaccess.Access, *nodebroker.Lease) (map[string]any, error)) (resourcev2.Value, error) {
 	m, ok := nodeaccess.Lookup(connection)
 	if !ok {
 		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
@@ -130,7 +131,7 @@ func liveError(node string, err error) error {
 
 // nodeLive reads a node's values.
 func nodeLive(ctx context.Context, connection, node string) (resourcev2.Value, error) {
-	return liveRead(ctx, connection, node, brokerReadTimeout, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, connection, node, brokerReadTimeout, func(ctx context.Context, _ *nodeaccess.Access, lease *nodebroker.Lease) (map[string]any, error) {
 		return live.Node(ctx, lease.Memo(), func(ctx context.Context) (*observation.NodeHealthSample, error) {
 			return observation.ReadNodeHealth(ctx, lease.Client())
 		}, time.Now())
@@ -161,7 +162,7 @@ func (k *kind) guestLive(ctx context.Context, client *proxmox.Client, request re
 	if err != nil {
 		return resourcev2.Value{}, resourcev2.NewError("INVALID_REQUEST", err.Error())
 	}
-	return liveRead(ctx, request.Route.Connection, g.Node, brokerReadTimeout, func(ctx context.Context, _ *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, request.Route.Connection, g.Node, brokerReadTimeout, func(ctx context.Context, _ *nodeaccess.Access, lease *nodebroker.Lease) (map[string]any, error) {
 		answer, err := live.Guest(ctx, lease.Memo(), path, func(ctx context.Context, selection *v1.ResourceGroupSelection, fields ...string) (*observation.ResourceGroupSample, error) {
 			return observation.ReadResourceGroups(ctx, lease.Client(), selection, fields...)
 		}, time.Now())

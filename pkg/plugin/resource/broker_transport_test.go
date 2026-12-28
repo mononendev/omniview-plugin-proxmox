@@ -19,6 +19,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
+
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/broker"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 )
@@ -46,7 +48,7 @@ func sdkClient(t *testing.T, p *provider) *sdkplugin.Client {
 // plugin deploys and runs its bundled broker here, as on a node.
 func brokerCluster(t *testing.T) (*provider, *nodeaccesstest.Server) {
 	t.Helper()
-	if err := broker.Bundled(); errors.Is(err, broker.ErrNotBundled) {
+	if err := broker.Source.Bundled(); errors.Is(err, nodebroker.ErrNotBundled) {
 		t.Skip("this build has no broker; run make broker")
 	}
 	me, err := user.Current()

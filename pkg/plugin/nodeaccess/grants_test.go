@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/omniviewdev/systems-broker/api/v1"
 	"github.com/omniviewdev/systems-broker/pkg/client"
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 	"github.com/omniviewdev/systems-broker/pkg/observation"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/broker"
@@ -20,10 +21,10 @@ import (
 
 // localBroker runs the bundled broker on this machine with exactly the
 // grants g, as a node runs it.
-func localBroker(t *testing.T, g grantSet) *client.Client {
+func localBroker(t *testing.T, g nodebroker.Grants) *client.Client {
 	t.Helper()
-	bundle, err := broker.Load()
-	if errors.Is(err, broker.ErrNotBundled) {
+	bundle, err := broker.Source.Load()
+	if errors.Is(err, nodebroker.ErrNotBundled) {
 		t.Skip("this build has no broker; run make broker")
 	}
 	if err != nil {
@@ -103,7 +104,7 @@ func TestEveryViewWorksWithExactlyTheBrokersGrants(t *testing.T) {
 		t.Fatal("process detail is read without a grant")
 	}
 
-	bare := localBroker(t, grantSet{})
+	bare := localBroker(t, nodebroker.Grants{})
 	if _, err := bare.ProcessInventory(ctx, selfRef(t, bare), v1.ProcessInventorySection_PROCESS_INVENTORY_SECTION_THREADS); err == nil {
 		t.Fatal("threads are read without the process inventory grant")
 	}

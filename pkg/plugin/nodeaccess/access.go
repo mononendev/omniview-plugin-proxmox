@@ -10,9 +10,11 @@ import (
 
 	logging "github.com/omniviewdev/plugin-sdk/log"
 
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/broker"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
@@ -22,8 +24,8 @@ type Access struct {
 
 	// Section is the cluster's ssh section; nil means SSH is off.
 	Section *sshsection.Section
-	// Brokers runs the broker on the nodes; nil unless ssh.broker.enabled.
-	Brokers *Brokers
+	// Brokers runs the broker on the nodes; off unless ssh.broker.enabled.
+	Brokers *nodebroker.Brokers
 }
 
 // StatusSource reads node addresses from the Proxmox VE API.
@@ -39,6 +41,24 @@ var Texts = sshaccess.Texts{
 	Approve:    "Approve it from the node's page: Shell menu > SSH host key.",
 }
 
+// brokerTexts are the plugin's words in the brokers' failures.
+var brokerTexts = nodebroker.Texts{
+	Enable:    "Set broker: {enabled: true} in the cluster's ssh section in clusters.yaml and restart the plugin.",
+	Install:   "Install a release of the plugin, or build it with make broker.",
+	Closed:    "The Omniview connection to this cluster was stopped.",
+	Reconnect: "Connect to the cluster again.",
+}
+
+// brokerGrants are the only grants the broker gets, each for the view that
+// reads it:
+//   - ProcessInventory: the threads of a VM's QEMU process (Host view of a
+//     VM), read for the one process the view names;
+//   - DriveTopology: drives with serial, WWN, shelf and slot (Disks and
+//     drives of a node, volumes in the Host view).
+//
+// Live values, processes, services, sockets and interfaces need no grant.
+var brokerGrants = nodebroker.Grants{ProcessInventory: true, DriveTopology: true}
+
 // New builds the access of the started connection cluster. It connects to
 // nothing until a lease is acquired. The manager's records go to the
 // plugin's log under proxmox.ssh.
@@ -50,11 +70,11 @@ func New(cluster string, section *sshsection.Section, api StatusSource) (*Access
 	if err != nil {
 		return nil, err
 	}
-	a := &Access{Manager: m, Section: section}
-	if section != nil && section.Broker.Enabled {
-		a.Brokers = newBrokers(cluster, section, m, logging.Default().Named("proxmox.broker").With(logging.String("cluster_id", cluster)))
-	}
-	return a, nil
+	brokerLog := logging.Default().Named("proxmox.broker").With(logging.String("cluster_id", cluster))
+	return &Access{Manager: m, Section: section, Brokers: nodebroker.New(&nodebroker.Config{
+		SSH: m, Section: section, Source: broker.Source, Log: slog.New(&logHandler{log: brokerLog}),
+		Owner: "omniview-proxmox", Cluster: cluster, Texts: brokerTexts, Grants: brokerGrants,
+	})}, nil
 }
 
 // Close stops the connection's brokers, then its SSH connections.

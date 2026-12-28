@@ -12,6 +12,8 @@ import (
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
+
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/hostview"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
@@ -148,7 +150,7 @@ func nodeHostRead(ctx context.Context, connection, node string, request resource
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
-	return liveRead(ctx, connection, node, hostReadTimeout, func(ctx context.Context, m *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, connection, node, hostReadTimeout, func(ctx context.Context, m *nodeaccess.Access, lease *nodebroker.Lease) (map[string]any, error) {
 		switch request.Action {
 		case actionHostProcesses:
 			return hostview.Processes(ctx, hostview.Of(lease.Client()), q, commandLines(m))
@@ -182,7 +184,7 @@ func (k *kind) guestHostView(ctx context.Context, client *proxmox.Client, reques
 		return resourcev2.Value{}, err
 	}
 	guest := hostview.Guest{Type: k.guestType, VMID: vmid}
-	return liveRead(ctx, request.Route.Connection, g.Node, hostReadTimeout, func(ctx context.Context, m *nodeaccess.Access, lease *nodeaccess.BrokerLease) (map[string]any, error) {
+	return liveRead(ctx, request.Route.Connection, g.Node, hostReadTimeout, func(ctx context.Context, m *nodeaccess.Access, lease *nodebroker.Lease) (map[string]any, error) {
 		answer, err := hostview.GuestView(ctx, lease.Client(), guest, q, commandLines(m))
 		if answer != nil {
 			answer["node"] = g.Node

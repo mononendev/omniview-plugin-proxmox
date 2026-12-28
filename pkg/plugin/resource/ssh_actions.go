@@ -9,6 +9,7 @@ import (
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
@@ -163,7 +164,7 @@ func stateValue(m *nodeaccess.Access, state sshaccess.NodeState, err error) (res
 }
 
 // brokerValue is the state of the node's broker. It starts nothing.
-func brokerValue(status nodeaccess.BrokerStatus) map[string]any {
+func brokerValue(status nodebroker.Status) map[string]any {
 	out := map[string]any{"state": string(status.State), "version": status.Version}
 	if !status.Since.IsZero() {
 		out["since"] = status.Since.UTC().Format(time.RFC3339)

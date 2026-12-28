@@ -26,9 +26,12 @@ build-ui: init
 build: build-go build-ui
 
 # Builds the linux/amd64 systems broker the plugin embeds, from the pinned
-# module source; see scripts/broker.sh. Without it the broker is "not bundled".
+# module source, with the broker module's own scripts/embed-broker.sh of that
+# version. Without it the broker is "not bundled".
+BROKER_MODULE := github.com/omniviewdev/systems-broker
 broker:
-	bash scripts/broker.sh
+	GOWORK=off go mod download $(BROKER_MODULE)
+	bash "$$(GOWORK=off go list -m -f '{{.Dir}}' $(BROKER_MODULE))/scripts/embed-broker.sh" pkg/broker/embedded
 
 test:
 	go test ./...

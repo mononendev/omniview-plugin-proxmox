@@ -535,9 +535,10 @@ make broker     # pkg/broker/embedded: the linux/amd64 systems broker of the pin
 make package    # dist/proxmox-<os>_<arch>.tar.gz, made with `ov plugin pack` and checked with `ov plugin verify`
 ```
 
-`make broker` builds the broker from the source of the `github.com/omniviewdev/systems-broker`
-version that `go.mod` pins, taken from the module cache, with the exact Go version that module
-names; it stops if the Go version differs. It writes the binary and its manifest to
+`make broker` runs `scripts/embed-broker.sh` of the `github.com/omniviewdev/systems-broker`
+version that `go.mod` pins. It builds the broker from that version's source, taken from the module
+cache, with the exact Go version that module names; it stops if the Go version differs or `go.mod`
+replaces the module. It writes the binary and its manifest to
 `pkg/broker/embedded/` (ignored by git), and `make package` runs it first. The tests check that an
 embedded broker is the pinned version and speaks the client's wire version.
 

@@ -13,6 +13,7 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
@@ -71,14 +72,14 @@ func TestSSHActionsApproveAHostKeyThroughState(t *testing.T) {
 	if err != nil || state["state"] != "idle" || state["configured"] != true || srv.Accepted() != 0 {
 		t.Fatalf("state = %v, %v (accepted %d)", state, err, srv.Accepted())
 	}
-	if broker, _ := state["broker"].(map[string]any); broker["state"] != string(nodeaccess.BrokerOff) {
+	if broker, _ := state["broker"].(map[string]any); broker["state"] != string(nodebroker.Off) {
 		t.Fatalf("broker = %v", state["broker"])
 	}
 	// Without broker.enabled the live action answers why there are no values,
 	// and never connects.
 	liveAnswer, err := runSSHAction(t, "ssh-actions", actionLive, nil)
 	if failure, _ := liveAnswer["failure"].(map[string]any); err != nil || liveAnswer["available"] != false ||
-		failure["class"] != string(nodeaccess.ClassBrokerOff) || srv.Accepted() != 0 {
+		failure["class"] != string(nodebroker.ClassOff) || srv.Accepted() != 0 {
 		t.Fatalf("live = %v, %v (accepted %d)", liveAnswer, err, srv.Accepted())
 	}
 	endpoint, _ := state["endpoint"].(map[string]any)
