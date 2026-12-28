@@ -272,6 +272,20 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 	}
 	_, vmid, _ := strings.Cut(g.ID, "/")
 	sid := map[string]string{"qemu": "vm:", "lxc": "ct:"}[k.guestType] + vmid
+	// For some seconds after its requested state was set to started, HA's
+	// manager still says stopped: the requested state tells. HA leaves a guest
+	// in error alone, and a read that is not permitted proves nothing.
+	requested := ""
+	if state.HA.Managed == 1 && state.HA.State != "error" {
+		r, managed, err := client.HARequestedState(ctx, g)
+		switch {
+		case proxmox.IsStatus(err, http.StatusForbidden):
+		case err != nil:
+			return resourcev2.Record{}, &writeError{privilege: privAudit, what: "read the HA resource of " + k.noun + " " + g.ID, err: err}
+		case managed:
+			requested = r
+		}
+	}
 	switch {
 	case len(tasks) > 0:
 		// A backup, a migration or a start may change the guest under the delete.
@@ -284,6 +298,11 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
 			Code: "CONFLICT", Title: "Started by HA",
 			Message: fmt.Sprintf(haActs[state.HA.State], k.noun, sid),
+		}
+	case requested == "started" || requested == "enabled":
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Started by HA",
+			Message: fmt.Sprintf(haStarts, k.noun, sid),
 		}
 	case state.Status != "stopped":
 		return resourcev2.Record{}, k.notStopped(nil)

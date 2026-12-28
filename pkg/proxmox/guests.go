@@ -100,9 +100,33 @@ type Task struct {
 	EndTime int64  `json:"endtime"`
 }
 
-// ActiveTasks lists the tasks of the guest that run now. The node's list of
-// active tasks can still hold one that ended, with its status and end time,
-// until the node archives it: such a task is left out.
+// HARequestedState is the state that HA is asked to keep the guest in
+// (started, stopped, disabled, ignored), from its HA resource; started when
+// the resource names none, HA's default. ok is false when HA does not manage
+// the guest (Proxmox answers "no such resource").
+func (c *Client) HARequestedState(ctx context.Context, g GuestRef) (state string, ok bool, err error) {
+	typ, vmid, _ := strings.Cut(g.ID, "/")
+	sid := map[string]string{"qemu": "vm:", "lxc": "ct:"}[typ] + vmid
+	var resource struct {
+		State string `json:"state"`
+	}
+	err = c.get(ctx, "/cluster/ha/resources/"+url.PathEscape(sid), nil, &resource)
+	var apiErr *APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusInternalServerError && strings.HasPrefix(apiErr.Reason, "no such resource"):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
+	case resource.State == "":
+		return "started", true, nil
+	}
+	return resource.State, true, nil
+}
+
+// ActiveTasks lists the tasks of the guest that run now. Proxmox gives each
+// task of the node's active list the status RUNNING until it ends; the list
+// can still hold one that ended, with its status and end time, until the node
+// archives it: such a task is left out.
 func (c *Client) ActiveTasks(ctx context.Context, g GuestRef) ([]Task, error) {
 	_, vmid, _ := strings.Cut(g.ID, "/")
 	var listed []Task
@@ -111,7 +135,7 @@ func (c *Client) ActiveTasks(ctx context.Context, g GuestRef) ([]Task, error) {
 	}
 	running := listed[:0]
 	for _, t := range listed {
-		if t.Status == "" && t.EndTime == 0 {
+		if t.EndTime == 0 && (t.Status == "" || t.Status == "RUNNING") {
 			running = append(running, t)
 		}
 	}

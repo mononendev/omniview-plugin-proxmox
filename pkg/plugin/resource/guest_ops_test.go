@@ -49,6 +49,10 @@ type fakePVE struct {
 	execStatusCode int
 	// active is the node's list of the active tasks of a guest, as JSON items.
 	active []string
+	// haResource answers the read of the guest's HA resource, haCode a refused read; none is Proxmox's 500 for a
+	// guest that HA does not manage.
+	haResource string
+	haCode     int
 }
 
 type recorded struct {
@@ -92,6 +96,15 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			digest = "d1"
 		}
 		_, _ = w.Write([]byte(`{"data":{"cores":2,"scsi0":"local-lvm:vm-100-disk-0,size=8G","digest":"` + digest + `"}}`))
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/cluster/ha/resources/"):
+		switch sid := strings.TrimPrefix(path, "/cluster/ha/resources/"); {
+		case f.haCode == http.StatusForbidden:
+			answerWithReason(w, f.haCode, "Permission check failed (/, Sys.Audit)", `{"data":null}`)
+		case f.haResource == "":
+			answerWithReason(w, http.StatusInternalServerError, "no such resource '"+sid+"'", `{"data":null}`)
+		default:
+			_, _ = w.Write([]byte(`{"data":` + f.haResource + `}`))
+		}
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/tasks") && r.URL.Query().Get("source") == "active":
 		_, _ = w.Write([]byte(`{"data":[` + strings.Join(f.active, ",") + `]}`))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/snapshot"):

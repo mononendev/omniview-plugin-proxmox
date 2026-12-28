@@ -90,8 +90,11 @@ func TestACommandOfTheGuestAgentIsNeverCalledNotRun(t *testing.T) {
 func task(user, typ, id string, start int, ended bool) string {
 	upid := fmt.Sprintf("UPID:pve1:0000%04d:00001:%08X:%s:%s:%s:", start, start, typ, id, user)
 	item := fmt.Sprintf(`"upid":%q,"type":%q,"id":%q,"user":%q,"starttime":%d,"node":"pve1"`, upid, typ, id, user, start)
+	// Proxmox gives every task of its active list a status: RUNNING until it ends.
 	if ended {
 		item += fmt.Sprintf(`,"endtime":%d,"status":"OK"`, start+5)
+	} else {
+		item += `,"status":"RUNNING"`
 	}
 	return "{" + item + "}"
 }
@@ -193,5 +196,38 @@ func TestAFailedHotplugOfARunningVMIsNotKnown(t *testing.T) {
 	_, err := actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"vcpus": 1, "digest": "d1"})
 	if resourcev2.IsWriteRefused(err) || !strings.Contains(opError(t, vms, err).Message, "may be saved") {
 		t.Fatalf("refused %v: %v", resourcev2.IsWriteRefused(err), err)
+	}
+}
+
+// For some seconds after its requested state was set to started, HA's manager still says stopped: the requested state
+// is read too. HA leaves a guest in error alone whatever is requested, and a read that is not permitted proves nothing.
+func TestDeleteRefusesAGuestThatHAIsAskedToStart(t *testing.T) {
+	for _, c := range []struct {
+		name, manager, resource string
+		code                    int
+		refused                 bool
+	}{
+		{name: "asked to start, not started yet", manager: "stopped", resource: `{"sid":"ct:200","state":"started","type":"ct"}`, refused: true},
+		{name: "asked to start by default", manager: "stopped", resource: `{"sid":"ct:200","type":"ct"}`, refused: true},
+		{name: "asked to stay stopped", manager: "stopped", resource: `{"sid":"ct:200","state":"stopped","type":"ct"}`},
+		{name: "in error, whatever is asked", manager: "error", resource: `{"sid":"ct:200","state":"started","type":"ct"}`},
+		{name: "the requested state may not be read", manager: "stopped", code: http.StatusForbidden},
+		{name: "removed from HA meanwhile", manager: "stopped", code: http.StatusInternalServerError},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, client := newFakePVE(t)
+			f.current = map[string]string{"lxc/200": `{"status":"stopped","ha":{"managed":1,"state":"` + c.manager + `"}}`}
+			f.haResource, f.haCode = c.resource, c.code
+			_, err := mutate(cts, client, "delete", "lxc/200", nil)
+			if c.refused {
+				if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "ha-manager set ct:200 --state stopped") {
+					t.Fatalf("delete: %+v", opErr)
+				}
+				return
+			}
+			if err != nil || len(f.writes) != 1 {
+				t.Fatalf("delete: %v, writes %+v", err, f.writes)
+			}
+		})
 	}
 }
