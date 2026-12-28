@@ -208,6 +208,11 @@ func (k *kind) updateConfig(ctx context.Context, client *proxmox.Client, ref res
 	}
 	err = client.UpdateGuestConfig(ctx, g, set, del, digest, base)
 	switch {
+	case proxmox.ConfigModified(err):
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{
+			Err: err, Code: "CONFLICT", Title: "Changed by somebody else",
+			Message: "Somebody else changed the configuration of " + g.Label() + " since it was read. Nothing was written: read it again and repeat your edit.",
+		}
 	case proxmox.WriteNotRun(err):
 		return resourcev2.Value{}, &writeError{privilege: privConfig, what: "change the configuration of " + k.noun + " " + g.ID, err: err}
 	case err != nil:
@@ -260,7 +265,26 @@ func (k *kind) delete(ctx context.Context, client *proxmox.Client, ref resourcev
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privAudit, what: "read the state of " + k.noun + " " + g.ID, err: err}
 	}
+	tasks, err := client.ActiveTasks(ctx, g)
+	if err != nil {
+		return resourcev2.Record{}, &writeError{privilege: privAudit, what: "read the tasks of " + k.noun + " " + g.ID, err: err}
+	}
+	_, vmid, _ := strings.Cut(g.ID, "/")
+	sid := map[string]string{"qemu": "vm:", "lxc": "ct:"}[k.guestType] + vmid
 	switch {
+	case len(tasks) > 0:
+		// A backup, a migration or a start may change the guest under the delete.
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Task running",
+			Message: "A " + tasks[0].Type + " task of the " + k.noun + " is running (" + tasks[0].UPID + "). Delete it once the task has ended.",
+		}
+	case state.HA.Managed == 1 && state.HA.State != "stopped" && state.HA.State != "disabled" && state.HA.State != "ignored":
+		// HA starts the guest again, seconds after its state says stopped.
+		return resourcev2.Record{}, &resourcev2.ResourceOperationError{
+			Code: "CONFLICT", Title: "Kept running by HA",
+			Message: "HA keeps the " + k.noun + " in the state " + state.HA.State + ". Set its requested state to stopped (ha-manager set " + sid +
+				" --state stopped, or Datacenter › HA), then delete it.",
+		}
 	case state.Status != "stopped":
 		return resourcev2.Record{}, k.notStopped(nil)
 	case state.Lock != "":

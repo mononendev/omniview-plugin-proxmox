@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -82,5 +83,108 @@ func TestACommandOfTheGuestAgentIsNeverCalledNotRun(t *testing.T) {
 	opErr = opError(t, vms, err)
 	if resourcev2.IsWriteRefused(err) || opErr.Code == "FORBIDDEN" || !strings.Contains(opErr.Message, "7") {
 		t.Fatalf("refused %v: %+v", resourcev2.IsWriteRefused(err), opErr)
+	}
+}
+
+// task is a task list item of the node, as Proxmox lists it.
+func task(user, typ, id string, start int) string {
+	upid := fmt.Sprintf("UPID:pve1:0000%04d:00001:%08X:%s:%s:%s:", start, start, typ, id, user)
+	return fmt.Sprintf(`{"upid":%q,"type":%q,"id":%q,"user":%q,"starttime":%d,"node":"pve1"}`, upid, typ, id, user, start)
+}
+
+// Proxmox's own 500 can come after the worker was forked: the parent lists the worker in the node's active tasks after
+// the child started, and a lock timeout there is a 500 with Proxmox's reason. The node's task list tells.
+func TestATaskWriteRefusedAfterItsWorkerStartedIsNotKnown(t *testing.T) {
+	const reason = "can't lock file '/var/log/pve/tasks/.active.lock' - got timeout"
+	earlier := task("root@pam!t", "vzstart", "200", 100)
+	for _, c := range []struct {
+		name      string
+		started   string
+		tasksCode int
+		refused   bool
+	}{
+		{name: "no task of ours came", refused: true},
+		{name: "a task of another user came", started: task("root@pam", "vzstart", "200", 200), refused: true},
+		{name: "our worker started", started: task("root@pam!t", "vzstart", "200", 200)},
+		{name: "the task list cannot be read", tasksCode: http.StatusForbidden},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, client := newFakePVE(t)
+			f.tasks, f.startedTask, f.tasksCode = []string{earlier}, c.started, c.tasksCode
+			f.writeCode, f.writeReason = http.StatusInternalServerError, reason
+			_, err := act(cts, client, "start", "lxc/200")
+			if got := resourcev2.IsWriteRefused(err); got != c.refused {
+				t.Fatalf("refused = %v, want %v: %v", got, c.refused, err)
+			}
+			if opErr := opError(t, cts, err); !strings.Contains(opErr.Message, reason) {
+				t.Fatalf("message %q", opErr.Message)
+			}
+		})
+	}
+}
+
+// A delete waits for the guest's tasks, and for HA to let the guest stop.
+func TestDeleteRefusesAGuestWithATaskOrThatHAKeepsStarted(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.active = []string{task("root@pam", "vzdump", "200", 300)}
+	_, err := mutate(cts, client, "delete", "lxc/200", nil)
+	if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "vzdump") {
+		t.Fatalf("delete during a backup: %+v", opErr)
+	}
+	f.active = nil
+	f.current = map[string]string{"lxc/200": `{"status":"stopped","ha":{"managed":1,"state":"started"}}`}
+	_, err = mutate(cts, client, "delete", "lxc/200", nil)
+	if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "ha-manager set ct:200 --state stopped") {
+		t.Fatalf("delete of a guest that HA starts: %+v", opErr)
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("writes %+v", f.writes)
+	}
+	f.current = map[string]string{"lxc/200": `{"status":"stopped","ha":{"managed":1,"state":"stopped"}}`}
+	if _, err := mutate(cts, client, "delete", "lxc/200", nil); err != nil || len(f.writes) != 1 {
+		t.Fatalf("delete of a guest that HA keeps stopped: %v, writes %+v", err, f.writes)
+	}
+}
+
+// The configuration that is read again tells only once the handler has ended: a lost answer leaves it working.
+func TestAConfigEditWhoseAnswerWasLostIsNotKnown(t *testing.T) {
+	for _, c := range []struct {
+		name, reason, raw string
+		code              int
+	}{
+		{name: "pveproxy gave up waiting", code: 596, reason: "Connection timed out"},
+		{name: "a proxy's timeout", code: 504, reason: "Gateway Timeout"},
+		{name: "a proxy's error page", code: 500, reason: "only root can modify 'serial0' config for real devices", raw: "<html></html>"},
+		{name: "pveproxy could not reach the node", code: 595, reason: "Errors during connection establishment, proxy handshake"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, client := newFakePVE(t)
+			f.writeCode, f.writeReason, f.writeRaw = c.code, c.reason, c.raw
+			_, err := actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"memory": 2048, "digest": "d1"})
+			if resourcev2.IsWriteRefused(err) || !strings.Contains(opError(t, vms, err).Message, "may be saved") {
+				t.Fatalf("refused %v: %v", resourcev2.IsWriteRefused(err), err)
+			}
+		})
+	}
+}
+
+// With a digest sent, Proxmox compares it before it writes anything.
+func TestAConfigEditOfAConfigurationSomebodyElseChangedWroteNothing(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.digest = "d9"
+	f.writeCode, f.writeReason = http.StatusInternalServerError, "detected modified configuration - file changed by other user? Try again."
+	_, err := actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"memory": 2048, "digest": "d1"})
+	if opErr := opError(t, cts, err); !resourcev2.IsWriteRefused(err) || !strings.Contains(opErr.Message, "Somebody else changed") {
+		t.Fatalf("refused %v: %+v", resourcev2.IsWriteRefused(err), opErr)
+	}
+}
+
+// A running VM unplugs a CPU without writing its configuration, and can still unplug it after Proxmox gave up.
+func TestAFailedHotplugOfARunningVMIsNotKnown(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.writeCode, f.writeReason, f.writeRaw = http.StatusBadRequest, "Parameter verification failed.", `{"data":null,"errors":{"vcpus":"error unplugging cpu1"}}`
+	_, err := actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"vcpus": 1, "digest": "d1"})
+	if resourcev2.IsWriteRefused(err) || !strings.Contains(opError(t, vms, err).Message, "may be saved") {
+		t.Fatalf("refused %v: %v", resourcev2.IsWriteRefused(err), err)
 	}
 }

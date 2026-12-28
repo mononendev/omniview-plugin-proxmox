@@ -96,6 +96,8 @@ type Client struct {
 	ClusterID string
 	base      *url.URL
 	auth      string
+	// user is the token's user, which Proxmox writes into the UPID of each task the token starts.
+	user string
 	// console holds the optional user login for console sessions, which
 	// PVE does not open for API tokens.
 	console consoleLogin
@@ -139,6 +141,7 @@ func NewClient(c Cluster) (*Client, error) {
 		ClusterID: c.ID,
 		base:      base,
 		auth:      "PVEAPIToken=" + c.TokenID + "=" + c.TokenSecret,
+		user:      c.TokenID,
 		console:   consoleLoginFor(c),
 		http:      &http.Client{Transport: transport, Timeout: requestTimeout},
 	}, nil
@@ -177,30 +180,34 @@ func (c *Client) ClusterResources(ctx context.Context, typ ResourceType) ([]Clus
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) error {
-	return c.do(ctx, notAWrite, http.MethodGet, path, query, nil, into)
+	return c.do(ctx, Write{}, http.MethodGet, path, query, nil, into)
 }
 
-// post sends a form-encoded POST of kind; into, if not nil, receives the data.
-func (c *Client) post(ctx context.Context, kind WriteKind, path string, form url.Values, into any) error {
-	return c.do(ctx, kind, http.MethodPost, path, nil, form, into)
+// post sends a form-encoded POST write; into, if not nil, receives the data.
+func (c *Client) post(ctx context.Context, w Write, path string, form url.Values, into any) error {
+	return c.do(ctx, w, http.MethodPost, path, nil, form, into)
 }
 
-// put sends a form-encoded PUT of kind; into, if not nil, receives the data.
-func (c *Client) put(ctx context.Context, kind WriteKind, path string, form url.Values, into any) error {
-	return c.do(ctx, kind, http.MethodPut, path, nil, form, into)
+// put sends a form-encoded PUT write; into, if not nil, receives the data.
+func (c *Client) put(ctx context.Context, w Write, path string, form url.Values, into any) error {
+	return c.do(ctx, w, http.MethodPut, path, nil, form, into)
 }
 
-// del sends a DELETE of kind with query parameters; into, if not nil, receives the data.
-func (c *Client) del(ctx context.Context, kind WriteKind, path string, query url.Values, into any) error {
-	return c.do(ctx, kind, http.MethodDelete, path, query, nil, into)
+// del sends a DELETE write with query parameters; into, if not nil, receives the data.
+func (c *Client) del(ctx context.Context, w Write, path string, query url.Values, into any) error {
+	return c.do(ctx, w, http.MethodDelete, path, query, nil, into)
 }
 
 // do sends one API request with the token. form, when not nil, is the
 // urlencoded body. into, when not nil, receives the response's data, which
 // must be present; with a nil into the data is ignored (writes often answer
 // null).
-func (c *Client) do(ctx context.Context, kind WriteKind, method, path string, query, form url.Values, into any) error {
-	return c.send(ctx, c.authorizeToken, kind, method, path, query, form, into)
+func (c *Client) do(ctx context.Context, w Write, method, path string, query, form url.Values, into any) error {
+	send := func() error { return c.send(ctx, c.authorizeToken, w.Kind, method, path, query, form, into) }
+	if w.Kind == TaskWrite {
+		return c.taskWrite(ctx, w, send)
+	}
+	return send()
 }
 
 // endpoint returns the URL of an API path. Callers build paths from
@@ -343,7 +350,7 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 type WriteKind int
 
 const (
-	// notAWrite is a read, or a login.
+	// notAWrite is a read, a login or a console, whose outcome nobody judges.
 	notAWrite WriteKind = iota
 	// TaskWrite starts a worker: power actions, create, clone, migrate, snapshot create, rollback and delete, and
 	// delete. Proxmox checks the request before it forks the worker, and the worker waits for the parent's go, so
@@ -359,6 +366,47 @@ const (
 	AgentWrite
 )
 
+// Write is a write request: its kind and, for a TaskWrite, the guest whose task list tells whether its worker started.
+type Write struct {
+	Kind       WriteKind
+	Node, VMID string
+}
+
+// taskWrite sends a TaskWrite. Proxmox's own 500 can come after the worker was forked: the parent lists the worker in
+// the node's active tasks after the child was let go, and a lock timeout there is a 500 with Proxmox's reason. Such an
+// answer is a refusal only when the guest's task list on the node holds no task of this client that was not there
+// before the request: the list is compared with itself, not with this computer's clock. A list that cannot be read
+// proves nothing.
+func (c *Client) taskWrite(ctx context.Context, w Write, send func() error) error {
+	before, beforeErr := c.guestTasks(ctx, w.Node, w.VMID, false)
+	err := send()
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || !apiErr.NotRun || apiErr.StatusCode != http.StatusInternalServerError {
+		return err
+	}
+	if beforeErr != nil {
+		apiErr.NotRun = false
+		return err
+	}
+	after, afterErr := c.guestTasks(ctx, w.Node, w.VMID, false)
+	apiErr.NotRun = afterErr == nil && !c.newTask(before, after)
+	return err
+}
+
+// newTask reports whether after lists a task of this client that before does not.
+func (c *Client) newTask(before, after []Task) bool {
+	seen := make(map[string]bool, len(before))
+	for _, t := range before {
+		seen[t.UPID] = true
+	}
+	for _, t := range after {
+		if !seen[t.UPID] && t.Owner() == c.user {
+			return true
+		}
+	}
+	return false
+}
+
 // refusedTask reports whether the answer to a TaskWrite is a refusal before any work.
 func (e *APIError) refusedTask() bool {
 	switch code := e.StatusCode; {
@@ -370,6 +418,26 @@ func (e *APIError) refusedTask() bool {
 		return e.ownReason()
 	}
 	return false
+}
+
+// ownAnswer says that Proxmox's handler answered, and so has ended: a 4xx other than 408, or a 500 with its own
+// reason, with its JSON body. A proxy's answer, a timeout and pveproxy's own codes leave the handler working.
+func (e *APIError) ownAnswer() bool {
+	switch code := e.StatusCode; {
+	case !e.proxmoxBody, code == http.StatusRequestTimeout:
+		return false
+	case code >= 400 && code < 500:
+		return true
+	}
+	return e.StatusCode == http.StatusInternalServerError && e.ownReason()
+}
+
+// ConfigModified reports whether err is Proxmox's refusal of a configuration edit whose digest is not the one of the
+// configuration any more: it compares them before it writes anything.
+func ConfigModified(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Kind == ConfigWrite && apiErr.StatusCode == http.StatusInternalServerError &&
+		apiErr.ownReason() && strings.HasPrefix(apiErr.Reason, "detected modified configuration")
 }
 
 // ownReason says that the status line holds Proxmox's own message, which it puts there with a JSON body, and not a

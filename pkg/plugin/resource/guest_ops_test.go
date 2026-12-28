@@ -47,6 +47,13 @@ type fakePVE struct {
 	changedDigest string
 	// execStatusCode, when set, answers the agent's exec-status reads.
 	execStatusCode int
+	// tasks is the node's task list of a guest, as JSON items; a write adds startedTask to it, the task of a worker that
+	// was forked before Proxmox answered. tasksCode, when set, answers every read of the list. active is the list of
+	// the tasks that run.
+	tasks       []string
+	startedTask string
+	tasksCode   int
+	active      []string
 }
 
 type recorded struct {
@@ -90,6 +97,14 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			digest = "d1"
 		}
 		_, _ = w.Write([]byte(`{"data":{"cores":2,"scsi0":"local-lvm:vm-100-disk-0,size=8G","digest":"` + digest + `"}}`))
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/tasks") && f.tasksCode != 0:
+		answerWithReason(w, f.tasksCode, "Permission check failed (/nodes/pve1, Sys.Audit)", `{"data":null}`)
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/tasks"):
+		list := f.tasks
+		if r.URL.Query().Get("source") == "active" {
+			list = f.active
+		}
+		_, _ = w.Write([]byte(`{"data":[` + strings.Join(list, ",") + `]}`))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/snapshot"):
 		_, _ = w.Write([]byte(`{"data":[{"name":"pre","description":"before","snaptime":1700000000},{"name":"current","running":1}]}`))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/agent/exec-status") && f.execStatusCode != 0:
@@ -114,6 +129,9 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.writes = append(f.writes, recorded{method: r.Method, path: path, query: r.URL.Query(), form: form})
 		if f.changedDigest != "" {
 			f.digest = f.changedDigest
+		}
+		if f.startedTask != "" {
+			f.tasks = append([]string{f.startedTask}, f.tasks...)
 		}
 		if f.writeReason != "" {
 			body := f.writeRaw
@@ -573,8 +591,9 @@ func TestWriteErrorsAreClassified(t *testing.T) {
 
 	f.writeCode = http.StatusBadRequest
 	f.writeBody = `{"data":null,"errors":{"cores":"value must have a minimum value of 1","memory":"invalid format"}}`
-	_, err = actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"cores": 0})
-	opErr = opError(t, vms, err)
+	// A stopped container: the 400 is the handler's last word on an unchanged configuration.
+	_, err = actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"cores": 0})
+	opErr = opError(t, cts, err)
 	wantFields := map[string]string{"/cores": "value must have a minimum value of 1", "/memory": "invalid format"}
 	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request)" ||
 		len(opErr.Fields) != 2 || opErr.Fields["/cores"] != wantFields["/cores"] || opErr.Fields["/memory"] != wantFields["/memory"] {

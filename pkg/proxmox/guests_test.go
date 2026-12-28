@@ -24,6 +24,10 @@ type recorded struct {
 func guestServer(t *testing.T, data string, got *[]recorded) *Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/tasks") {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
 		if r.URL.Path == "/api2/json/cluster/resources" {
 			_, _ = w.Write([]byte(`{"data":[{"id":"qemu/100","type":"qemu","vmid":100,"node":"pve2","name":"web01"},` +
 				`{"id":"lxc/200","type":"lxc","vmid":200,"node":"pve1"}]}`))

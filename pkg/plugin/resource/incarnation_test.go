@@ -62,6 +62,8 @@ func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(`[{"name":"current"}]`)
 	case strings.Contains(path, "/tasks/"):
 		answer(`{"status":"stopped","exitstatus":"OK"}`)
+	case strings.HasSuffix(path, "/tasks"):
+		answer(`[]`)
 	case strings.HasSuffix(path, "/status/current"):
 		answer(`{"status":"stopped"}`)
 	default:
