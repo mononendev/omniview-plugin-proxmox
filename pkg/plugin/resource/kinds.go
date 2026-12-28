@@ -2,6 +2,9 @@ package resource
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -273,8 +276,50 @@ func sameIncarnation(requested, got *string) bool {
 	return requested == nil || got != nil && *requested == *got
 }
 
+// revision names the state of a native entry. Proxmox has none of its own, so
+// it is a digest of the entry without refsField, which the plugin adds. The
+// usage of a running guest changes it at each poll; that of a stopped one, the
+// only kind that can be deleted, is constant.
+func revision(raw json.RawMessage) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", err
+	}
+	delete(fields, refsField)
+	native, err := json.Marshal(fields)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(native)
+	return hex.EncodeToString(sum[:16]), nil
+}
+
+// expectRevision refuses a write that was meant for another state of the
+// object than the one read now. A nil expected means any.
+func (k *kind) expectRevision(expected *string, id string, raw json.RawMessage) error {
+	if expected == nil {
+		return nil
+	}
+	current, err := revision(raw)
+	if err != nil {
+		return err
+	}
+	if current != *expected {
+		return k.changed(id)
+	}
+	return nil
+}
+
+func (k *kind) changed(id string) error {
+	return &resourcev2.ResourceOperationError{
+		Code: "CONFLICT", Title: "Changed",
+		Message: "The " + k.noun + " " + id + " changed since it was read. Nothing was done.",
+	}
+}
+
 // record wraps a native entry, keeping its integers exact. The reference
-// gets the entry's own incarnation, whatever the request named.
+// gets the entry's own incarnation, whatever the request named. The host
+// deletes only an object that has a revision, so the kinds with writes do.
 func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resourcev2.Record, error) {
 	ref.Incarnation = k.incarnation(e)
 	body, err := resourcev2.JSONToValue(e.Raw)
@@ -284,12 +329,20 @@ func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resour
 			Message: "The Proxmox API returned an object that is not a JSON object: " + e.ID + ".",
 		}
 	}
-	return resourcev2.Record{
+	rec := resourcev2.Record{
 		Reference:      ref,
 		Body:           body,
 		Representation: nativeRepresentation(),
 		Coverage:       resourcev2.Coverage{Kind: "complete"},
-	}, nil
+	}
+	if k.writes != nil {
+		current, err := revision(e.Raw)
+		if err != nil {
+			return resourcev2.Record{}, err
+		}
+		rec.SourceRevision = &current
+	}
+	return rec, nil
 }
 
 func (k *kind) notFound(id string) error {

@@ -155,17 +155,30 @@ func (c *Client) GuestDetails(ctx context.Context, guests []Guest) map[string]Gu
 
 // guestIncarnation tells a guest from an earlier one with the same ID by the
 // SMBIOS UUID in its config, which Proxmox generates for every new or cloned
-// VM and keeps through migrations, rollbacks and config changes. Containers
-// have no such identity, nor does a VM without a UUID: theirs is the ID, so a
-// recreated one counts as the same guest.
+// VM and keeps through migrations, rollbacks and config changes. A container,
+// and a VM without a UUID, has the uid that Proxmox VE 9 puts in the config's
+// meta. One without either has the ID, so a recreated one counts as the same
+// guest.
 func guestIncarnation(id string, config map[string]any) string {
-	smbios, _ := config["smbios1"].(string)
-	for option := range strings.SplitSeq(smbios, ",") {
-		if uuid, ok := strings.CutPrefix(option, "uuid="); ok && uuid != "" {
-			return strings.ToLower(uuid)
-		}
+	if uuid := configOption(config, "smbios1", "uuid"); uuid != "" {
+		return strings.ToLower(uuid)
+	}
+	if uid := configOption(config, "meta", "uid"); uid != "" {
+		return uid
 	}
 	return id
+}
+
+// configOption returns an option of a config value such as
+// `ctime=1700000000,uid=abc`, or "".
+func configOption(config map[string]any, key, option string) string {
+	value, _ := config[key].(string)
+	for pair := range strings.SplitSeq(value, ",") {
+		if found, ok := strings.CutPrefix(pair, option+"="); ok {
+			return found
+		}
+	}
+	return ""
 }
 
 // GuestReplacedError is a guest whose ID now belongs to another guest than

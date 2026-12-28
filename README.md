@@ -5,7 +5,7 @@ containers and the cluster's Ceph (status, pools, OSDs, monitors, managers, meta
 CephFS). Guests can be started, shut down, stopped, rebooted, edited and destroyed; nodes and guests
 have metrics and shells; nodes and Ceph daemons have logs. See [Operations](#operations).
 
-Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI); the nightly 0.0.0-nightly.20261226.180.1 passes the same contract check. It is built on plugin-sdk v0.69.0 and `@omniviewdev/kit`, `@omniviewdev/runtime` and `@omniviewdev/vite-plugin` 0.37.0; upgrade the host and plugin together. What moved since 0.4 is listed in [MIGRATING.md](MIGRATING.md).
+Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI). It is built on plugin-sdk v0.86.0 and `@omniviewdev/kit`, `@omniviewdev/runtime` and `@omniviewdev/vite-plugin` 0.37.0; upgrade the host and plugin together. What moved since 0.3 is listed in [MIGRATING.md](MIGRATING.md).
 
 ## Setup
 
@@ -141,7 +141,7 @@ or keyboard-interactive login is refused the same way.
 Host keys, of nodes and jump hosts, are checked against `known_hosts_files`. A host whose key is not
 there yet is refused with **Host key not approved**. Open the node's page, choose **SSH host key…**
 from its menu, compare the fingerprint shown with the one the host prints itself, on the node's own
-console (**Shell › Console (API)**, or a local login) or a local login on a jump host, with
+console (**⋯ › Open shell with › Console (API)**, or a local login) or a local login on a jump host, with
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (the dialog names the file for the key type), and
 approve it; Omniview asks once more in its own confirmation window. The key approved, and written,
 is exactly the one shown, named for the host that offered it. As in OpenSSH, an approved key belongs
@@ -438,7 +438,10 @@ Guest actions are declared by the plugin as action descriptors and shown by the 
 page header, in each table row's menu and in the command palette (migrate, clone, run command and
 rollback). The host decides which are offered from the guest's `status` and `template` fields (for
 example Start only for a stopped guest, Resume only for a paused one) and shows the confirmation
-the descriptor declares. Each needs a privilege beyond `PVEAuditor`; without it the action fails
+the descriptor declares. Omniview 0.37 adds them to the rows and pages of an installed plugin only
+when its package has an extension manifest, which the UI build compiles from `ui/src/extension.ts`.
+They stand beside the page's own Shell, Logs and Edit configuration buttons and its ⋯ items (Open
+shell with, and on a node SSH host key…). Each needs a privilege beyond `PVEAuditor`; without it the action fails
 with **Forbidden** naming the privilege. `PVEVMAdmin` on `/vms` covers guest operations except
 guest-agent commands on PVE 8, which require `VM.Monitor`.
 
@@ -470,11 +473,12 @@ the form `qemu/<vmid>` or `lxc/<vmid>` and a `node` field in the input. Guest ag
 require the QEMU guest agent. A command can continue after its timeout.
 
 A VMID can be used again for another guest. The plugin tells a VM from an earlier one with the same
-VMID by the SMBIOS UUID in its config, and a snapshot by the time it was taken. Before each action,
-delete or shell it reads that again and refuses a VM or snapshot that was replaced since it was
-listed; the list shows the new one within a minute, or at once after a refusal. Containers, and VMs
-without a UUID, have no such identity: one recreated with the same VMID counts as the same guest. A
-guest whose config was never read (it needs `VM.Audit`) shows without actions, delete and shell.
+VMID by the SMBIOS UUID in its config, a container by the `uid` that Proxmox VE 9 puts in its
+config, and a snapshot by the time it was taken. Before each action, delete or shell it reads that
+again and refuses a guest or snapshot that was replaced since it was listed; the list shows the new
+one within a minute, or at once after a refusal. A guest whose config has neither has no such
+identity: one recreated with the same VMID counts as the same guest. A guest whose config was never
+read (it needs `VM.Audit`) shows without actions, delete and shell.
 
 Writes wait up to a minute for their Proxmox task and report its failure; a task still running then
 is reported as such. Config changes Proxmox cannot apply to a running guest stay pending until its
@@ -490,12 +494,12 @@ Metrics come from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1), `memo
 `memory_total`, `rootfs`, `rootfs_total`, `net_in`, `net_out`, `load`; guest `cpu`, `memory`,
 `memory_total`, `net_in`, `net_out`, `disk_read`, `disk_write`. The same series are served twice:
 as a finite catalog (capability `metric`, current and range shapes), which the host's own views
-read, and as native series signals (capability `signals`, source provider `rrd`), which the Metrics
-tab reads through the host's `useSignalQuery`. The host polls and shares the reads. A current read
-answers the newest RRD sample; a range read answers each slot of the host's grid with the mean of
-the samples in it, and a gap where there is none. The tab asks for the last hour on a 1-minute
-grid, the last day on 30 minutes and the last week on 3 hours, the steps of the RRD archives. Each
-metric without a value says why: a missing `Sys.Audit` or `VM.Audit`, no sample, or no answer.
+read, and as native series signals (capability `signals`), which the Metrics tab reads through the
+host's `useSignalQuery`. A current read answers the newest RRD sample, and one older than 3 minutes
+is `missing`; a range read answers each step of the host's grid with the mean of the samples in it,
+and a gap where Proxmox recorded nothing. The tab asks for the last hour on a 1-minute grid, the
+last day on 5 minutes and the last week on 30 minutes. A read of more than 64 objects is refused
+before Proxmox is asked.
 
 ## Summary page
 
@@ -579,9 +583,8 @@ before tagging. The workflow fails before the build if the file is missing or ha
 comments, including on a dry run.
 Feature-channel builds do not need it.
 
-The next release is `v0.5.0`. It requires Omniview 0.37.0 or later and Go 1.27 to build, and
-uses plugin-sdk v0.69.0 (resource wire version 5) with `@omniviewdev/kit`, `@omniviewdev/runtime`
-and `@omniviewdev/vite-plugin` 0.37.0; the 0.4 plugin
+Version 0.5.0 requires Omniview 0.37.0 or later and Go 1.27 to build, and uses plugin-sdk v0.86.0
+(resource wire version 5) with the `@omniviewdev/kit` UI and Systems Broker v0.2.0; the 0.3 plugin
 cannot run on the new host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
 and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains

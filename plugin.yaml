@@ -1,9 +1,10 @@
 id: proxmox
-version: 0.4.0
+version: 0.5.0
+min_ide_version: 0.37.0
 name: Proxmox VE
 icon: SiProxmox
 description: Browse Proxmox VE clusters, nodes, virtual machines, containers, storage and Ceph.
-repository: github.com/mononendev/omniview-plugin-proxmox
+repository: https://github.com/mononendev/omniview-plugin-proxmox
 website: www.proxmox.com
 category: cloud
 license: Apache-2.0

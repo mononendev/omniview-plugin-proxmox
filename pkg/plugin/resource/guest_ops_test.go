@@ -28,6 +28,7 @@ type fakePVE struct {
 	writeCode  int
 	writeBody  string
 	taskStatus string // "stopped" or "running"
+	taskCode   int    // of task status reads, 0 for 200
 	exitStatus string
 	// execStatus answers successive agent exec-status reads; the last repeats.
 	execStatus []string
@@ -73,6 +74,10 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.Contains(path, "/tasks/"):
 		if !strings.HasSuffix(path, "/tasks/UPID:pve2:00001:task/status") {
 			f.t.Errorf("task polled at %s", path)
+		}
+		if f.taskCode != 0 {
+			w.WriteHeader(f.taskCode)
+			return
 		}
 		_, _ = w.Write([]byte(`{"data":{"status":"` + f.taskStatus + `","exitstatus":"` + f.exitStatus + `"}}`))
 	default:
@@ -788,6 +793,49 @@ func TestCreatesStillRunningAfterBoundAreTimeouts(t *testing.T) {
 	_, err = mutate(snaps, client, "create", "qemu/100/next", map[string]any{})
 	if opErr := opError(t, snaps, err); opErr.Code != "TIMEOUT" || !strings.Contains(opErr.Message, "still running") {
 		t.Fatalf("snapshot create: %+v", opErr)
+	}
+}
+
+func TestDeletesStillRunningAfterBoundAreTimeouts(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.taskStatus, f.exitStatus = "running", ""
+	defer func(d time.Duration) { taskWaitBound = d }(taskWaitBound)
+	taskWaitBound = 50 * time.Millisecond
+
+	_, err := mutate(cts, client, "delete", "lxc/200", nil)
+	if opErr := opError(t, cts, err); opErr.Code != "TIMEOUT" || !strings.Contains(opErr.Message, "still running") {
+		t.Fatalf("guest delete: %+v", opErr)
+	}
+	snaps := snapshotKind()
+	_, err = mutate(snaps, client, "delete", "qemu/100/pre", nil)
+	if opErr := opError(t, snaps, err); opErr.Code != "TIMEOUT" || !strings.Contains(opErr.Message, "still running") {
+		t.Fatalf("snapshot delete: %+v", opErr)
+	}
+}
+
+// Proxmox took the write. That its task cannot be followed says nothing about the result.
+func TestAWriteWhoseTaskCannotBeReadHasNoKnownResult(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.taskCode = http.StatusUnauthorized
+	check := func(what string, k *kind, err error) {
+		t.Helper()
+		if opErr := opError(t, k, err); opErr.Code != "TIMEOUT" || !strings.Contains(opErr.Message, "UPID:pve2:00001:task") {
+			t.Errorf("%s: %+v", what, opErr)
+		}
+	}
+	_, err := act(vms, client, "stop", "qemu/100")
+	check("stop", vms, err)
+	_, err = mutate(cts, client, "delete", "lxc/200", nil)
+	check("delete", cts, err)
+
+	// The SDK gives every error that wraps a deadline an empty message.
+	f.taskCode, f.taskStatus, f.exitStatus = 0, "running", ""
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, err := waitTask(short, client, "pve2", "UPID:pve2:00001:task"); errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the deadline hides the message: %v", err)
+	} else {
+		check("deadline", vms, err)
 	}
 }
 

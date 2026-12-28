@@ -180,7 +180,7 @@ func TestBacklogTailsTheUnitWithTimestamps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	lines := collect(r)
 	first := <-lines
 	if want := base.Add(3*time.Second).In(zone).Format(time.RFC3339) + " ares ceph-osd@19[1]: osd 3"; first != want {
@@ -207,7 +207,7 @@ func TestBacklogSinceHonoursTheStartTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	lines := collect(r)
 	expect(t, lines, "osd 2", "osd 3")
 	if _, open := <-lines; open {
@@ -229,7 +229,7 @@ func TestBacklogPagesLargeResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	count := 0
 	for line := range collect(r) {
 		if want := "osd " + strconv.Itoa(n-pageSize-5+count); !strings.HasSuffix(line, ": "+want) {
@@ -251,7 +251,7 @@ func TestBacklogWidensTheWindowUntilTheTailIsFound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	lines := collect(r)
 	expect(t, lines, "old", "recent")
 	f.mu.Lock()
@@ -275,7 +275,7 @@ func TestFollowDeliversEachLineOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	lines := collect(r)
 	expect(t, lines, "b", "c")
 	expectQuiet(t, lines)
@@ -316,7 +316,7 @@ func TestFollowAnEmptyJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	lines := collect(r)
 	// A daemon without any journal says so instead of showing nothing.
 	select {

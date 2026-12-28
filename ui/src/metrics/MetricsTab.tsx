@@ -1,71 +1,45 @@
-import { Button, LineChart, Notice, SectionCard, SegmentedControl, Stack, StatStrip } from '@omniviewdev/kit';
+import { LineChart, Notice, SectionCard, SegmentedControl, Stack, StatStrip } from '@omniviewdev/kit';
 import { useSignalQuery } from '@omniviewdev/runtime/ui/v2';
 import { useMemo, useState } from 'react';
 
 import type { Entry } from '../data/entries';
 
-import {
-  chartReason,
-  chartSeries,
-  chartSpecs,
-  CURRENT_INTERVAL_MS,
-  currentFigures,
-  metricIdsOf,
-  missingWords,
-  pointsOf,
-  RANGES,
-  signalSubject,
-  spanOf,
-  statItems,
-  type RangeId,
-} from './sections';
+import { chartSeries, chartSpan, chartSpecs, currentValues, failureOf, metricIdsOf, metricSubject, RANGES, resultsOf, statItems, type RangeId } from './sections';
+
+/** How often the current figures and the window of the history move forward. */
+const REFRESH_MS = 60_000;
 
 /**
- * The Metrics tab of a node, a virtual machine and a container: the current figures (read every minute) and the history over the last hour, day or week, from Proxmox's RRD. Both are the backend's signals as the host reads
- * them (`useSignalQuery`): the host polls, shares and pauses the reads. Nothing is drawn for a metric the host did not answer, and each metric without a value says why.
+ * The Metrics tab of a node, a virtual machine and a container: the current figures (read every minute) and the history over the last hour, day or week, from Proxmox's RRD. Both are the host's
+ * reads of the backend's signals; nothing is drawn for a metric the host did not answer.
  */
 export function MetricsTab({ entry }: { readonly entry: Entry }) {
   const [rangeId, setRangeId] = useState<RangeId>('1h');
   const range = RANGES.find((candidate) => candidate.value === rangeId) ?? RANGES[0];
-  const subject = useMemo(() => signalSubject(entry), [entry]);
+  const subject = useMemo(() => metricSubject(entry), [entry]);
   const subjects = useMemo(() => [subject], [subject]);
   const signals = metricIdsOf(entry.type);
-  const now = useSignalQuery({ subjects, signals, intervalMs: CURRENT_INTERVAL_MS });
-  const history = useSignalQuery({ subjects, signals, window: { range: { durationMs: range.durationMs, stepMs: range.stepMs } }, intervalMs: range.stepMs });
-  const figures = currentFigures(now, subject, signals);
-  const missing = missingWords(figures.missing, entry);
-  const failure = now.error ?? history.error;
+  const now = useSignalQuery({ subjects, signals, intervalMs: REFRESH_MS });
+  const history = useSignalQuery({ subjects, signals, window: { range: { durationMs: range.durationMs, stepMs: range.stepMs } }, intervalMs: REFRESH_MS });
+  const current = resultsOf(now, subject, signals);
+  const past = resultsOf(history, subject, signals);
+  const values = currentValues(current);
   const specs = useMemo(() => chartSpecs(entry.type), [entry.type]);
-  const points = new Map(signals.map((id) => [id, pointsOf(history.resultOf(subject, id))]));
-  const span = spanOf([...points.values()]);
-  const empty = history.off ? 'Live metrics are off: the history is not read.' : history.phase === 'ready' || history.phase === 'error' ? 'No history for this metric.' : 'Reading the history…';
-  const readAgain = () => {
-    now.refresh();
-    history.refresh();
-  };
+  const failure = now.error?.detail ?? history.error?.detail ?? failureOf(entry.type, current) ?? failureOf(entry.type, past);
+  const span = chartSpan(past, range.durationMs);
 
   return (
     <Stack gap={12} pad={12}>
-      {failure === undefined ? null : (
-        <Notice tone="warning" title="Metrics not read" actions={<Button size="compact" onClick={readAgain}>Retry</Button>}>
-          {failure.detail || failure.title}
-        </Notice>
-      )}
-      {now.off ? (
-        <Notice title="Live metrics are off" actions={<Button size="compact" onClick={readAgain}>Read now</Button>}>
-          The figures are the last this window read.
-        </Notice>
-      ) : null}
-      {missing === undefined ? null : <Notice tone="warning" title="Some metrics have no value">{missing}</Notice>}
-      <StatStrip label="Current" items={statItems(entry.type, figures.values)} />
+      {now.off ? <Notice tone="info">Live metrics are off.</Notice> : null}
+      {failure === undefined ? null : <Notice tone="warning" title="Some metrics could not be read">{failure}</Notice>}
+      <StatStrip label="Current" items={statItems(entry.type, values)} />
       <SegmentedControl label="Time range" options={RANGES.map(({ value, label }) => ({ value, label }))} value={rangeId} onValueChange={setRangeId} />
       {specs.map((spec) => {
-        const series = chartSeries(spec, (metric) => points.get(metric) ?? []);
-        const reason = chartReason(spec, (metric) => history.resultOf(subject, metric), entry);
+        const series = chartSeries(spec, past);
         return (
           <SectionCard key={spec.id} title={spec.title} meta={`last ${range.label}`} pad>
             {series.length === 0 ? (
-              <Notice tone={reason === undefined ? 'info' : 'warning'}>{reason ?? empty}</Notice>
+              <Notice tone="info">{history.off ? 'Not read while live metrics are off.' : history.phase === 'loading' ? 'Reading the history…' : 'No history for this metric.'}</Notice>
             ) : (
               <LineChart label={`${spec.title}, last ${range.label}`} series={series} format={spec.format} {...(spec.min === undefined ? {} : { min: spec.min })} {...(span === undefined ? {} : { range: span })} />
             )}
