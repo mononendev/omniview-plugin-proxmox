@@ -7,6 +7,7 @@ import (
 	pveexec "github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/exec"
 	pvelogs "github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/logs"
 	pvemetric "github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/metric"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/resource"
 )
 
@@ -32,6 +33,9 @@ func main() {
 		},
 	})
 
+	// Every SSH connection ends with the plugin, also when the host stops it
+	// without stopping each connection first.
+	defer nodeaccess.CloseAll()
 	resource.Register(plugin)
 	pveexec.Register(plugin)
 	pvemetric.Register(plugin)

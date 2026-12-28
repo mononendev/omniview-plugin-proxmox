@@ -1,12 +1,14 @@
-import type { LineChartSeries, StatItem } from '@omniviewdev/kit';
-import type { MetricTarget, PreparedMetricResult } from '@omniviewdev/runtime/ui/v2';
+import type { LineChartPoint, LineChartSeries, StatItem } from '@omniviewdev/kit';
+import type { SignalQuery, SignalResult, SignalSubjectRequest } from '@omniviewdev/runtime/ui/v2';
 
 import { RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { formatBytes, formatPercent } from '../utils/format';
 
-// The metrics of a node, a virtual machine and a container: the backend's finite catalog (source native, plugin `proxmox`), read through `useMetricObservation`. CPU and IO wait are ratios 0 to 1; memory, root
-// file system and disk figures are bytes; network and disk I/O are bytes a second; load is a count.
+// The metrics of a node, a virtual machine and a container: the backend's signals (native, plugin `proxmox`), read through the host's `useSignalQuery`. CPU and IO wait are ratios 0 to 1; memory, root file system and
+// disk figures are bytes; network and disk I/O are bytes a second; load is a count.
+
+type Status = SignalResult['status'];
 
 /** The metrics a node serves. */
 export const NODE_METRICS = ['cpu', 'iowait', 'memory', 'memory_total', 'rootfs', 'rootfs_total', 'net_in', 'net_out', 'load'] as const;
@@ -16,20 +18,88 @@ export const GUEST_METRICS = ['cpu', 'memory', 'memory_total', 'net_in', 'net_ou
 /** The types that have metrics. */
 export const METRIC_TYPES: ReadonlySet<string> = new Set([RESOURCE_KEYS.node, RESOURCE_KEYS.virtualMachine, RESOURCE_KEYS.container]);
 
-export const metricIdsOf = (type: string): readonly string[] => (type === RESOURCE_KEYS.node ? NODE_METRICS : type === RESOURCE_KEYS.task ? [] : GUEST_METRICS);
+export const metricIdsOf = (type: string): readonly string[] => (type === RESOURCE_KEYS.node ? NODE_METRICS : GUEST_METRICS);
 
-/** The history windows a person chooses between. */
+/** What a person reads for each metric. */
+const METRIC_LABELS: Readonly<Record<string, string>> = {
+  cpu: 'CPU',
+  iowait: 'IO wait',
+  memory: 'Memory used',
+  memory_total: 'Memory total',
+  rootfs: 'Root disk used',
+  rootfs_total: 'Root disk size',
+  net_in: 'Network in',
+  net_out: 'Network out',
+  load: 'Load',
+  disk_read: 'Disk read',
+  disk_write: 'Disk write',
+};
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+/** How often the current figures are read again: the RRD holds a sample a minute. */
+export const CURRENT_INTERVAL_MS = MINUTE;
+
+/** The history windows a person chooses between, each on the step of the RRD archive that holds it: a minute for the hour, 30 minutes for the day, 3 hours for the week. */
 export const RANGES = [
-  { value: '1h', label: '1 hour', durationMs: 60 * 60 * 1000 },
-  { value: '1d', label: '1 day', durationMs: 24 * 60 * 60 * 1000 },
-  { value: '1w', label: '1 week', durationMs: 7 * 24 * 60 * 60 * 1000 },
+  { value: '1h', label: '1 hour', durationMs: HOUR, stepMs: MINUTE },
+  { value: '1d', label: '1 day', durationMs: 24 * HOUR, stepMs: 30 * MINUTE },
+  { value: '1w', label: '1 week', durationMs: 7 * 24 * HOUR, stepMs: 3 * HOUR },
 ] as const;
 
 export type RangeId = (typeof RANGES)[number]['value'];
 
-/** The target of a metric read: the record's own key, reference and route, never anything rebuilt from its body. */
-export function metricTarget({ record }: Entry): MetricTarget {
-  return { token: record.key, reference: { address: record.record.reference.address, incarnation: record.record.reference.incarnation ?? null }, route: record.route };
+/** The subject of a signal read: the record's own reference and route, never anything rebuilt from its body. */
+export function signalSubject({ record }: Entry): SignalSubjectRequest {
+  const { address, incarnation } = record.record.reference;
+  return { route: record.route, reference: typeof incarnation === 'string' ? { address, incarnation } : { address } };
+}
+
+/** Why a metric has no value, in words: what the backend's status says of a Proxmox read. */
+export function reasonOf(status: Status, entry: Entry): string {
+  switch (status) {
+    case 'denied':
+      return entry.type === RESOURCE_KEYS.node
+        ? `The API token may not read this node's metrics: it needs Sys.Audit on /nodes/${entry.id.replace(/^node\//, '')}.`
+        : `The API token may not read this guest's metrics: it needs VM.Audit on /vms/${entry.id.replace(/^(qemu|lxc)\//, '')}.`;
+    case 'ok':
+    case 'missing':
+      return 'Proxmox VE has recorded no sample.';
+    case 'unsupported':
+      return 'Proxmox VE does not record this metric here.';
+    case 'failed':
+      return 'Proxmox VE did not answer.';
+    default:
+      return 'Could not be read.';
+  }
+}
+
+/** What the current read says: the latest value of each metric, and why the others have none. A metric that has not been answered yet is in neither. */
+export type CurrentFigures = { readonly values: ReadonlyMap<string, number>; readonly missing: ReadonlyMap<string, Status> };
+
+/** The current figures of a subject. With live metrics off, the last values this window read stand in. */
+export function currentFigures(query: Pick<SignalQuery, 'resultOf' | 'lastOf' | 'off'>, subject: SignalSubjectRequest, ids: readonly string[]): CurrentFigures {
+  const values = new Map<string, number>();
+  const missing = new Map<string, Status>();
+  for (const id of ids) {
+    const result = query.resultOf(subject, id) ?? (query.off ? query.lastOf(subject, id)?.result : undefined);
+    if (result === undefined) continue;
+    const value = result.status === 'ok' ? result.series[0]?.values[0] : undefined;
+    if (typeof value === 'number' && Number.isFinite(value)) values.set(id, value);
+    else missing.set(id, result.status);
+  }
+  return { values, missing };
+}
+
+/** The metrics without a value, by reason: one sentence for each reason, which names its metrics. */
+export function missingWords(missing: ReadonlyMap<string, Status>, entry: Entry): string | undefined {
+  const byReason = new Map<string, string[]>();
+  for (const [id, status] of missing) {
+    const reason = reasonOf(status, entry);
+    byReason.set(reason, [...(byReason.get(reason) ?? []), METRIC_LABELS[id] ?? id]);
+  }
+  return byReason.size === 0 ? undefined : [...byReason].map(([reason, labels]) => `${labels.join(', ')}: ${reason}`).join(' ');
 }
 
 const MISSING = '–';
@@ -38,15 +108,6 @@ export const formatSize = (value: number | undefined): string => (value === unde
 export const formatRate = (value: number | undefined): string => (value === undefined ? MISSING : `${formatBytes(value)}/s`);
 export const formatLoad = (value: number | undefined): string => (value === undefined ? MISSING : value.toFixed(2));
 export const formatRatio = (value: number | undefined): string => (value === undefined ? MISSING : formatPercent(value));
-
-/** The latest value of each metric: a result that is not `ok` has none, which the page says as a dash and never as zero. */
-export function currentValues(results: readonly PreparedMetricResult[]): ReadonlyMap<string, number> {
-  const values = new Map<string, number>();
-  for (const result of results) {
-    if (result.status === 'ok' && result.value !== null && Number.isFinite(result.value)) values.set(result.metricID, result.value);
-  }
-  return values;
-}
 
 function usage(used: number | undefined, total: number | undefined): number | undefined {
   return used === undefined || total === undefined || total === 0 ? undefined : used / total;
@@ -59,7 +120,7 @@ function toneOf(fraction: number | undefined): StatItem['tone'] {
 
 const sizeOf = (used: number | undefined, total: number | undefined): string => (used === undefined ? MISSING : `${formatBytes(used)}${total === undefined ? '' : ` / ${formatBytes(total)}`}`);
 
-/** The figures that sum the object up, in a row: current CPU and memory use, then what a node or a guest adds. */
+/** The figures that sum the object up, in a row: current CPU and memory use, then what a node or a guest adds. A metric without a value is a dash, never zero. */
 export function statItems(type: string, values: ReadonlyMap<string, number>): readonly StatItem[] {
   const get = (id: string) => values.get(id);
   const cpu = get('cpu');
@@ -111,17 +172,39 @@ export function chartSpecs(type: string): readonly ChartSpec[] {
   ];
 }
 
-/** The series of a chart that the host answered with points; a line that was refused or holds only gaps is left out. */
-export function chartSeries(spec: ChartSpec, results: readonly PreparedMetricResult[]): readonly LineChartSeries[] {
+/** The points of a range answer, in epoch milliseconds: a `null` value stays a gap, and a value the source gave no time has no place on a chart. */
+export function pointsOf(result: SignalResult | undefined): readonly LineChartPoint[] {
+  const series = result?.status === 'ok' ? result.series[0] : undefined;
+  if (series === undefined) return [];
+  return series.times.flatMap((time, at): LineChartPoint[] => (time === null ? [] : [{ timeMs: time / 1000, value: series.values[at] ?? null }]));
+}
+
+/** The lines of a chart that the host answered with values; a line that was refused or holds only gaps is left out. */
+export function chartSeries(spec: ChartSpec, pointsOfMetric: (metric: string) => readonly LineChartPoint[]): readonly LineChartSeries[] {
   return spec.lines.flatMap((line): LineChartSeries[] => {
-    const result = results.find((candidate) => candidate.metricID === line.metric && candidate.status === 'ok');
-    if (result === undefined || !result.points.some((point) => point.value !== null)) return [];
-    return [{ id: line.metric, label: line.label, tone: line.tone, points: result.points, ...(line.area === undefined ? {} : { area: line.area }), ...(line.dashed === undefined ? {} : { dashed: line.dashed }) }];
+    const points = pointsOfMetric(line.metric);
+    if (!points.some((point) => point.value !== null)) return [];
+    return [{ id: line.metric, label: line.label, tone: line.tone, points, ...(line.area === undefined ? {} : { area: line.area }), ...(line.dashed === undefined ? {} : { dashed: line.dashed }) }];
   });
 }
 
-/** The first failure the host reports for a metric, in its words: a missing `Sys.Audit` privilege, say. */
-export function failureOf(results: readonly PreparedMetricResult[]): string | undefined {
-  const failed = results.find((result) => result.status !== 'ok' && result.message !== '');
-  return failed?.message;
+/** Why a chart has no line: the reason of the first of its metrics that was not answered with values. */
+export function chartReason(spec: ChartSpec, resultOf: (metric: string) => SignalResult | undefined, entry: Entry): string | undefined {
+  for (const { metric } of spec.lines) {
+    const result = resultOf(metric);
+    if (result !== undefined && result.status !== 'ok') return reasonOf(result.status, entry);
+  }
+  return undefined;
+}
+
+/** The span the history covers: the first to the last instant of the grid the host answered on. */
+export function spanOf(series: ReadonlyArray<readonly LineChartPoint[]>): { readonly startMs: number; readonly endMs: number } | undefined {
+  let startMs = Infinity;
+  let endMs = -Infinity;
+  for (const points of series) {
+    if (points.length === 0) continue;
+    startMs = Math.min(startMs, points[0].timeMs);
+    endMs = Math.max(endMs, points[points.length - 1].timeMs);
+  }
+  return startMs < endMs ? { startMs, endMs } : undefined;
 }

@@ -19,7 +19,9 @@ import (
 	"github.com/omniviewdev/plugin-sdk/pkg/types"
 	sdkexec "github.com/omniviewdev/plugin-sdk/pkg/v1/exec"
 
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 // body is a resource body as the host passes it.
@@ -145,14 +147,31 @@ func stoppedWithExecError(t *testing.T, s *session) *sdkexec.ExecError {
 	return execErr
 }
 
+// noManagers is a plugin whose connections have no SSH state.
+func noManagers(*types.PluginContext) (*nodeaccess.Access, bool) { return nil, false }
+
+// handlerFor returns the termproxy shell of key: a node or container
+// session names mode termproxy, as the UI's Console (API) item does.
 func handlerFor(t *testing.T, key string, clients clientFunc) sdkexec.TTYHandlerFunc {
 	t.Helper()
-	for _, h := range handlers(clients) {
-		if h.Plugin == "proxmox" && h.Resource == key {
-			if !h.HandlesResize {
-				t.Fatalf("%s handler does not handle resize", key)
-			}
+	return handlerIn(t, handlers(clients, noManagers), key, sshsection.ShellTermproxy)
+}
+
+func handlerIn(t *testing.T, all []sdkexec.Handler, key, mode string) sdkexec.TTYHandlerFunc {
+	t.Helper()
+	for _, h := range all {
+		if h.Plugin != "proxmox" || h.Resource != key {
+			continue
+		}
+		if !h.HandlesResize {
+			t.Fatalf("%s handler does not handle resize", key)
+		}
+		if _, modes := h.TargetBuilder.Selectors[ParamMode]; !modes {
 			return h.TTYHandler
+		}
+		return func(ctx *types.PluginContext, opts sdkexec.SessionOptions, tty *os.File, stopCh chan error, resize <-chan sdkexec.SessionResizeInput) error {
+			opts.Params = map[string]string{ParamMode: mode}
+			return h.TTYHandler(ctx, opts, tty, stopCh, resize)
 		}
 	}
 	t.Fatalf("no handler for %s", key)
@@ -335,10 +354,10 @@ func TestShellFromReferenceOpensOnTheGuestsCurrentNode(t *testing.T) {
 
 // The host refuses a shell whose parameters are not exactly the selectors its
 // handler declares. The UI (ui/src/shell.ts, shellParams) sends `serial` for a
-// virtual machine and nothing for the others.
+// virtual machine and `mode` for the others.
 func TestHandlersDeclareTheParametersTheUISends(t *testing.T) {
-	want := map[string][]string{keyNode: nil, keyContainer: nil, keyVM: {ParamSerial}}
-	for _, h := range handlers(nil) {
+	want := map[string][]string{keyNode: {ParamMode}, keyContainer: {ParamMode}, keyVM: {ParamSerial}}
+	for _, h := range handlers(nil, noManagers) {
 		if got := slices.Collect(maps.Keys(h.TargetBuilder.Selectors)); !slices.Equal(got, want[h.Resource]) {
 			t.Errorf("%s declares %v, want %v", h.Resource, got, want[h.Resource])
 		}

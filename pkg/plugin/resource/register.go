@@ -40,7 +40,7 @@ const (
 // whose cluster answered `ceph status` when the connection started.
 var (
 	staticKinds = []*kind{
-		clusterKind(typeNode, "Nodes", "node", proxmox.ResourceTypeNode, "node"),
+		nodeKind(),
 		clusterKind(typeStorage, "Storage", "storage", proxmox.ResourceTypeStorage, "storage"),
 		guestKind(typeVM, "Virtual Machines", "virtual machine", "qemu"),
 		guestKind(typeContainer, "Containers", "container", "lxc"),

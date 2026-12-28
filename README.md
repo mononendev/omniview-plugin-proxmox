@@ -5,7 +5,7 @@ containers and the cluster's Ceph (status, pools, OSDs, monitors, managers, meta
 CephFS). Guests can be started, shut down, stopped, rebooted, edited and destroyed; nodes and guests
 have metrics and shells; nodes and Ceph daemons have logs. See [Operations](#operations).
 
-Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI). It is built on plugin-sdk v0.69.0 and `@omniviewdev/kit`; upgrade the host and plugin together. What moved since 0.4 is listed in [MIGRATING.md](MIGRATING.md).
+Requires Omniview 0.37.0 or later (the first host that reads `extensions.v2.json` and the new UI); the nightly 0.0.0-nightly.20261226.180.1 passes the same contract check. It is built on plugin-sdk v0.69.0 and `@omniviewdev/kit`, `@omniviewdev/runtime` and `@omniviewdev/vite-plugin` 0.37.0; upgrade the host and plugin together. What moved since 0.4 is listed in [MIGRATING.md](MIGRATING.md).
 
 ## Setup
 
@@ -64,6 +64,8 @@ clusters:
     # insecure_skip_verify: true
     # console_user: omniview@pve                # optional, for shells; see below
     # console_password_file: ~/.config/omniview-proxmox/homelab-console.pw
+    # ssh:                                      # optional, SSH shells; see "SSH shells" below
+    #   user: root
 ```
 
 Unknown keys, duplicate IDs and a `url` with a path are rejected. The token secret is read from the
@@ -81,6 +83,226 @@ other than `root@pam` gets a login prompt. VM consoles use the serial port
 
 The endpoint is a single node: if it is down, the connection fails even when the rest of the
 cluster is up. For a fallback, add a second entry with its own `id` and another node's `url`.
+
+#### SSH shells
+
+With an `ssh` section, node and container shells can also open over SSH: a node's login shell, and
+`pct enter <vmid>` on the container's node for a container. Without the section the plugin opens no
+SSH connection. Every SSH setting of a cluster lives in this one section. Its keys, their meaning
+and its strict parser are the package `pkg/sshsection` of the systems-broker module, with the examples
+every reader must accept and refuse; the connections and host-key approval are its `pkg/sshaccess`
+(see its `docs/ssh-access.md`). Unknown keys, invalid values and an `ssh:` without a value are
+rejected with the line they are on. Such an error belongs to its cluster alone: that cluster does not
+connect and says why, and the other clusters of the file load. A version of this plugin from before
+the section refuses a file that has one and loads none of its clusters: update the plugin before you
+add the section.
+
+```yaml
+    ssh:
+      user: root                    # required: there is no default account
+      port: 22                      # default 22
+      agent: true                   # use the keys of the SSH agent at SSH_AUTH_SOCK (default true)
+      identity_files: [~/.ssh/pve_ed25519]   # default: OpenSSH's (~/.ssh/id_ed25519 and the others); [] for none
+      ssh_config: ~/.ssh/config     # where aliases and jump hosts are looked up; default ~/.ssh/config and the system file; a path set here must exist
+      known_hosts_files:            # default: OpenSSH's (~/.ssh/known_hosts and the system file)
+        - ~/.config/omniview-proxmox/known_hosts
+        - ~/.ssh/known_hosts
+      host_keys:                    # optional pins: only these keys are accepted for that host; names compare in lower case, without a trailing dot
+        pve1: ["ssh-ed25519 AAAA… root@pve1"]   # the content of /etc/ssh/ssh_host_ed25519_key.pub; an alias node is pinned by its node name
+        bastion.example.org: ["ssh-ed25519 AAAA…"]   # a jump host, named as in a jump list below (host only); other names are refused
+      shell: ssh                    # what the Shell button opens on nodes and containers: ssh (default) or termproxy
+      nodes:                        # optional, by Proxmox VE node name
+        pve1: {address: 192.0.2.11, port: 22, user: admin}
+        pve2: {alias: pve2-admin}   # a Host of ssh_config: its HostName, Port, IdentityFile, UserKnownHostsFile, ProxyJump
+        pve3: {jump: [bastion.example.org:2222]}   # jump hosts in order, [user@]host[:port] or ssh_config Hosts, at most four
+```
+
+The node's address comes from the first of these that has one, and the host-key dialog shows which:
+`alias` (the ssh_config `HostName`), `address`, the node's `ip` in `GET /cluster/status` (its cluster
+network address, which needs `Sys.Audit` on `/`; the dialog says when the token lacks it), the host
+of `url` for the node that answers the API, and last, only when `/cluster/status` cannot be read,
+the node name itself, resolved by this computer and not verified. A node that `/cluster/status` does
+not list is refused unless `address` or `alias` names it. For an alias node the section still wins
+where it sets something, as options given to `ssh` do: the account is always `user` (the node's, else
+the section's), and `port`, `identity_files`, `known_hosts_files` and `agent: false` replace the
+alias's values when set. `agent`, `identity_files`, `known_hosts_files` and `host_keys` govern the
+jump hosts too, over what ssh_config says for them; a jump host's account and port come from its
+jump reference or ssh_config.
+
+Keys come from the agent and from `identity_files`, which are offered first, then the agent's other
+keys. sshd ends a login after a few refused keys (`MaxAuthTries`, 6 by default); when the agent holds
+many keys, list the node's key under `identity_files` or set `agent: false`; the error says how many
+keys the agent offers. An `identity_files` entry or `ssh_config` that does not exist is an error, as
+is an agent that `SSH_AUTH_SOCK` names and that does not answer. The plugin never asks for a passphrase: a terminal
+tab is not a safe place to type one, because other Omniview windows receive the terminal's events.
+Load an encrypted key into the agent (`ssh-add`) instead; a shell that needs one says so. A password
+or keyboard-interactive login is refused the same way.
+
+Host keys, of nodes and jump hosts, are checked against `known_hosts_files`. A host whose key is not
+there yet is refused with **Host key not approved**. Open the node's page, choose **SSH host key…**
+from its menu, compare the fingerprint shown with the one the host prints itself, on the node's own
+console (**Shell › Console (API)**, or a local login) or a local login on a jump host, with
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (the dialog names the file for the key type), and
+approve it; Omniview asks once more in its own confirmation window. The key approved, and written,
+is exactly the one shown, named for the host that offered it. As in OpenSSH, an approved key belongs
+to the address and port it came from, not to the node name: nodes that share an address share its
+key, so pin them in `host_keys` or give each its own `address`. A `host_keys` name that is no node of
+the cluster and no jump host pins nothing; the **SSH host key** dialog names it. The key is
+appended to the first `known_hosts_files` entry, which must be a file of mode 0600 in a directory only
+you can write (0700); the dialog shows the `chmod` that fixes it otherwise. A changed or revoked key,
+or one that does not match `host_keys`, is always refused and has no approval: check it on the node,
+then remove the old line yourself if the change is expected. Approval is only for people: agents
+(MCP) are not offered the SSH actions.
+
+Each node has one SSH connection, opened when a shell needs it and shared by every shell on that
+node; it closes a minute after its last shell ends, and keepalives notice a connection that was lost
+within about 60 seconds; data that arrives counts as an answer, so a busy shell on a slow link is not
+cut off. A new shell on a connection that received nothing for 5 seconds first checks that it still
+answers. If it gets no answer within 10 seconds, only that shell fails, with **Node not answering**;
+the shells already open keep running until the keepalives decide. At most 9 sessions share one node:
+shells, and the node's broker when it runs (so 8 shells fit beside a broker, 9 without one). At most
+16 nodes are connected at once.
+Stopping the connection, or quitting Omniview, ends every SSH shell. The Shell button opens the mode
+`shell` names; the page's ⋯ menu (Open shell with) offers each mode and says why one is not available, and holds the node's SSH host key. A failed shell never
+switches modes by itself: its error names the other mode. `pct enter` needs `root` on the node. A
+container shell is an error only when `pct enter` itself failed before the container's shell started
+(not root, `pct` missing, the container stopped or on another node); a shell you end, with any status,
+is not.
+
+Connection data and logs carry no SSH account, address or file path. The node's **SSH host key**
+dialog shows the account, address and known-hosts file it uses. An error about an unsafe local file
+names it with its path, because the `chmod` that fixes it needs the path; an error about an encrypted
+key, a missing key file or a missing `ssh_config` names only the file name.
+
+#### Systems broker
+
+The systems broker is a small read-only Linux program that reads live data the API does not give
+(the plugin's live views and metrics use it). It runs on a node only when the cluster's `ssh` section
+turns it on, because it means running a program there:
+
+```yaml
+    ssh:
+      user: root
+      broker:
+        enabled: true               # default false
+        command_lines: false        # default false: show people the command lines of processes
+```
+
+- **What runs on the node.** The plugin uploads one file, the broker, over the node's SSH
+  connection to a private directory in `/tmp` or the account's home directory, checks its SHA-256
+  there, and runs it as the SSH account. The upload uses the account's shell and standard tools
+  such as `uname` and `timeout`; the broker reads `/proc`, `/sys` and systemd over D-Bus.
+- **Starting and stopping.** The broker starts the first time a view needs it and runs until no view
+  has used it for 5 minutes, the SSH connection ends, or the connection to the cluster stops. Then it
+  ends, and its directory is removed. A start whose views were all closed is ended at once. When
+  Omniview vanishes without closing the connection (a dead network path), the broker misses the
+  plugin's heartbeats and ends by itself after about 45 seconds (56 s measured on the sandbox), and
+  its directory is removed. When every process of the account on the node is killed at once
+  (`kill -9`), nothing is left to remove the broker's file: it stays in `/tmp` or the home directory
+  until the next start of the broker for the same cluster, node and account removes it.
+- **Failed starts.** A start that may pass by itself (the network, a busy node) is tried again only
+  after 5 s, 15 s, 1 minute, then every 5 minutes, however often a view asks. A refused login, a
+  refused or changed host key, a missing passphrase, a failed upload (no directory the account may
+  write and run programs from, for example both mounted `noexec`), a node the broker does not run on
+  (not Linux on amd64, or no `sha256sum` or `shasum`) and a cache on this computer that cannot take the
+  broker are never tried again by themselves: the view shows the reason and a **Try again** button,
+  so an open tab cannot lock the account out (fail2ban).
+- **What it may read.** Besides what every account may read, the broker gets two read-only grants,
+  each for one view: process inventory, for the threads of a VM's QEMU process in its **Host view**,
+  and drive topology, for drives with serial number, WWN, shelf and slot. It gets no control of
+  services or processes, no file browsing roots, no package authority, no enclosure commands, and
+  no cache on the node. The process inventory grant is wider than the view needs, a limit of the
+  present broker, which has no narrower grant: it lets the broker read the open files and connections
+  of any one process the plugin names. The plugin asks only for the threads of the VM's QEMU process.
+- **The broker and the API token.** The broker sees what the read-only API token cannot, including
+  the guests the token may not see: a node's **Host** tab lists the processes, sockets and volumes
+  of every guest on the node, whatever the token's `VM.Audit`. It shows every process of the node and
+  of its containers with its user, memory and control group, every socket, systemd services, drive
+  serial numbers and WWNs, and, with `command_lines: true`, command lines, which can hold passwords
+  and tokens. Give the views only to people who may see all of the node.
+- **Root or another account.** The broker runs as the SSH account; there is no way to give it less.
+  A Proxmox VE node mounts `/proc` without `hidepid`, so an account other than root sees almost the
+  same. Tested on the sandbox (PVE 9.3) with root and the unprivileged account `sbuser`:
+
+  | Feature | Non-root account | Root |
+  |---|---|---|
+  | Node shell | works | works |
+  | Container shell (`pct enter`) | fails: `pct` needs root | works |
+  | Broker start | works (uploads to `/tmp`) | works |
+  | Live tab, node and guest | every value | every value |
+  | Processes, Services, Host view (processes, QEMU threads, interfaces, volumes) | the same rows as root | all |
+  | Sockets | every socket, but no owner (reading another user's open files needs root) | owners and their guests |
+  | Disks and drives | the same as root on the sandbox's virtual disks; physical shelves and slots not tested | all |
+  | API features | not affected | not affected |
+- **Limits.** At most 8 brokers run in one cluster, and at most 3 start at once.
+- **State.** The node's **SSH host key** dialog shows the broker's state: off, not bundled,
+  not running, starting, running, did not start (and why) or stopped.
+- **Failures.** A broker that fails or is stopped affects only the views that need it, never the API
+  features.
+
+**Live tab.** A node, a virtual machine and a container have a **Live** tab. While it is open and the
+window is visible, the page asks the broker for values every 2 s; reads less than 2 s apart get the
+same answer. Each sample carries the node's own time of measurement. The tab shows:
+
+| Object | Values |
+|---|---|
+| Node | CPU (with IO wait and steal); memory, with the ZFS cache and the part of it the kernel can free shown apart; pressure (share of time tasks stalled); each disk's throughput, operations, read and write latency per request, and busy share; each interface's throughput, errors and drops; sensors; clock synchronization |
+| Guest | From its control group (`qemu.slice/<vmid>.scope` for a VM, `lxc/<vmid>` for a container): CPU cores used, its CPU limit and how often the limit throttled it; memory with its limits, page cache and swap; OOM kills; tasks; pressure; block I/O by device |
+
+Rules for these values:
+- The charts hold only the samples since the tab opened (at most 5 minutes). A new broker run
+  starts them again, so no line crosses a restart.
+- The values are a series of their own and are never joined with the RRD history of the Metrics tab.
+- A guest's block I/O counts only what its own tasks submitted. I/O by ZFS or kernel RBD, and
+  network storage, is not included, so no rows does not mean nothing was written.
+- A missing value is shown as missing, never as zero.
+- The Live tab is for people: agents are not offered the action that reads it, because it starts
+  the broker.
+
+**Host views.** A node has a **Host** tab, and a virtual machine and a container have a **Host
+view** tab. Each view reads the broker once when it opens and again on **Refresh**; nothing is
+watched, and no view reads more than its one node or guest.
+
+| View | What it shows | Order | Filters |
+|---|---|---|---|
+| Processes (node) | Each process with its PID, user, state, CPU cores, memory, CPU time, threads, control group and the guest that owns it | most CPU, then most memory | name, PID, guest, state |
+| Services (node) | systemd services with their state, main PID and last exit status | failed, then running, by name | name, main PID, state |
+| Sockets (node) | The node's sockets with up to four processes, and their guests, that own them | listening (TCP `LISTEN`, then unconnected UDP), by local address | name or address, PID, guest, state |
+| Disks and drives (node) | Block devices with size, drive (vendor, model, serial), shelf and slot when an enclosure tells them, LVM or ZFS volume and its vmid | by name | name, guest |
+| Host view (guest) | The processes of the guest's control group; for a VM the threads of its QEMU process (vCPU, IO, vhost); its tap or veth interfaces with their network device and bridge; its volumes | processes as on the node | name, PID, state |
+
+Rules for these views:
+- A view shows at most 2,000 rows, those first in its order, and says how many of how many it shows
+  ("Showing 2,000 of 30,412 processes"). Its filters are applied before that cut, so a filter finds
+  a row the cut leaves out. The broker itself selects by PID, by socket state, and by a guest's
+  control group; the other filters are applied as the rows arrive. A view whose rows have long texts
+  stops earlier so that the answer fits what Omniview carries, and says so the same way.
+- A guest's Host view asks the broker only for the processes of the guest's control group
+  (`qemu.slice/<vmid>.scope`, `lxc/<vmid>`). A broker that cannot select by control group is
+  reported as too old; its other processes are never shown as the guest's.
+- **CPU cores** is what a process used recently, measured by the broker between two of its samples
+  of the process at least 250 ms and at most 30 s apart: 1.00 is one CPU fully busy. A view reads
+  the processes, waits a second and reads them again; another view's read in between can make the
+  interval shorter, never below 250 ms, and the view does not say how long it was. A process that
+  started since the broker's earlier sample has no value, and the view says how many have none.
+  **CPU time** is all it used since it started.
+- A read that takes longer than 30 s, or more than the broker sends in one read, says "use a filter".
+- A process's guest comes from its own control group (`qemu.slice/<vmid>.scope`, `lxc/<vmid>`) in
+  the same read, and a process is named by its PID together with its start time, so a reused PID
+  never shows another process's guest.
+- `tap<vmid>i<n>` and `veth<vmid>i<n>` are the guest's network device `net<n>`; the firewall's
+  `fwbr`, `fwln` and `fwpr` interfaces are not a guest's.
+- Command lines are hidden unless `command_lines: true`; they are then shown to people only.
+- Text from the node is shown without control characters and is cut at a fixed length.
+- Like the Live tab, the views are for people: agents are not offered them, because they start the
+  broker.
+
+The broker is built into the plugin (`linux/amd64`, version-locked to the plugin) and is never
+downloaded. A build without it, such as a plain `go build`, says "not bundled". Before each start the
+plugin writes it to `omniview-proxmox/broker/<sha256>` in the user cache directory
+(`~/.cache` on Linux). A cache it cannot write is reported as such, with its path, and works again
+after **Try again** once it is repaired. Builds of other plugin versions stay there until no plugin
+has used them for 7 days.
 
 ### 4. Check the token from the Omniview machine
 
@@ -230,7 +452,8 @@ unchanged. A rejected parameter comes back with the field it belongs to, so a fo
 | Configuration (`config`, `update-config`) | VM, CT | `GET`/`PUT …/config`, guarded by the config digest | `VM.Config.*` |
 | Pending configuration | VM | `GET /nodes/{node}/qemu/{vmid}/pending` | `VM.Audit` |
 | Delete (host delete; refused unless the guest is stopped; purges jobs and unreferenced disks) | VM, CT | `DELETE /nodes/{node}/{qemu,lxc}/{vmid}` | `VM.Allocate` |
-| Shell | Node, CT, VM (serial console) | `termproxy` + `vncwebsocket` | `Sys.Console` / `VM.Console`, plus a console login (see [setup](#3-write-the-config-file)) |
+| Shell, Console (API) | Node, CT, VM (serial console) | `termproxy` + `vncwebsocket` | `Sys.Console` / `VM.Console`, plus a console login (see [setup](#3-write-the-config-file)) |
+| Shell, SSH | Node (login shell), CT (`pct enter <vmid>`) | SSH to the node; `GET /cluster/status` for its address | `root` (for `pct`) on the node; `Sys.Audit` on `/` for the address (see [SSH shells](#ssh-shells)) |
 | Metrics (CPU, memory, network, disk I/O; node load, IO wait, root disk) | Node, VM, CT | `GET …/rrddata` | `Sys.Audit` / `VM.Audit` |
 | Logs (journal of the node or of `ceph-osd@N`, `ceph-mon@…`, `ceph-mgr@…`, `ceph-mds@…`) | Node, Ceph OSD/Monitor/Manager/MDS | `GET /nodes/{node}/syslog` | `Sys.Syslog` |
 | Create guest | VM, CT | `POST /nodes/{node}/{qemu,lxc}` | `VM.Allocate` |
@@ -263,10 +486,16 @@ detail page also lists the guests on that node with their CPU and memory.
 Logs use the `log.v2` capability: a node and each Ceph OSD, monitor, manager and metadata server
 has one `journal` source (`<node>:<unit|syslog>`, with the `node` and `unit` dimensions, and
 since and tail options); a task has one `task` source, its UPID, whose lines carry no timestamps.
-Metrics are a finite catalog served from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1),
-`memory`, `memory_total`, `rootfs`, `rootfs_total`, `net_in`, `net_out`, `load`; guest `cpu`,
-`memory`, `memory_total`, `net_in`, `net_out`, `disk_read`, `disk_write`. Each has a current and a
-range shape.
+Metrics come from the RRD archives: node `cpu`, `iowait` (ratios, 0 to 1), `memory`,
+`memory_total`, `rootfs`, `rootfs_total`, `net_in`, `net_out`, `load`; guest `cpu`, `memory`,
+`memory_total`, `net_in`, `net_out`, `disk_read`, `disk_write`. The same series are served twice:
+as a finite catalog (capability `metric`, current and range shapes), which the host's own views
+read, and as native series signals (capability `signals`, source provider `rrd`), which the Metrics
+tab reads through the host's `useSignalQuery`. The host polls and shares the reads. A current read
+answers the newest RRD sample; a range read answers each slot of the host's grid with the mean of
+the samples in it, and a gap where there is none. The tab asks for the last hour on a 1-minute
+grid, the last day on 30 minutes and the last week on 3 hours, the steps of the RRD archives. Each
+metric without a value says why: a missing `Sys.Audit` or `VM.Audit`, no sample, or no answer.
 
 ## Summary page
 
@@ -308,8 +537,16 @@ Measurements do not include resource identifiers, request bodies, credentials, o
 make init       # pnpm install
 make test       # go test + UI typecheck and tests
 make build      # build/bin/plugin and ui/dist
+make broker     # pkg/broker/embedded: the linux/amd64 systems broker of the pinned module version
 make package    # dist/proxmox-<os>_<arch>.tar.gz, made with `ov plugin pack` and checked with `ov plugin verify`
 ```
+
+`make broker` runs `scripts/embed-broker.sh` of the `github.com/omniviewdev/systems-broker`
+version that `go.mod` pins. It builds the broker from that version's source, taken from the module
+cache, with the exact Go version that module names; it stops if the Go version differs or `go.mod`
+replaces the module. It writes the binary and its manifest to
+`pkg/broker/embedded/` (ignored by git), and `make package` runs it first. The tests check that an
+embedded broker is the pinned version and speaks the client's wire version.
 
 ### Development workspace
 
@@ -343,7 +580,8 @@ comments, including on a dry run.
 Feature-channel builds do not need it.
 
 The next release is `v0.5.0`. It requires Omniview 0.37.0 or later and Go 1.27 to build, and
-uses plugin-sdk v0.69.0 (resource wire version 5) with the `@omniviewdev/kit` UI; the 0.4 plugin
+uses plugin-sdk v0.69.0 (resource wire version 5) with `@omniviewdev/kit`, `@omniviewdev/runtime`
+and `@omniviewdev/vite-plugin` 0.37.0; the 0.4 plugin
 cannot run on the new host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
 and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains

@@ -155,13 +155,17 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete,
 	}
 	want := map[string]kindExpectation{
+		typeNode: {
+			writes: []resourcev2.Operation{resourcev2.OperationAction}, watched: true,
+			actions: "ssh-state,ssh-check-host-key,ssh-trust-host-key,live,broker-retry,host-processes,host-services,host-sockets,host-drives",
+		},
 		typeVM: {
 			writes: guestWrites, watched: true, dangerous: []string{"stop", "guest-exec"},
-			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config,update-config",
+			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config,update-config,live,host-view,broker-retry",
 		},
 		typeContainer: {
 			writes: guestWrites, watched: true, dangerous: []string{"stop"},
-			actions: "start,shutdown,reboot,stop,migrate,clone,config,update-config",
+			actions: "start,shutdown,reboot,stop,migrate,clone,config,update-config,live,host-view,broker-retry",
 		},
 		typeSnapshot: {
 			writes:    []resourcev2.Operation{resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete},
@@ -171,7 +175,7 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 	allWrites := []resourcev2.Operation{
 		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
 	}
-	hidden := []string{"config", "pending", "update-config"}
+	hidden := []string{"config", "pending", "update-config", "ssh-state", "ssh-check-host-key", "ssh-trust-host-key", "live", "broker-retry", "host-processes", "host-services", "host-sockets", "host-drives", "host-view"}
 	for _, k := range append(append([]*kind{}, staticKinds...), cephKinds...) {
 		exp, ok := want[k.typ]
 		if !ok {
@@ -190,7 +194,8 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 		if got := containsOp(declared, resourcev2.OperationSourceUpdates); got != exp.watched || (r.Source != nil) != exp.watched {
 			t.Errorf("%s: source = %v/%v, want %v", k.typ, got, r.Source != nil, exp.watched)
 		}
-		if (r.Mutate != nil) != (len(exp.writes) > 0) {
+		mutates := slices.ContainsFunc(exp.writes, func(op resourcev2.Operation) bool { return op != resourcev2.OperationAction })
+		if (r.Mutate != nil) != mutates {
 			t.Errorf("%s: mutate registered = %v", k.typ, r.Mutate != nil)
 		}
 		if (r.Action != nil) != (exp.actions != "") {
@@ -209,6 +214,10 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 			}
 			if a.Hidden != slices.Contains(hidden, a.ID) {
 				t.Errorf("%s %s: hidden %v", k.typ, a.ID, a.Hidden)
+			}
+			// An agent must not open an SSH connection, start a broker or approve a host key.
+			if (strings.HasPrefix(a.ID, "ssh-") || strings.HasPrefix(a.ID, "host-") || a.ID == "live" || a.ID == "broker-retry") && (a.AgentEligible() || a.Presentation == nil || a.Presentation.Agent == nil || *a.Presentation.Agent) {
+				t.Errorf("%s %s: offered to agents", k.typ, a.ID)
 			}
 			if a.Effect != sdkaction.EffectRead && a.Effect != sdkaction.EffectWrite && a.Effect != sdkaction.EffectDestructive {
 				t.Errorf("%s %s: effect %q", k.typ, a.ID, a.Effect)
