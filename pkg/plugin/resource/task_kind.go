@@ -64,7 +64,12 @@ func taskKind() *kind {
 			if raw, err = withTaskRefs(raw, node); err != nil {
 				return proxmox.Entry{}, fmt.Errorf("encode task %s: %w", upid, err)
 			}
-			return proxmox.Entry{ID: upid, Raw: raw}, nil
+			// A task read alone has the facts of its checks too.
+			entries := []proxmox.Entry{{ID: upid, Raw: raw}}
+			if err := deriveTasks(ctx, client, entries); err != nil {
+				return proxmox.Entry{}, err
+			}
+			return entries[0], nil
 		},
 	}
 }

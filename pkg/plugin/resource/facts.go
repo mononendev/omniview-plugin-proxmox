@@ -52,11 +52,13 @@ const (
 	factBackupRun = "backupRun"
 )
 
-// Bounds of the reads of one list.
 const (
-	snapshotReadsPerList  = 10
-	backupLogReadsPerList = 5
-	maxFactText           = 200
+	maxFactText = 200
+	// bootSettle is how long a node is up before what a boot changes for a
+	// while is told: pvestatd reports the storages of a node that boots a
+	// little after the node is online, and a node that boots waits for the
+	// others of its cluster to have quorum.
+	bootSettle = 5 * time.Minute
 )
 
 func field(name string, kind resourcev2.FactKind, description string) resourcev2.FactField {
@@ -65,10 +67,10 @@ func field(name string, kind resourcev2.FactKind, description string) resourcev2
 
 var (
 	nodeFacts = []resourcev2.FactField{
-		field(factNodeState, resourcev2.FactKindStringMap, "status (online, offline, unknown), maintenance (true when HA maintenance mode is on), and for a node that is not online since and sinceSource (lrm: the last report of its HA local resource manager; plugin: when the plugin first saw it not online)."),
-		field(factQuorum, resourcev2.FactKindStringMap, "local (true for the node that answers the API) and quorate (false when that node has no quorum)."),
+		field(factNodeState, resourcev2.FactKindStringMap, "status (online, offline, unknown), maintenance (true when HA maintenance mode is on), and for a node that is not online sinceSource and the time: since (lrm: the last report of its HA local resource manager; cluster-boot: when the first node that is online now booted, where that is later; plugin: when the plugin saw it go offline), or atLeastSince (plugin-start: it was not online when the plugin first saw it, and went offline before that)."),
+		field(factQuorum, resourcev2.FactKindStringMap, "local (true for the node that answers the API) and quorate (false when that node has no quorum). Left out while the node that answers has been up less than five minutes: it waits for the others."),
 		field(factMemoryTotal, resourcev2.FactKindNumber, "The node's memory in bytes."),
-		field(factGuestMemory, resourcev2.FactKindNumber, "The memory in bytes of the guests that run on the node."),
+		field(factGuestMemory, resourcev2.FactKindNumber, "The memory in bytes of the guests that run on the node. Left out when the token may not see every guest, unless those it sees already have more than the node's memory."),
 		field(factCertificates, resourcev2.FactKindStrings, "The node's certificate files."),
 		field(factCertificateEnds, resourcev2.FactKindStringMap, "When each certificate file ends (RFC 3339)."),
 		field(factZFSPools, resourcev2.FactKindStrings, "The node's ZFS pools."),
@@ -77,17 +79,17 @@ var (
 		field(factSMARTHealth, resourcev2.FactKindStringMap, "The SMART health of each disk (PASSED, OK, FAILED)."),
 	}
 	storageFacts = []resourcev2.FactField{
-		field(factStorageState, resourcev2.FactKindStringMap, "status (active, inactive), type, shared, and reports: whether this node's entry speaks for a shared storage."),
+		field(factStorageState, resourcev2.FactKindStringMap, "status (active, inactive; left out on a node that is not online or was up less than five minutes), type, shared, and reports: whether this node's entry speaks for a shared storage."),
 		field(factUsedPercent, resourcev2.FactKindNumber, "The share of the storage that is used, in percent."),
 		field(factThinPool, resourcev2.FactKindStringMap, "Of an LVM thin pool storage: metadataPercent, the share of the pool's metadata that is used. Empty for another type of storage."),
 	}
 	guestFacts = []resourcev2.FactField{
-		field(factGuestState, resourcev2.FactKindStringMap, "status, lock, ha (the HA manager's state, empty when HA does not manage it) and template."),
+		field(factGuestState, resourcev2.FactKindStringMap, "status and lock (left out on a node that is not online), ha (the HA manager's state, empty when HA does not manage it) and template."),
 		field(factOnBoot, resourcev2.FactKindBool, "The guest's onboot option."),
-		field(factBootStart, resourcev2.FactKindStringMap, "What the start of the guests at its node's last boot did of it: result (failed, started, none, started-later; not-asked for a guest that is not stopped, not set to start at boot, a template or HA's), reason and since."),
-		field(factLockState, resourcev2.FactKindStringMap, "locked (false for a guest without a lock); of a locked guest running (a task of it runs), and lastEnd, when its last task ended, or noTask."),
-		field(factNotBackedUp, resourcev2.FactKindBool, "No backup job covers the guest."),
-		field(factLastBackup, resourcev2.FactKindStringMap, "The guest's last backup of the last eight days: result (ok, failed, none), end, reason, storage and task."),
+		field(factBootStart, resourcev2.FactKindStringMap, "What the start of the guests at its node's last boot did of it: result (failed, started, none, started-later; not-asked for a guest that is not stopped, not set to start at boot, a template or HA's), reason and since. A start at boot that stopped early failed for the guests it did not reach."),
+		field(factLockState, resourcev2.FactKindStringMap, "locked (false for a guest without a lock); of a locked guest running (a task that holds a lock of its kind runs), and lastEnd, when its last task ended, or noTask."),
+		field(factNotBackedUp, resourcev2.FactKindBool, "No enabled backup job includes the guest."),
+		field(factLastBackup, resourcev2.FactKindStringMap, "The guest's last backup of the last eight days: result (ok, failed, none), end, reason, storage and task. Left out while a backup task that may be newer is not read."),
 		field(factReplication, resourcev2.FactKindStringMap, "failing (a replication job of the guest failed twice or more), job, failCount, error and since (its last good sync)."),
 		field(factSnapshots, resourcev2.FactKindStrings, "The guest's snapshots, at most the 64 oldest."),
 		field(factSnapshotTimes, resourcev2.FactKindStringMap, "When each snapshot was taken (RFC 3339)."),
@@ -138,11 +140,7 @@ func unixText(t int64) string { return time.Unix(t, 0).UTC().Format(time.RFC3339
 // cluster is what one list reads of the whole cluster, once.
 type cluster struct {
 	client *proxmox.Client
-	perms  proxmox.Permissions
-	// permsRead is false when the token's rights could not be read: no
-	// partial list is then trusted.
-	permsRead bool
-	nodes     []nodeHead
+	nodes  []nodeHead
 }
 
 type nodeHead struct {
@@ -155,14 +153,12 @@ type nodeHead struct {
 
 func (n nodeHead) online() bool { return n.Status == "online" }
 
-func readCluster(ctx context.Context, client *proxmox.Client, nodes []nodeHead) cluster {
-	c := cluster{client: client, nodes: nodes}
-	perms, err := client.TokenPermissions(ctx)
-	c.perms, c.permsRead = perms, err == nil
-	return c
+// nodeTasks says whether the token sees every task of the node; false when
+// its rights could not be read, so that no partial list is trusted.
+func (c cluster) nodeTasks(ctx context.Context, node string) bool {
+	sees, err := c.client.SeesNodeTasks(ctx, node)
+	return err == nil && sees
 }
-
-func (c cluster) nodeTasks(node string) bool { return c.permsRead && c.perms.NodeTasks(node) }
 
 func (c cluster) node(name string) (nodeHead, bool) {
 	i := slices.IndexFunc(c.nodes, func(n nodeHead) bool { return n.Node == name })
@@ -211,54 +207,75 @@ func deriveNodes(ctx context.Context, client *proxmox.Client, entries []proxmox.
 			return err
 		}
 	}
-	c := readCluster(ctx, client, heads)
+	c := cluster{client: client, nodes: heads}
 	quorum, quorumErr := client.ClusterQuorum(ctx)
 	var lrm map[string]int64
 	if slices.ContainsFunc(heads, func(n nodeHead) bool { return !n.online() }) {
 		lrm, _ = client.LRMReports(ctx)
 	}
-	memory, memoryOK := guestMemoryByNode(ctx, c)
+	memory, allGuests, memoryOK := guestMemoryByNode(ctx, c)
+	online := len(c.onlineNodes())
+	// A node that is not back cannot be told before the cluster is: after a
+	// shutdown of the whole cluster, the last report of an LRM is hours old.
+	var clusterUp int64
+	now := client.Now().Unix()
+	for _, n := range heads {
+		if n.online() && n.Uptime > 0 && (clusterUp == 0 || now-n.Uptime < clusterUp) {
+			clusterUp = now - n.Uptime
+		}
+	}
+	answering, found := c.node(quorum.Local)
+	quorumSettled := quorumErr == nil && (!found || time.Duration(answering.Uptime)*time.Second >= bootSettle)
 	for i := range entries {
 		n := heads[i]
 		d := derived{}
 		state := map[string]string{
 			"status": n.Status, "maintenance": boolText(n.HAState == "maintenance"),
 		}
-		since := client.OfflineSince(n.Node, n.online())
+		since, exact := client.OfflineSince(n.Node, n.online())
 		if !n.online() {
-			if t, ok := lrm[n.Node]; ok {
+			t, ok := lrm[n.Node]
+			switch {
+			case ok && clusterUp > t:
+				state["since"], state["sinceSource"] = unixText(clusterUp), "cluster-boot"
+			case ok:
 				state["since"], state["sinceSource"] = unixText(t), "lrm"
-			} else {
-				state["since"], state["sinceSource"] = since.UTC().Format(time.RFC3339), "plugin"
+			case exact:
+				state["since"], state["sinceSource"] = unixText(since.Unix()), "plugin"
+			default:
+				state["atLeastSince"], state["sinceSource"] = unixText(since.Unix()), "plugin-start"
 			}
 		}
 		d.text(factNodeState, state)
-		if quorumErr == nil {
+		if quorumSettled {
 			d.text(factQuorum, map[string]string{"local": boolText(n.Node == quorum.Local), "quorate": boolText(quorum.Quorate)})
 		}
 		if n.MaxMem > 0 {
 			d[factMemoryTotal] = resourcev2.NumberFact(float64(n.MaxMem))
 		}
-		if memoryOK {
+		// The guests that the token sees are a part of those that run: their
+		// sum says something only when it is all, or already too much.
+		if memoryOK && (allGuests || n.MaxMem > 0 && memory[n.Node] > n.MaxMem) {
 			d[factGuestMemory] = resourcev2.NumberFact(float64(memory[n.Node]))
 		}
 		if n.online() {
-			deriveNodeParts(ctx, client, n.Node, d)
+			deriveNodeParts(ctx, client, n.Node, online, d)
 		}
 		d.set(&entries[i])
 	}
 	return nil
 }
 
-// guestMemoryByNode sums the memory of the running guests of each node. A
-// token that does not see every guest has no sum.
-func guestMemoryByNode(ctx context.Context, c cluster) (map[string]int64, bool) {
-	if !c.permsRead || !c.perms.AllGuests() {
-		return nil, false
+// guestMemoryByNode sums the memory of the running guests that the token sees
+// on each node; all says whether it sees every guest.
+func guestMemoryByNode(ctx context.Context, c cluster) (sums map[string]int64, all, ok bool) {
+	all, err := c.client.SeesAllGuests(ctx)
+	if err != nil {
+		all = false
 	}
 	guests, err := c.client.RecentClusterResources(ctx, proxmox.ResourceTypeVM)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	out := map[string]int64{}
 	for _, g := range guests {
@@ -269,17 +286,18 @@ func guestMemoryByNode(ctx context.Context, c cluster) (map[string]int64, bool) 
 			Template int    `json:"template"`
 		}
 		if json.Unmarshal(g.Raw, &head) != nil {
-			return nil, false
+			return nil, false, false
 		}
 		if head.Status != "stopped" && head.Template != 1 {
 			out[head.Node] += head.MaxMem
 		}
 	}
-	return out, true
+	return out, all, true
 }
 
-// deriveNodeParts reads the certificates, ZFS pools and disks of an online node.
-func deriveNodeParts(ctx context.Context, client *proxmox.Client, node string, d derived) {
+// deriveNodeParts reads the certificates, ZFS pools and disks of an online
+// node of a cluster of online online nodes.
+func deriveNodeParts(ctx context.Context, client *proxmox.Client, node string, online int, d derived) {
 	if certs, err := client.Certificates(ctx, node); err == nil {
 		names, ends := []string{}, map[string]string{}
 		for _, cert := range certs {
@@ -302,7 +320,7 @@ func deriveNodeParts(ctx context.Context, client *proxmox.Client, node string, d
 		d[factZFSPools] = resourcev2.StringsFact(names)
 		d.text(factZFSHealth, health)
 	}
-	if disks, err := client.DiskHealth(ctx, node); err == nil {
+	if disks, err := client.DiskHealth(ctx, node, online); err == nil {
 		names, health := []string{}, map[string]string{}
 		for _, disk := range disks {
 			h := strings.ToUpper(disk.Health)
@@ -351,6 +369,15 @@ func deriveStorage(ctx context.Context, client *proxmox.Client, entries []proxmo
 			speaker[h.Storage] = h.Node
 		}
 	}
+	// Proxmox VE says unknown of a storage that is not active, and of every
+	// storage of a node it has no fresh report of: a node that is not online,
+	// or one that has only just booted.
+	nodes, _ := listNodes(ctx, client)
+	c := cluster{client: client, nodes: nodes}
+	settled := func(name string) bool {
+		n, ok := c.node(name)
+		return ok && n.online() && time.Duration(n.Uptime)*time.Second >= bootSettle
+	}
 	var definitions map[string]proxmox.StorageDefinition
 	var definitionsErr error
 	thin := map[string][]proxmox.ThinPool{}
@@ -359,10 +386,16 @@ func deriveStorage(ctx context.Context, client *proxmox.Client, entries []proxmo
 		h := heads[i]
 		d := derived{}
 		active := h.Status == "available"
-		d.text(factStorageState, map[string]string{
-			"status": map[bool]string{true: "active", false: "inactive"}[active], "type": h.PluginType,
-			"shared": boolText(h.Shared == 1), "reports": boolText(h.Shared != 1 || speaker[h.Storage] == h.Node),
-		})
+		state := map[string]string{
+			"type": h.PluginType, "shared": boolText(h.Shared == 1), "reports": boolText(h.Shared != 1 || speaker[h.Storage] == h.Node),
+		}
+		switch {
+		case active:
+			state["status"] = "active"
+		case settled(h.Node):
+			state["status"] = "inactive"
+		}
+		d.text(factStorageState, state)
 		if active && h.MaxDisk > 0 {
 			d[factUsedPercent] = resourcev2.NumberFact(percent(h.Disk, h.MaxDisk))
 		}
@@ -406,16 +439,15 @@ type guestHead struct {
 	VMID     int64  `json:"vmid"`
 }
 
-// guestFacts are the reads of one list of guests that the facts of each guest share.
+// guestReads are the reads of one list of guests that the facts of each guest share.
 type guestReads struct {
-	c            cluster
-	notBackedUp  map[string]bool
-	notBackedErr error
-	backups      proxmox.BackupHistory
-	backupsOK    bool
-	replication  map[string][]proxmox.ReplicationState
-	replErr      error
-	snapshots    proxmox.SnapshotReads
+	c           cluster
+	backedUp    map[string]bool
+	backedUpErr error
+	backups     proxmox.BackupHistory
+	backupsOK   bool
+	replication map[string][]proxmox.ReplicationState
+	replErr     error
 }
 
 // deriveGuests sets the facts of guest entries of one type, and the storage
@@ -423,12 +455,10 @@ type guestReads struct {
 func deriveGuests(ctx context.Context, client *proxmox.Client, guestType string, entries []proxmox.Entry, details map[string]proxmox.GuestDetail) error {
 	// Without the nodes, nothing that needs a node online is read.
 	nodes, _ := listNodes(ctx, client)
-	r := guestReads{c: readCluster(ctx, client, nodes), snapshots: proxmox.SnapshotReads{Left: snapshotReadsPerList}}
-	r.notBackedUp, r.notBackedErr = client.NotBackedUp(ctx)
+	r := guestReads{c: cluster{client: client, nodes: nodes}}
+	r.backedUp, r.backedUpErr = client.BackedUp(ctx)
 	online := r.c.onlineNodes()
-	if history, ok := readBackups(ctx, client); ok && history.Whole {
-		r.backups, r.backupsOK = history, true
-	}
+	r.backups, r.backupsOK = readBackups(ctx, client)
 	r.replication, r.replErr = client.Replication(ctx, online)
 	listed := map[string]bool{}
 	for i := range entries {
@@ -457,11 +487,15 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 	client := r.c.client
 	vmid := strconv.FormatInt(h.VMID, 10)
 	d := derived{}
-	d.text(factGuestState, map[string]string{
-		"status": h.Status, "lock": h.Lock, "ha": h.HAState, "template": boolText(h.Template == 1),
-	})
 	node, nodeKnown := r.c.node(h.Node)
-	nodeOnline := nodeKnown && node.online()
+	// Of a guest of a node that is not online, Proxmox VE knows no state and
+	// no lock: what depends on them cannot be told.
+	nodeOnline := nodeKnown && node.online() && h.Status != "unknown"
+	state := map[string]string{"ha": h.HAState, "template": boolText(h.Template == 1)}
+	if nodeOnline {
+		state["status"], state["lock"] = h.Status, h.Lock
+	}
+	d.text(factGuestState, state)
 	if h.Template == 1 {
 		// Proxmox VE takes no snapshot of a template.
 		d[factSnapshots] = resourcev2.StringsFact(nil)
@@ -471,7 +505,7 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 		d[factOnBoot] = resourcev2.BoolFact(detail.OnBoot)
 		if h.Template != 1 && nodeOnline {
 			g := proxmox.GuestRef{ID: e.ID, Node: h.Node}
-			if list, ok := client.GuestSnapshotList(ctx, g, detail.Digest, &r.snapshots); ok {
+			if list, ok := client.GuestSnapshotList(ctx, g, detail.Digest); ok {
 				slices.SortFunc(list, func(a, b proxmox.Snapshot) int { return cmp.Compare(a.Time, b.Time) })
 				names, times := []string{}, map[string]string{}
 				for _, s := range list[:min(len(list), resourcev2.MaxFactListItems)] {
@@ -484,35 +518,34 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 		}
 	}
 	switch {
-	case h.Status != "stopped" || h.HAState != "" || h.Template == 1 || hasDetail && !detail.OnBoot:
+	case h.HAState != "" || h.Template == 1 || hasDetail && !detail.OnBoot:
 		d.text(factBootStart, map[string]string{"result": "not-asked"})
-	case hasDetail && nodeOnline && r.c.nodeTasks(h.Node):
-		if start, ok := r.bootStart(ctx, guestType, node, vmid); ok {
+	case !nodeOnline:
+	case h.Status != "stopped":
+		d.text(factBootStart, map[string]string{"result": "not-asked"})
+	case hasDetail && r.c.nodeTasks(ctx, h.Node):
+		if start, ok := r.bootStart(ctx, guestType, node, vmid, detail.Created); ok {
 			d.text(factBootStart, start)
 		}
 	}
-	if h.Lock == "" {
+	switch {
+	case !nodeOnline:
+	case h.Lock == "":
 		d.text(factLockState, map[string]string{"locked": "false"})
-	} else if nodeOnline && r.c.nodeTasks(h.Node) {
-		if last, err := client.GuestLastTask(ctx, h.Node, vmid); err == nil {
-			state := map[string]string{"locked": "true", "running": boolText(last.Running)}
-			switch {
-			case last.None:
-				state["noTask"] = "true"
-			case !last.Running:
-				state["lastEnd"] = unixText(last.End)
-			}
+	default:
+		if state, ok := r.lockState(ctx, h, vmid); ok {
 			d.text(factLockState, state)
 		}
 	}
-	if r.notBackedErr == nil {
-		d[factNotBackedUp] = resourcev2.BoolFact(r.notBackedUp[e.ID])
+	if r.backedUpErr == nil {
+		d[factNotBackedUp] = resourcev2.BoolFact(!r.backedUp[e.ID])
 	}
 	backupStorage := ""
 	if r.backupsOK {
-		run, result, found := r.backups.LastOf(vmid)
-		switch {
-		case !found:
+		run, result, state := r.backups.LastOf(vmid)
+		switch state {
+		case proxmox.BackupUndecided:
+		case proxmox.BackupNone:
 			d.text(factLastBackup, map[string]string{"result": "none"})
 		default:
 			outcome := map[bool]string{true: "ok", false: "failed"}[result.OK]
@@ -531,8 +564,72 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 	return backupStorage
 }
 
-// bootStart is what the start at the last boot of the node did of the guest.
-func (r *guestReads) bootStart(ctx context.Context, guestType string, node nodeHead, vmid string) (map[string]string, bool) {
+// lockWork is the work that holds a lock of a kind while it runs, where the
+// guest's own tasks do not show it: the types of the tasks, and whether such a
+// task runs on the guest's node. A task of the guest's own VMID that runs on
+// its node holds any lock.
+type lockWork struct {
+	types []string
+	// ownNode: the task runs on the guest's node, with the guest's VMID or none
+	// (a backup job of several guests). Else it runs on any node, with any
+	// VMID: a clone carries the source's, and runs on the source's node.
+	ownNode bool
+}
+
+// lockWorks is the work behind each kind of lock that the guest's own task
+// list does not show.
+var lockWorks = map[string]lockWork{
+	"backup":  {types: []string{"vzdump"}, ownNode: true},
+	"clone":   {types: []string{"qmclone", "vzclone"}},
+	"create":  {types: []string{"qmcreate", "vzcreate", "qmrestore", "vzrestore", "qmclone", "vzclone"}},
+	"migrate": {types: []string{"qmigrate", "vzmigrate"}},
+}
+
+// lockState is what holds the lock of a guest of an online node: running
+// when a task that holds such a lock runs, else when the guest's last task
+// ended. ok is false when a task list that could hold it cannot be read whole.
+func (r *guestReads) lockState(ctx context.Context, h guestHead, vmid string) (map[string]string, bool) {
+	client := r.c.client
+	if !r.c.nodeTasks(ctx, h.Node) {
+		return nil, false
+	}
+	last, err := client.GuestLastTask(ctx, h.Node, vmid)
+	if err != nil {
+		return nil, false
+	}
+	running := last.Running
+	if work, ok := lockWorks[h.Lock]; ok && !running {
+		nodes := []string{h.Node}
+		if !work.ownNode {
+			nodes = r.c.onlineNodes()
+		}
+		for _, node := range nodes {
+			if !r.c.nodeTasks(ctx, node) {
+				return nil, false
+			}
+			active, err := client.NodeActiveTasks(ctx, node)
+			if err != nil {
+				return nil, false
+			}
+			running = running || slices.ContainsFunc(active, func(t proxmox.ActiveTask) bool {
+				return slices.Contains(work.types, t.Type) && (!work.ownNode || t.ID == vmid || t.ID == "")
+			})
+		}
+	}
+	state := map[string]string{"locked": "true", "running": boolText(running)}
+	switch {
+	case running:
+	case last.None:
+		state["noTask"] = "true"
+	default:
+		state["lastEnd"] = unixText(last.End)
+	}
+	return state, true
+}
+
+// bootStart is what the start at the last boot of the node did of the guest,
+// made at created (0: not known).
+func (r *guestReads) bootStart(ctx context.Context, guestType string, node nodeHead, vmid string, created int64) (map[string]string, bool) {
 	client := r.c.client
 	boot := client.NodeBoot(node.Node, node.Uptime)
 	start, err := client.BootStartOf(ctx, node.Node, boot)
@@ -541,6 +638,11 @@ func (r *guestReads) bootStart(ctx context.Context, guestType string, node nodeH
 	}
 	since := unixText(start.End)
 	reason, failed := start.Failed[vmid]
+	if !failed && !start.Started[vmid] && start.Stopped() && (created == 0 || created < start.End) {
+		// The start at boot stopped before it reached the guest, which was
+		// there (or may have been) when it ran.
+		reason, failed = "the start at boot stopped before it: "+start.Status, true
+	}
 	switch {
 	case failed:
 		later, err := client.StartedSince(ctx, node.Node, guestType, vmid, start.End)
@@ -617,16 +719,23 @@ func deriveTasks(ctx context.Context, client *proxmox.Client, entries []proxmox.
 		}
 		d := derived{factTaskType: resourcev2.StringFact(h.Type)}
 		run, read := history.Runs[entries[i].ID]
+		superseded, supersededKnown := history.Superseded(run)
+		// The cluster's list gives the end of a task that ended; a task read
+		// alone (GET .../status) says only that it stopped.
+		end := h.EndTime
+		if end == 0 && read {
+			end = run.End
+		}
 		switch {
-		case h.EndTime == 0:
+		case h.EndTime == 0 && h.Status != "stopped":
 			d.text(factBackupRun, map[string]string{"state": "running"})
-		case h.EndTime < window:
-			d.text(factBackupRun, map[string]string{"state": "old", "end": unixText(h.EndTime)})
-		case ok && history.Whole && read:
+		case end > 0 && end < window:
+			d.text(factBackupRun, map[string]string{"state": "old", "end": unixText(end)})
+		case ok && read && !run.Cut && supersededKnown:
 			failedGuests := slices.ContainsFunc(sortedKeys(run.Guests), func(id string) bool { return !run.Guests[id].OK })
 			d.text(factBackupRun, map[string]string{
 				"state": map[bool]string{true: "ok", false: "failed"}[run.OK], "attributed": boolText(failedGuests),
-				"superseded": boolText(history.Superseded(run)), "end": unixText(run.End), "reason": run.Status, "storage": run.Storage,
+				"superseded": boolText(superseded), "end": unixText(run.End), "reason": run.Status, "storage": run.Storage,
 			})
 			if run.Storage != "" {
 				raw, err := withTaskStorage(entries[i].Raw, "storage/"+run.Node+"/"+run.Storage)
@@ -644,24 +753,38 @@ func deriveTasks(ctx context.Context, client *proxmox.Client, entries []proxmox.
 type taskHead struct {
 	Type    string `json:"type"`
 	EndTime int64  `json:"endtime"`
+	// Status is running or stopped in the answer of GET .../status, the
+	// task's result in the cluster's list.
+	Status string `json:"status"`
 }
 
-// readBackups reads the backup history of the online nodes, false when it
-// cannot be read whole: the token does not see every task of a node, or a
-// read failed.
+// readBackups reads the backup history of the online nodes whose every task
+// the token sees, false when a read failed. A node that is not read (offline,
+// or the token sees only its own tasks there) leaves the history open: any
+// guest's last backup may be there.
 func readBackups(ctx context.Context, client *proxmox.Client) (proxmox.BackupHistory, bool) {
 	nodes, err := listNodes(ctx, client)
 	if err != nil {
 		return proxmox.BackupHistory{}, false
 	}
-	c := readCluster(ctx, client, nodes)
-	online := c.onlineNodes()
-	if !c.permsRead || slices.ContainsFunc(online, func(n string) bool { return !c.nodeTasks(n) }) {
+	c := cluster{client: client, nodes: nodes}
+	var read []string
+	whole := true
+	for _, n := range nodes {
+		if n.online() && c.nodeTasks(ctx, n.Node) {
+			read = append(read, n.Node)
+		} else {
+			whole = false
+		}
+	}
+	history, err := client.Backups(ctx, read)
+	if err != nil {
 		return proxmox.BackupHistory{}, false
 	}
-	reads := proxmox.BackupLogReads{Left: backupLogReadsPerList}
-	history, err := client.Backups(ctx, online, &reads)
-	return history, err == nil
+	if !whole {
+		history.LeaveAllOpen()
+	}
+	return history, true
 }
 
 // deriveFacts sets the facts of the entries of one /cluster/resources type.

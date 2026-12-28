@@ -75,6 +75,20 @@ subjects:
       quorate: 'true'
     memoryTotal: 8324440064
     guestMemory: 805306368
+- id: node/pve4
+  type: proxmox::v1::Node
+  address:
+    id: node/pve4
+  facts:
+    nodeState:
+      status: unknown
+      maintenance: 'false'
+      atLeastSince: '2026-12-28T19:50:00Z'
+      sinceSource: plugin-start
+    quorum:
+      local: 'false'
+      quorate: 'true'
+    memoryTotal: 8324440064
 expect:
 - subject: node/pve2
   check: proxmox/node.offline
@@ -83,4 +97,8 @@ expect:
 - subject: node/pve3
   check: proxmox/node.offline
   outcome: fire
-  message: The node is unknown since 2026-12-28T19:50:00Z, counted from when the plugin first saw it offline.
+  message: The node is unknown since 2026-12-28T19:50:00Z, counted from when the plugin saw it go offline.
+- subject: node/pve4
+  check: proxmox/node.offline
+  outcome: fire
+  message: 'The node is unknown since 2026-12-28T19:50:00Z, counted from when the plugin started and found it offline: it went offline before.'

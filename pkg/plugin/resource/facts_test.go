@@ -44,6 +44,14 @@ func newRecordedPVE(t *testing.T, edit func(map[string]json.RawMessage)) (*recor
 	if err := json.Unmarshal(data, &r.answers); err != nil {
 		t.Fatal(err)
 	}
+	// Reads the recording does not hold, answered as that cluster would: root
+	// on its one node, no ACL, no backup job (every guest was in
+	// not-backed-up), no task running.
+	r.answers["/access/permissions?path=/nodes/pve1"] = json.RawMessage(`{"/nodes/pve1":` + string(mustField(t, r.answers["/access/permissions"], "/")) + `}`)
+	r.answers["/access/acl"] = json.RawMessage(`[]`)
+	r.answers["/access/roles"] = json.RawMessage(`[{"roleid":"PVEAuditor","privs":"Datastore.Audit,Mapping.Audit,Pool.Audit,SDN.Audit,Sys.Audit,VM.Audit","special":1},{"roleid":"NoAccess","privs":"","special":1}]`)
+	r.answers["/cluster/backup"] = json.RawMessage(`[]`)
+	r.answers["/nodes/pve1/tasks?source=active"] = json.RawMessage(`[]`)
 	if edit != nil {
 		edit(r.answers)
 	}
@@ -62,7 +70,7 @@ func (r *recordedPVE) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	key = strings.ReplaceAll(key, "%3A", ":")
 	key = strings.ReplaceAll(key, "%21", "!")
 	q := req.URL.Query()
-	for _, name := range []string{"type", "typefilter", "vmid"} {
+	for _, name := range []string{"type", "typefilter", "vmid", "path", "source"} {
 		if v := q.Get(name); v != "" {
 			key += "?" + name + "=" + v
 			break
@@ -77,6 +85,16 @@ func (r *recordedPVE) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	_, _ = w.Write([]byte(`{"data":` + string(answer) + `}`))
+}
+
+// mustField is one member of a JSON object.
+func mustField(t *testing.T, object json.RawMessage, name string) json.RawMessage {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(object, &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields[name]
 }
 
 // factsOfList lists a kind against the recorded answers and gives the facts of
@@ -185,10 +203,14 @@ func TestFixturesAreTheFactsOfTheRecordedCluster(t *testing.T) {
 
 // A token with few rights sees the guests and nothing of the cluster: what it
 // cannot read is left out, so that the checks cannot tell, and nothing that it
-// cannot see reads as healthy.
+// cannot see reads as healthy. VM.Audit on /vms does not show that it sees
+// every guest: a NoAccess on a guest is left out of /access/permissions.
 func TestATokenWithFewRightsLeavesFactsOut(t *testing.T) {
 	_, client := newRecordedPVE(t, func(answers map[string]json.RawMessage) {
 		answers["/access/permissions"] = json.RawMessage(`{"/vms":{"VM.Audit":1}}`)
+		answers["/access/permissions?path=/nodes/pve1"] = json.RawMessage(`{"/nodes/pve1":{}}`)
+		delete(answers, "/access/acl")
+		delete(answers, "/cluster/backup")
 		for _, path := range []string{"/cluster/status", "/cluster/ha/status/current", "/cluster/backup-info/not-backed-up", "/storage",
 			"/cluster/replication", "/nodes/pve1/disks/lvmthin", "/nodes/pve1/disks/zfs", "/nodes/pve1/certificates/info"} {
 			delete(answers, path)
@@ -200,12 +222,9 @@ func TestATokenWithFewRightsLeavesFactsOut(t *testing.T) {
 	nodes := factsOfList(t, client, kindOf(typeNode))
 	vms := factsOfList(t, client, kindOf(typeVM))
 	for _, name := range []string{factQuorum, factCertificates, factZFSPools, factGuestMemory} {
-		if _, ok := nodes["node/pve1"][name]; ok && name != factGuestMemory {
+		if _, ok := nodes["node/pve1"][name]; ok {
 			t.Errorf("node fact %s is there", name)
 		}
-	}
-	if _, ok := nodes["node/pve1"][factGuestMemory]; !ok {
-		t.Error("a token that sees every guest has no memory sum")
 	}
 	for _, name := range []string{factNotBackedUp, factLastBackup, factLockState, factReplication, factBootStart} {
 		if _, ok := vms["qemu/290"][name]; ok {

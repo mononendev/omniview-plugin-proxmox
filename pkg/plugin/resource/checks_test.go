@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/omniviewdev/plugin-sdk/pkg/check"
@@ -101,6 +102,43 @@ func TestThePagesOfThePacksExist(t *testing.T) {
 				}
 				if _, err := os.Stat(filepath.Join(pluginDir, fix.Steps)); err != nil {
 					t.Errorf("%s: %v", c.ID, err)
+				}
+			}
+		}
+	}
+}
+
+// A page warns before a step that can do harm, never after it, and names the
+// commands that Proxmox VE has for the case.
+func TestThePagesWarnBeforeTheHarmfulStep(t *testing.T) {
+	harmful := []string{
+		"unlock", "systemctl restart", "ha-manager set", "prune-backups", "zpool replace", "qm resume", "pvecm expected",
+		"pvecm delnode", "zfs destroy", "lvextend", "qm disk move",
+	}
+	paths, err := filepath.Glob(filepath.Join(pluginDir, "checks", "steps", "*.md"))
+	if err != nil || len(paths) == 0 {
+		t.Fatal(err, "no pages")
+	}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		warning := -1
+		for i, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "**Warning:**") && warning < 0 {
+				warning = i
+			}
+			// Only a container's backup leaves a vzdump snapshot.
+			if strings.Contains(line, "vzdump") && strings.Contains(line, "qm listsnapshot") {
+				t.Errorf("%s:%d: a virtual machine's backup leaves no vzdump snapshot", filepath.Base(path), i+1)
+			}
+			if strings.Contains(line, "--dry-run") {
+				continue
+			}
+			for _, command := range harmful {
+				if strings.Contains(line, command) && (warning < 0 || warning > i) {
+					t.Errorf("%s:%d: %q comes before its warning", filepath.Base(path), i+1, command)
 				}
 			}
 		}

@@ -39,7 +39,8 @@ checks:
     description: >-
       A storage that is enabled on the node is not active there: a network share does not answer, a disk is not
       mounted, a pool was not imported. Guests whose disks are on it do not start, and backups to it fail. To keep a
-      storage off a node on purpose, restrict it to the other nodes.
+      storage off a node on purpose, restrict it to the other nodes. Proxmox VE knows nothing of the storages of a
+      node that is not online or booted less than five minutes ago: then it cannot tell.
     category: availability
     class: storage.unavailable
     severity: warning

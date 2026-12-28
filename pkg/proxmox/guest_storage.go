@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,9 @@ type GuestDetail struct {
 	// Digest is the digest of the guest's configuration file, which changes
 	// with every change of it, a snapshot included.
 	Digest string
+	// Created is when the guest was made (the ctime of its config's meta,
+	// which Proxmox VE 8 and later write); 0 when the config does not say.
+	Created int64
 }
 
 type cachedGuest struct {
@@ -117,7 +121,7 @@ func (c *Client) GuestDetails(ctx context.Context, guests []Guest) map[string]Gu
 			if err == nil {
 				read[i] = &cachedGuest{node: g.Node, readAt: now, detail: GuestDetail{
 					Storage: configStorage(config), Incarnation: guestIncarnation(g.ID, config),
-					OnBoot: configFlag(config, "onboot"), Digest: digest,
+					OnBoot: configFlag(config, "onboot"), Digest: digest, Created: configCreated(config),
 				}}
 				return
 			}
@@ -174,6 +178,15 @@ func guestIncarnation(id string, config map[string]any) string {
 		return uid
 	}
 	return id
+}
+
+// configCreated is the ctime of the config's meta, or 0.
+func configCreated(config map[string]any) int64 {
+	ctime, err := strconv.ParseInt(configOption(config, "meta", "ctime"), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return ctime
 }
 
 // configFlag reads a boolean option of a config, which Proxmox gives as 1 or 0.

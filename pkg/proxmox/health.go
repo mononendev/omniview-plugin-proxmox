@@ -26,16 +26,60 @@ const errorTTL = time.Minute
 type healthCache struct {
 	mu      sync.Mutex
 	entries map[string]*cacheEntry
-	// offline is when the plugin first saw each node not online.
-	offline map[string]time.Time
+	// seen holds the nodes the client has seen, online or not.
+	seen map[string]bool
+	// offline is when the plugin first saw each node not online, and whether
+	// it saw it online before.
+	offline map[string]offlineSight
 	// boots is the boot time of each node, kept while uptime agrees with it.
-	boots map[string]int64
-	// disks schedules the SMART reads: lastAny is the last read of any node.
-	disksLastAny time.Time
-	started      time.Time
-	snapshots    map[string]snapshotRead
-	backupRuns   map[string]BackupRun
-	now          func() time.Time
+	boots      map[string]int64
+	snapshots  map[string]snapshotRead
+	backupRuns map[string]BackupRun
+	// buckets bound the reads that a new client makes of everything once.
+	buckets map[string]*bucket
+	now     func() time.Time
+}
+
+type offlineSight struct {
+	at    time.Time
+	after bool
+}
+
+// Reads a minute, at most, of what a new client reads of everything once.
+// A bucket starts full: the first minute reads that many at once.
+const (
+	SnapshotReadsPerMinute  = 20
+	BackupLogReadsPerMinute = 10
+)
+
+type bucket struct {
+	tokens float64
+	at     time.Time
+}
+
+// take spends one read of the kind when one is left. A kind gets perMinute
+// reads a minute, spread over the minute.
+func (h *healthCache) take(kind string, perMinute int) bool {
+	now := h.clock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.buckets == nil {
+		h.buckets = map[string]*bucket{}
+	}
+	b, ok := h.buckets[kind]
+	if !ok {
+		b = &bucket{tokens: float64(perMinute), at: now}
+		h.buckets[kind] = b
+	}
+	if elapsed := now.Sub(b.at); elapsed > 0 {
+		b.tokens = min(float64(perMinute), b.tokens+elapsed.Minutes()*float64(perMinute))
+		b.at = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
 }
 
 type cacheEntry struct {
@@ -118,55 +162,80 @@ func (c *Client) RecentClusterResources(ctx context.Context, typ ResourceType) (
 }
 
 // Permissions are the privileges of the token by ACL path, as
-// GET /access/permissions gives them.
+// GET /access/permissions gives them: each privilege with its propagate flag,
+// 1 when it holds on the paths below as well. Proxmox VE computes a fixed set
+// of paths (/, /access, /nodes, /storage, /vms and a few more) and the paths of
+// its ACLs, and leaves out a path where the token holds nothing. A path that is
+// not listed therefore says nothing: it may inherit, or a NoAccess may hold it.
 type Permissions map[string]map[string]int
 
-// Has says whether the token holds priv on path: the privileges of the
-// closest listed path at or above it.
-func (p Permissions) Has(path, priv string) bool {
-	for {
-		if privs, ok := p[path]; ok {
-			_, has := privs[priv]
-			return has
-		}
-		if path == "/" || path == "" {
-			return false
-		}
-		i := strings.LastIndexByte(path, '/')
-		path = path[:i]
-		if path == "" {
-			path = "/"
-		}
-	}
+// holds says whether the answer gives priv on path itself.
+func (p Permissions) holds(path, priv string) bool {
+	_, ok := p[path][priv]
+	return ok
 }
 
-// AllGuests says whether the token sees every guest: VM.Audit on /vms and on
-// no guest path without it. Lists filtered by that right are then whole.
-func (p Permissions) AllGuests() bool {
-	if !p.Has("/vms", "VM.Audit") {
-		return false
-	}
-	for path, privs := range p {
-		if strings.HasPrefix(path, "/vms/") {
-			if _, has := privs["VM.Audit"]; !has {
-				return false
+// propagates says whether the answer gives priv on path and on every path
+// below it that no ACL of its own changes.
+func (p Permissions) propagates(path, priv string) bool {
+	flag, ok := p[path][priv]
+	return ok && flag == 1
+}
+
+// SeesNodeTasks says whether the token sees every task of a node, not only its
+// own: Sys.Audit on the node's own path, which it asks Proxmox VE for
+// (GET /access/permissions?path=/nodes/{node}).
+func (c *Client) SeesNodeTasks(ctx context.Context, node string) (bool, error) {
+	path := "/nodes/" + node
+	return cached(ctx, c, "permissions"+path, 10*time.Minute, func(ctx context.Context) (bool, error) {
+		var p Permissions
+		if err := c.get(ctx, "/access/permissions", url.Values{"path": {path}}, &p); err != nil {
+			return false, err
+		}
+		return p.holds(path, "Sys.Audit"), nil
+	})
+}
+
+// SeesAllGuests says whether the token sees every guest, so that a list that
+// Proxmox VE filters by VM.Audit is whole. The answer of /access/permissions
+// cannot show a guest path that takes the right away (it leaves such a path
+// out), so the token must also read the whole ACL (Sys.Audit on /access) and
+// no ACL of a guest path or a pool (whose ACL holds for its guests) may give
+// a role without VM.Audit, to anybody: then VM.Audit that propagates from /vms
+// holds on every guest.
+func (c *Client) SeesAllGuests(ctx context.Context) (bool, error) {
+	return cached(ctx, c, "all-guests", 10*time.Minute, func(ctx context.Context) (bool, error) {
+		var p Permissions
+		if err := c.get(ctx, "/access/permissions", nil, &p); err != nil {
+			return false, err
+		}
+		if !p.propagates("/vms", "VM.Audit") || !p.holds("/access", "Sys.Audit") {
+			return false, nil
+		}
+		var acl []struct {
+			Path   string `json:"path"`
+			RoleID string `json:"roleid"`
+		}
+		if err := c.get(ctx, "/access/acl", nil, &acl); err != nil {
+			return false, err
+		}
+		var roles []struct {
+			RoleID string `json:"roleid"`
+			Privs  string `json:"privs"`
+		}
+		if err := c.get(ctx, "/access/roles", nil, &roles); err != nil {
+			return false, err
+		}
+		audits := map[string]bool{}
+		for _, r := range roles {
+			audits[r.RoleID] = slices.Contains(strings.Split(r.Privs, ","), "VM.Audit")
+		}
+		for _, a := range acl {
+			if (strings.HasPrefix(a.Path, "/vms/") || strings.HasPrefix(a.Path, "/pool/")) && !audits[a.RoleID] {
+				return false, nil
 			}
 		}
-	}
-	return true
-}
-
-// NodeTasks says whether the token sees every task of a node, not only its own.
-func (p Permissions) NodeTasks(node string) bool {
-	return p.Has("/nodes/"+node, "Sys.Audit")
-}
-
-// TokenPermissions reads the privileges of the token.
-func (c *Client) TokenPermissions(ctx context.Context) (Permissions, error) {
-	return cached(ctx, c, "permissions", 10*time.Minute, func(ctx context.Context) (Permissions, error) {
-		var p Permissions
-		err := c.get(ctx, "/access/permissions", nil, &p)
-		return p, err
+		return true, nil
 	})
 }
 
@@ -239,20 +308,37 @@ func (c *Client) LRMReports(ctx context.Context) (map[string]int64, error) {
 	})
 }
 
-// NotBackedUp is the set of guests (qemu/100, lxc/200) that no backup job
-// covers (GET /cluster/backup-info/not-backed-up, Sys.Audit on /).
-func (c *Client) NotBackedUp(ctx context.Context) (map[string]bool, error) {
-	return cached(ctx, c, "not-backed-up", 10*time.Minute, func(ctx context.Context) (map[string]bool, error) {
-		var raw []struct {
-			Type string `json:"type"`
-			VMID int64  `json:"vmid"`
+// BackedUp is the set of guests (qemu/100, lxc/200) that an enabled backup job
+// includes: GET /cluster/backup, and GET /cluster/backup/{id}/included_volumes
+// of each enabled job (Sys.Audit on /). Proxmox VE's own not-backed-up list
+// counts a disabled job too.
+func (c *Client) BackedUp(ctx context.Context) (map[string]bool, error) {
+	return cached(ctx, c, "backed-up", 10*time.Minute, func(ctx context.Context) (map[string]bool, error) {
+		var jobs []struct {
+			ID      string          `json:"id"`
+			Enabled json.RawMessage `json:"enabled"`
 		}
-		if err := c.get(ctx, "/cluster/backup-info/not-backed-up", nil, &raw); err != nil {
+		if err := c.get(ctx, "/cluster/backup", nil, &jobs); err != nil {
 			return nil, err
 		}
 		out := map[string]bool{}
-		for _, e := range raw {
-			out[e.Type+"/"+strconv.FormatInt(e.VMID, 10)] = true
+		for _, job := range jobs {
+			// Left out, a job is enabled.
+			if enabled := strings.Trim(string(job.Enabled), `"`); enabled == "0" || enabled == "false" {
+				continue
+			}
+			var included struct {
+				Children []struct {
+					ID   json.Number `json:"id"`
+					Type string      `json:"type"`
+				} `json:"children"`
+			}
+			if err := c.get(ctx, "/cluster/backup/"+url.PathEscape(job.ID)+"/included_volumes", nil, &included); err != nil {
+				return nil, err
+			}
+			for _, g := range included.Children {
+				out[g.Type+"/"+g.ID.String()] = true
+			}
 		}
 		return out, nil
 	})
@@ -338,59 +424,91 @@ type Disk struct {
 }
 
 // Bounds of the SMART reads: GET /nodes/{node}/disks/list runs smartctl on
-// every disk of the node, which can wake a disk that sleeps.
+// every disk of the node, which can wake a disk that sleeps. A node is read at
+// most every diskReadEvery. The first diskReadWait of a cluster reads nothing,
+// and then the nodes are read one at a time, spaced so that every node is read
+// within diskRound: some 60 minutes after the plugin first connects.
 const (
 	diskReadEvery   = 6 * time.Hour
-	diskReadSpacing = 10 * time.Minute
+	diskReadWait    = 10 * time.Minute
+	diskRound       = 50 * time.Minute
+	diskSpacingMin  = 30 * time.Second
+	diskSpacingMost = 10 * time.Minute
 )
 
 // errNotRead is the answer for a read the schedule has not made yet.
 var errNotRead = errors.New("not read yet")
 
-// DiskHealth gives the SMART health of the disks of a node from the last read.
-// A node is read at most every six hours, one node of the cluster at a time
-// with ten minutes between two reads, and none in the first ten minutes of the
-// client: a start of the plugin reads no node at once. Until a node was read it
-// fails with an error.
-func (c *Client) DiskHealth(ctx context.Context, node string) ([]Disk, error) {
-	e := c.health.entry("disks/" + node)
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// diskReads are the SMART reads of the process, by cluster: a reconnect makes
+// a new client and must not read again what was read.
+var diskReads = struct {
+	mu       sync.Mutex
+	clusters map[string]*clusterDisks
+}{clusters: map[string]*clusterDisks{}}
+
+type clusterDisks struct {
+	mu      sync.Mutex
+	first   time.Time
+	lastAny time.Time
+	nodes   map[string]diskRead
+}
+
+type diskRead struct {
+	at    time.Time
+	disks []Disk
+	err   error
+}
+
+func (c *Client) clusterDisks() *clusterDisks {
+	key := c.ClusterID + " " + c.base.String()
+	diskReads.mu.Lock()
+	defer diskReads.mu.Unlock()
+	d, ok := diskReads.clusters[key]
+	if !ok {
+		d = &clusterDisks{nodes: map[string]diskRead{}}
+		diskReads.clusters[key] = d
+	}
+	return d
+}
+
+// diskSpacing is the time between two SMART reads in a cluster of nodes nodes.
+func diskSpacing(nodes int) time.Duration {
+	return min(max(diskRound/time.Duration(max(nodes, 1)), diskSpacingMin), diskSpacingMost)
+}
+
+// DiskHealth gives the SMART health of the disks of a node from the last read,
+// on the schedule above for a cluster of nodes online nodes. A failed read is
+// tried again after errorTTL, in its turn. Until a node was read it fails with
+// an error.
+func (c *Client) DiskHealth(ctx context.Context, node string, nodes int) ([]Disk, error) {
+	d := c.clusterDisks()
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	now := c.health.clock()
-	if !e.at.IsZero() && now.Sub(e.at) < e.ttl {
-		if e.err != nil {
-			return nil, e.err
-		}
-		return e.value.([]Disk), nil
+	if d.first.IsZero() {
+		d.first = now
 	}
-	c.health.mu.Lock()
-	if c.health.started.IsZero() {
-		c.health.started = now
+	read, known := d.nodes[node]
+	every := diskReadEvery
+	if known && read.err != nil {
+		every = errorTTL
 	}
-	due := now.Sub(c.health.started) >= diskReadSpacing && now.Sub(c.health.disksLastAny) >= diskReadSpacing
-	if due {
-		c.health.disksLastAny = now
-	}
-	c.health.mu.Unlock()
+	due := (!known || now.Sub(read.at) >= every) &&
+		now.Sub(d.first) >= diskReadWait && (d.lastAny.IsZero() || now.Sub(d.lastAny) >= diskSpacing(nodes))
 	if !due {
-		if e.at.IsZero() {
+		if !known {
 			return nil, errNotRead
 		}
 		// What was read stays until the next read: SMART changes slowly.
-		if e.err != nil {
-			return nil, e.err
-		}
-		return e.value.([]Disk), nil
+		return read.disks, read.err
 	}
 	var raw []Disk
 	err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/disks/list", nil, &raw)
 	if err != nil && ctx.Err() != nil {
 		return nil, err
 	}
-	e.at, e.value, e.err, e.ttl = now, raw, err, diskReadEvery
-	if err != nil {
-		e.ttl = errorTTL
-	}
+	d.lastAny = now
+	d.nodes[node] = diskRead{at: now, disks: raw, err: err}
 	return raw, err
 }
 
@@ -463,6 +581,19 @@ type BootStart struct {
 	Failed map[string]string
 	// Started holds the guests that were started, by VMID.
 	Started map[string]bool
+	// Status is how the startall task ended: OK, or the error that stopped it
+	// before it reached the guests after the last one it logged.
+	Status string
+}
+
+// Stopped says whether the startall task ended before it went through its
+// list: a guest it names neither started nor failed was never asked.
+func (b BootStart) Stopped() bool { return !TaskSucceeded(b.Status) }
+
+// TaskSucceeded says whether a task's status says it did what it was asked:
+// OK, or WARNINGS: n for one that did it and warned.
+func TaskSucceeded(status string) bool {
+	return status == "OK" || strings.HasPrefix(status, "WARNINGS")
 }
 
 var (
@@ -528,7 +659,7 @@ func (c *Client) readBootStart(ctx context.Context, node string, boot int64) (Bo
 	if err != nil {
 		return BootStart{}, err
 	}
-	out := BootStart{Done: true, End: task.EndTime, Failed: map[string]string{}, Started: map[string]bool{}}
+	out := BootStart{Done: true, End: task.EndTime, Failed: map[string]string{}, Started: map[string]bool{}, Status: task.Status}
 	starting := ""
 	for _, line := range lines {
 		text := strings.TrimSpace(line.T)
@@ -565,7 +696,39 @@ func (c *Client) StartedSince(ctx context.Context, node, guestType, vmid string,
 		if err != nil {
 			return false, err
 		}
-		return slices.ContainsFunc(tasks, func(t nodeTask) bool { return t.Status == "OK" }), nil
+		return slices.ContainsFunc(tasks, func(t nodeTask) bool { return TaskSucceeded(t.Status) }), nil
+	})
+}
+
+// ActiveTask is a task that runs on a node.
+type ActiveTask struct {
+	Type string
+	// ID is what the task works on: mostly a VMID; empty for a backup job of
+	// several guests.
+	ID string
+}
+
+// running says whether a task of a node's list has not ended.
+func (t nodeTask) running() bool { return t.EndTime == 0 || t.Status == "" || t.Status == "RUNNING" }
+
+// NodeActiveTasks reads the tasks that run on a node (GET /nodes/{node}/tasks with
+// source=active; Sys.Audit on the node to see those of others). It is read
+// again after nine seconds, as the guests are: a task that began with a lock
+// is seen with it.
+func (c *Client) NodeActiveTasks(ctx context.Context, node string) ([]ActiveTask, error) {
+	return cached(ctx, c, "active/"+node, 9*time.Second, func(ctx context.Context) ([]ActiveTask, error) {
+		tasks, err := c.nodeTasks(ctx, node, url.Values{"source": {"active"}, "limit": {"1000"}})
+		if err != nil {
+			return nil, err
+		}
+		out := []ActiveTask{}
+		for _, t := range tasks {
+			// The active list holds a task that ended until the node archives it.
+			if t.EndTime == 0 && (t.Status == "" || t.Status == "RUNNING") {
+				out = append(out, ActiveTask{Type: t.Type, ID: t.ID})
+			}
+		}
+		return out, nil
 	})
 }
 
@@ -591,7 +754,7 @@ func (c *Client) GuestLastTask(ctx context.Context, node, vmid string) (LastTask
 			return LastTask{None: true}, nil
 		}
 		t := tasks[0]
-		if t.EndTime == 0 || t.Status == "" || t.Status == "RUNNING" {
+		if t.running() {
 			return LastTask{Running: true}, nil
 		}
 		return LastTask{End: t.EndTime}, nil
@@ -616,26 +779,31 @@ func (c *Client) NodeBoot(node string, uptime int64) int64 {
 	return boot
 }
 
-// OfflineSince is when the plugin first saw the node not online; the zero time
-// for a node that is online. The time is the plugin's own: it is lost when the
+// OfflineSince is when the client first saw the node not online, the zero time
+// for a node that is online. exact is true when the client saw the node online
+// before, so that the node went offline then (within a poll). A node that was
+// not online when the client first saw it went offline before: the time is
+// only a bound. The time is the client's own: a reconnect or a start of the
 // plugin starts again.
-func (c *Client) OfflineSince(node string, online bool) time.Time {
+func (c *Client) OfflineSince(node string, online bool) (since time.Time, exact bool) {
 	now := c.health.clock()
 	c.health.mu.Lock()
 	defer c.health.mu.Unlock()
 	if c.health.offline == nil {
-		c.health.offline = map[string]time.Time{}
+		c.health.offline, c.health.seen = map[string]offlineSight{}, map[string]bool{}
 	}
+	seen := c.health.seen[node]
+	c.health.seen[node] = true
 	if online {
 		delete(c.health.offline, node)
-		return time.Time{}
+		return time.Time{}, false
 	}
-	since, ok := c.health.offline[node]
+	sight, ok := c.health.offline[node]
 	if !ok {
-		since = now
-		c.health.offline[node] = since
+		sight = offlineSight{at: now, after: seen}
+		c.health.offline[node] = sight
 	}
-	return since
+	return sight.at, sight.after
 }
 
 // Snapshot is one snapshot of a guest and when it was taken.
@@ -656,22 +824,19 @@ type snapshotRead struct {
 // whose digest the guest's configuration read gives.
 const snapshotReadEvery = 6 * time.Hour
 
-// SnapshotReads bounds the snapshot reads of one list of guests.
-type SnapshotReads struct{ Left int }
-
 // GuestSnapshotList gives the snapshots of a guest, read again when the digest
 // of its configuration is not the one of the last read, or six hours later,
-// while reads are left. ok is false when they were never read.
-func (c *Client) GuestSnapshotList(ctx context.Context, g GuestRef, digest string, reads *SnapshotReads) ([]Snapshot, bool) {
+// while the client has reads left (SnapshotReadsPerMinute). ok is false when
+// they were never read.
+func (c *Client) GuestSnapshotList(ctx context.Context, g GuestRef, digest string) ([]Snapshot, bool) {
 	c.health.mu.Lock()
 	read, known := c.health.snapshots[g.ID]
 	c.health.mu.Unlock()
 	now := c.health.clock()
 	fresh := known && read.digest == digest && now.Sub(read.at) < snapshotReadEvery
-	if fresh || reads.Left <= 0 {
+	if fresh || !c.health.take("snapshots", SnapshotReadsPerMinute) {
 		return read.list, known && read.digest == digest
 	}
-	reads.Left--
 	raws, err := c.GuestSnapshots(ctx, g)
 	if err != nil {
 		return read.list, known && read.digest == digest

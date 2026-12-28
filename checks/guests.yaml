@@ -31,7 +31,8 @@ checks:
     version: 1.0.0
     title: A virtual machine that starts at boot did not start
     description: >-
-      The virtual machine is set to start when its node boots, and the start at the node's last boot failed. Nobody
+      The virtual machine is set to start when its node boots, and the start at the node's last boot failed for it,
+      or stopped (it lost quorum) before it reached it. Nobody
       started it since. A virtual machine that HA manages is left to HA, one that was stopped after a successful
       start is left alone, and one made after the boot was never asked to start.
     category: availability
@@ -62,10 +63,11 @@ checks:
     version: 1.0.0
     title: A virtual machine stays locked
     description: >-
-      The virtual machine has a lock, and no task of it has run for ten minutes (a parameter). Proxmox VE locks a
-      guest while a backup, a migration, a snapshot or a clone runs; a lock that a task left behind refuses those
-      and most other changes, and the next backup of it fails. A hibernated virtual machine (lock suspended) is left
-      alone.
+      The virtual machine has a lock, no task that holds such a lock runs, and its last task ended ten minutes ago
+      (a parameter). Proxmox VE locks a guest while a backup, a migration, a snapshot or a clone runs; a lock that a
+      task left behind refuses those and most other changes, and the next backup of it fails. A backup job of
+      several guests, the clone that makes it and the migration that moves it count as its tasks. A hibernated
+      virtual machine (lock suspended) is left alone. Of a node that is not online, it cannot tell.
     category: reliability
     class: guests.lock.stuck
     severity: warning
@@ -220,7 +222,8 @@ checks:
     version: 1.0.0
     title: A container that starts at boot did not start
     description: >-
-      The container is set to start when its node boots, and the start at the node's last boot failed. Nobody
+      The container is set to start when its node boots, and the start at the node's last boot failed for it, or
+      stopped (it lost quorum) before it reached it. Nobody
       started it since. A container that HA manages is left to HA, one that was stopped after a successful start is
       left alone, and one made after the boot was never asked to start.
     category: availability
@@ -251,9 +254,11 @@ checks:
     version: 1.0.0
     title: A container stays locked
     description: >-
-      The container has a lock, and no task of it has run for ten minutes (a parameter). Proxmox VE locks a guest
-      while a backup, a migration, a snapshot or a clone runs; a lock that a task left behind refuses those and most
-      other changes, and the next backup of it fails. A hibernated container (lock suspended) is left alone.
+      The container has a lock, no task that holds such a lock runs, and its last task ended ten minutes ago (a
+      parameter). Proxmox VE locks a guest while a backup, a migration, a snapshot or a clone runs; a lock that a
+      task left behind refuses those and most other changes, and the next backup of it fails. A backup job of
+      several guests, the clone or restore that makes it and the migration that moves it count as its tasks. A
+      hibernated container (lock suspended) is left alone. Of a node that is not online, it cannot tell.
     category: reliability
     class: guests.lock.stuck
     severity: warning

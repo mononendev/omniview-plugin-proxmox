@@ -68,8 +68,23 @@ subjects:
     - tank
     zfsHealth:
       tank: ONLINE
+# The plugin started at 19:58 and found the node offline: before the wait is over it cannot tell.
+- id: node/pve4
+  type: proxmox::v1::Node
+  address:
+    id: node/pve4
+  facts:
+    nodeState:
+      status: offline
+      maintenance: 'false'
+      atLeastSince: '2026-12-28T19:58:00Z'
+      sinceSource: plugin-start
 expect:
 - subject: node/pve2
+  check: proxmox/node.offline
+  outcome: unknown
+  reason: missing
+- subject: node/pve4
   check: proxmox/node.offline
   outcome: unknown
   reason: missing

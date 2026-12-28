@@ -5,7 +5,8 @@ checks:
     title: A node is offline
     description: >-
       The node has not been online for five minutes (a parameter). It counts from the last report of the node's HA
-      local resource manager, or, where that cannot be read, from when the plugin first saw the node offline. A node
+      local resource manager, or, where that cannot be read, from when the plugin saw the node go offline. A node
+      that was offline already when the plugin started cannot be told until five minutes after that start. A node
       in HA maintenance mode is left alone: it is down on purpose.
     category: availability
     class: nodes.offline
@@ -15,13 +16,20 @@ checks:
     params:
       minutes: {schema: {type: integer, minimum: 1, maximum: 1440}, default: 5}
     clock: 1m
+    # A node that was offline when the plugin started has only a bound (atLeastSince): past the wait it fires, and
+    # before it the check cannot tell (since is not there), so that a start of the plugin resolves nothing.
     when: >-
       self.facts.nodeState.status != 'online' && self.facts.nodeState.maintenance == 'false'
-      && now - timestamp(self.facts.nodeState.since) > duration(string(params.minutes) + 'm')
+      && (has(self.facts.nodeState.since)
+        ? now - timestamp(self.facts.nodeState.since) > duration(string(params.minutes) + 'm')
+        : now - timestamp(self.facts.nodeState.atLeastSince) > duration(string(params.minutes) + 'm')
+          || timestamp(self.facts.nodeState.since) < now)
     evidence:
       status: self.facts.nodeState.status
-      since: self.facts.nodeState.since
-      countedFrom: "self.facts.nodeState.sinceSource == 'lrm' ? 'its last HA report' : 'when the plugin first saw it offline'"
+      since: "has(self.facts.nodeState.since) ? self.facts.nodeState.since : self.facts.nodeState.atLeastSince"
+      countedFrom: >-
+        {'lrm': 'its last HA report', 'cluster-boot': 'when the cluster came back up', 'plugin': 'when the plugin saw it go offline',
+        'plugin-start': 'when the plugin started and found it offline: it went offline before'}[self.facts.nodeState.sinceSource]
     message: 'The node is {evidence.status} since {evidence.since}, counted from {evidence.countedFrom}.'
     # What a lost node does to what is on it, and no more.
     bind:
@@ -43,7 +51,7 @@ checks:
     description: >-
       The node that answers the API is not part of a quorate cluster. Without quorum the cluster's configuration is
       read-only, guests cannot be started or changed, and the HA manager does not act. A standalone node always has
-      quorum.
+      quorum. A node that booted less than five minutes ago waits for the others, and the check cannot tell yet.
     category: availability
     class: cluster.quorum.lost
     severity: error
@@ -148,7 +156,7 @@ checks:
     description: >-
       The SMART self-assessment of a disk of the node says FAILED: the disk expects to fail. Its data is at risk.
       The plugin reads SMART at most every six hours for a node, one node at a time, because the read can wake a
-      disk that sleeps.
+      disk that sleeps: every node is read within about an hour of the first connect.
     category: reliability
     class: hardware.disk.smart-failed
     severity: error

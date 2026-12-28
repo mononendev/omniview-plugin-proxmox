@@ -452,12 +452,12 @@ section of its pages, and under Health on the connection's Summary.
 | `storage.not-active` | a storage enabled on a node and not active there | warning |
 | `storage.thin-metadata-full` | an LVM thin pool's metadata 80 % full | warning |
 | `vm.io-error` | a VM paused by a failed write | error |
-| `vm.` / `container.not-started-at-boot` | the start at the node's boot failed, and nobody started it since | error |
-| `vm.` / `container.locked` | a lock with no task for 10 minutes | warning |
+| `vm.` / `container.not-started-at-boot` | the start at the node's boot failed for it or stopped before it, and nobody started it since | error |
+| `vm.` / `container.locked` | a lock that no running task holds, 10 minutes after the guest's last task | warning |
 | `vm.` / `container.ha-error` | HA state error, fence or recovery | error |
 | `vm.` / `container.backup-failed` | the last backup of the guest failed | warning |
 | `vm.` / `container.replication-failed` | a replication job failed twice or more | warning |
-| `vm.` / `container.not-backed-up` | no backup job covers the guest | info |
+| `vm.` / `container.not-backed-up` | no enabled backup job includes the guest | info |
 | `vm.` / `container.old-snapshot` | a snapshot older than 30 days | info |
 | `task.backup-failed` | a backup job that failed before it reached a guest | warning |
 
@@ -474,8 +474,9 @@ refused and nothing is written. The other findings have steps to follow by hand.
 
 `disk.smart-failed` reads `GET /nodes/{node}/disks/list`, which runs `smartctl` on every disk of the
 node and can wake a disk that sleeps. The plugin reads it at most every six hours for a node, one
-node of the cluster in ten minutes, and not in the first ten minutes after it starts. Turn the check
-off to never read it.
+node of the cluster at a time, none in the first ten minutes after it first connects to the cluster,
+and every node within about an hour of that; a reconnect reads nothing again. Turn the check off to
+never read it.
 
 `checks/README.md` says what each check reads and what it costs in requests, from when it counts,
 what causes what, and its limits.
