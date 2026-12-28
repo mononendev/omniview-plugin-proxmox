@@ -122,6 +122,11 @@ func (p *signalProvider) Query(ctx context.Context, request sdksignals.QueryRequ
 	if window.Current == nil && window.Range == nil {
 		return sdksignals.QueryResponse{}, sdksignals.Unsupported(errors.New("the RRD holds no rows"))
 	}
+	// A grid answer has a point for every slot of every pair, and the host refuses a response of more points than
+	// MaxPoints: such a read is refused before Proxmox is asked. A range without a step has the RRD's own samples.
+	if r := window.Range; r != nil && r.Step > 0 && int64(len(request.Subjects)*len(request.Signals))*((r.To-r.From)/r.Step+1) > sdksignals.MaxPoints {
+		return sdksignals.QueryResponse{}, sdksignals.TooLarge(errors.New("the range has more points than a response holds"))
+	}
 	if request.Deadline > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, request.Deadline)
@@ -141,6 +146,9 @@ func (p *signalProvider) Query(ctx context.Context, request sdksignals.QueryRequ
 				Token: strconv.Itoa(i), Reference: *subject.Subject.Reference, Route: subject.Subject.Route,
 			})
 		}
+	}
+	if len(query.Targets) > maxTargets {
+		return sdksignals.QueryResponse{}, sdksignals.TooLarge(errors.New("the read names more resources than one query reads"))
 	}
 	results := map[[2]string]sdkmetric.ResourceMetricResult{}
 	if len(query.Targets) > 0 {

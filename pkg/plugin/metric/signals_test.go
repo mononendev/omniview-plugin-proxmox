@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -139,6 +140,46 @@ func TestACurrentReadSaysWhyAMetricHasNoValue(t *testing.T) {
 	}
 	if got := status(0, 0); got != sdksignals.StatusDenied {
 		t.Fatalf("a forbidden read is %s, want denied", got)
+	}
+}
+
+// guests returns n guests, qemu/101, qemu/102 and so on.
+func guests(n int) []sdksignals.QuerySubject {
+	out := make([]sdksignals.QuerySubject, n)
+	for i := range out {
+		out[i] = signalSubject(keyVM, "qemu/"+strconv.Itoa(101+i))
+	}
+	return out
+}
+
+func TestARangeWhoseAnswerCannotFitIsRefusedBeforeProxmoxIsAsked(t *testing.T) {
+	rig, provider := newSignalRig(t)
+	// 2 subjects × 3 signals × 1,681 slots of 24 minutes over four weeks: 10,086 points, more than a response holds.
+	window := sdksignals.Window{From: now.Add(-28 * 24 * time.Hour).UnixMicro(), To: now.UnixMicro(), Step: (24 * time.Minute).Microseconds()}
+	_, err := provider.Query(t.Context(), query(guests(2), sdksignals.ReadWindow{Range: &window}, "cpu", "memory", "net_in"))
+	if sdksignals.ProviderErrorKindOf(err) != sdksignals.FailTooLarge {
+		t.Fatalf("the read is answered with %v, want too large", err)
+	}
+	if len(rig.fake.requests) != 0 {
+		t.Fatalf("Proxmox was asked: %v", rig.fake.requests)
+	}
+	// The same window for one subject and signal fits.
+	if _, err := provider.Query(t.Context(), query(guests(1), sdksignals.ReadWindow{Range: &window}, "cpu")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMoreTargetsThanAQueryReadsAreRefusedBeforeProxmoxIsAsked(t *testing.T) {
+	rig, provider := newSignalRig(t)
+	_, err := provider.Query(t.Context(), query(guests(maxTargets+1), sdksignals.ReadWindow{Current: &sdksignals.CurrentRead{At: now.UnixMicro()}}, "cpu"))
+	if sdksignals.ProviderErrorKindOf(err) != sdksignals.FailTooLarge {
+		t.Fatalf("the read is answered with %v, want too large", err)
+	}
+	if len(rig.fake.requests) != 0 {
+		t.Fatalf("Proxmox was asked: %v", rig.fake.requests)
+	}
+	if _, err := provider.Query(t.Context(), query(guests(maxTargets), sdksignals.ReadWindow{Current: &sdksignals.CurrentRead{At: now.UnixMicro()}}, "cpu")); err != nil {
+		t.Fatal(err)
 	}
 }
 
