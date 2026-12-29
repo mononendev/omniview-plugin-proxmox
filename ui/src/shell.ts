@@ -84,9 +84,10 @@ export type ShellOptions = {
 
 /**
  * How many times a press opens the shell again when the record it was made for was replaced while it started. Omniview 0.37 ends the launch of a shell whose record the collection replaces before the shell
- * is up ("[Process ended]"), and the record of a running node or guest is replaced at each poll (its CPU, memory and uptime), so a press can meet one. The tab of that launch stays, ended.
+ * is up ("[Process ended]"), and the record of a running node or guest is replaced at each poll (its CPU, memory and uptime), so a press can meet one. The tab of that launch stays, ended. Once is enough:
+ * the next poll is seconds away. The host gives a login that failed the same words, so more tries could be more failed logins on the node.
  */
-const SHELL_RETRIES = 2;
+const SHELL_RETRIES = 1;
 
 /**
  * The Shell command of one object in one mode (the cluster's default when none is given): what pressing it does, and why it cannot be pressed. The host's reason comes first (no terminal tool, no

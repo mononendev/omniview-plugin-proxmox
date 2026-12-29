@@ -108,6 +108,15 @@ describe('a shell whose record is replaced while it starts', () => {
     await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
     expect(open).toHaveBeenCalledOnce();
   });
+
+  it('logs in twice at most when every launch fails and the record changes each time', async () => {
+    let cpu = 0;
+    open.mockRejectedValue(new Error('This resource shell is unavailable.'));
+    const failed = vi.fn();
+    shellCommand(terminal, vm('running'), SSH, { onFailed: failed, latest: () => vm('running', { cpu: ++cpu }) }).open();
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    expect(open).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('the logs command', () => {
