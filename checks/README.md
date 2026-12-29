@@ -105,6 +105,8 @@ For a cluster of 10 nodes and 500 guests, beside the plugin's per-guest configur
 | node memory, average of 15 minutes (`memory` signal, RRD) | `Sys.Audit` on the node | Omniview's metric round, every minute | 10 |
 | `GET /cluster/tasks` | `Sys.Audit` | Omniview follows the Task type for `task.backup-failed` and `task.backup-warnings`: every 10 s | 6 |
 
+Beside the checks: Omniview checks the connection every 30 s (`GET /version`, 2 a minute), and a Ceph type that was opened once since the connect (the Summary opens Ceph Status) is read every 10 s until the disconnect, as every followed type: `GET /nodes/{node}/ceph/status` 6 a minute, and as much for each other Ceph type opened (in the app: Pools 6 a minute).
+
 The `PVEAuditor` role has every right above. In all some 50 requests a minute in steady state, 18 of them `/cluster/resources`.
 
 Beside the checks, Omniview lists the types that nobody watches every 2 minutes: the Snapshot type reads a guest's snapshot list only when the guest's configuration changed (its digest) or six hours later, so it costs about what the checks' snapshot reads cost.
