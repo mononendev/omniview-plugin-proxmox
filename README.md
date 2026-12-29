@@ -657,7 +657,7 @@ before tagging. The workflow fails before the build if the file is missing or ha
 comments, including on a dry run.
 Feature-channel builds do not need it.
 
-Version 0.5.0 requires Omniview 0.37.0 or later and Go 1.27 to build, and uses plugin-sdk v0.86.0
+Version 0.5.1 requires Omniview 0.37.0 or later and Go 1.27 to build, and uses plugin-sdk v0.86.0
 (resource wire version 5) with the `@omniviewdev/kit` UI and Systems Broker v0.2.0; the 0.3 plugin
 cannot run on the new host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
