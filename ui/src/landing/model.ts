@@ -17,7 +17,10 @@ export type ConnectionRow = {
   readonly search: string;
 };
 
-export type Standing = 'connected' | 'disconnected';
+/** Connected; started and refused or lost (needs sign-in, access denied, certificate, not responding, failed); or neither (disconnected, connecting). */
+export type Standing = 'connected' | 'attention' | 'disconnected';
+
+const ATTENTION: ReadonlySet<ConnectionV1['state']> = new Set(['unauthorized', 'forbidden', 'certificate', 'unreachable', 'failed']);
 
 const text = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value.trim());
 
@@ -35,11 +38,11 @@ export function rowsOf(connections: readonly ConnectionV1[]): readonly Connectio
   });
 }
 
-export const standingOf = ({ connection }: ConnectionRow): Standing => (connection.state === 'connected' ? 'connected' : 'disconnected');
+export const standingOf = ({ connection }: ConnectionRow): Standing => (connection.state === 'connected' ? 'connected' : ATTENTION.has(connection.state) ? 'attention' : 'disconnected');
 
-/** How many connections are connected and how many are not, in the order of the strip; a standing nobody is in is not listed. */
+/** How many connections are in each standing, in the order of the strip; a standing nobody is in is not listed. */
 export function standingCounts(rows: readonly ConnectionRow[]): ReadonlyArray<readonly [Standing, number]> {
-  return (['connected', 'disconnected'] as const).flatMap((standing) => {
+  return (['connected', 'attention', 'disconnected'] as const).flatMap((standing) => {
     const count = rows.filter((row) => standingOf(row) === standing).length;
     return count === 0 ? [] : [[standing, count] as const];
   });

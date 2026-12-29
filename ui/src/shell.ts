@@ -90,6 +90,13 @@ export type ShellOptions = {
 const SHELL_RETRIES = 1;
 
 /**
+ * How long a launch that failed waits for the newer record before it says so. The host ends the launch as it publishes the new record, before the page or the list has drawn it, so the newest entry they
+ * hold is still the old one for a moment.
+ */
+export const NEWER_RECORD_WAIT_MS = 2000;
+const NEWER_RECORD_POLL_MS = 100;
+
+/**
  * The Shell command of one object in one mode (the cluster's default when none is given): what pressing it does, and why it cannot be pressed. The host's reason comes first (no terminal tool, no
  * witness of the record), then the object's own, then the mode's. The record must be the one a followed collection delivered (`extensionRootOf`): a shell is opened only for an object the host vouches for.
  */
@@ -106,11 +113,25 @@ export function shellCommand(terminal: PanelHostV1['terminal'], entry: Entry | u
   if (unavailable !== undefined) return none(unavailable);
   const params = shellParams(entry.type, chosen);
   const title = modesOf(entry.type).length > 1 ? `${entry.id} · ${MODE_LABELS[chosen]}` : entry.id;
+  // The newest record of the object, if it is not `than`, the host still vouches for it and it can still have a shell.
+  const newer = (than: Entry): Entry | undefined => {
+    const next = latest?.();
+    return next !== undefined && next.id === than.id && next.record !== than.record && extensionRootOf(next.record) !== undefined && shellUnavailable(next) === undefined ? next : undefined;
+  };
   const launch = (current: Entry, retries: number) => {
     const failed = () => {
-      const next = latest?.();
-      if (retries > 0 && next !== undefined && next.id === current.id && next.record !== current.record && extensionRootOf(next.record) !== undefined) launch(next, retries - 1);
-      else onFailed?.();
+      if (retries === 0 || latest === undefined) {
+        onFailed?.();
+        return;
+      }
+      const until = Date.now() + NEWER_RECORD_WAIT_MS;
+      const look = () => {
+        const next = newer(current);
+        if (next !== undefined) launch(next, retries - 1);
+        else if (Date.now() < until) setTimeout(look, NEWER_RECORD_POLL_MS);
+        else onFailed?.();
+      };
+      look();
     };
     try {
       void terminal.open({ record: current.record, route: { page: detail, params: { id: current.id, ...params } }, params, title }).catch(failed);
@@ -118,7 +139,8 @@ export function shellCommand(terminal: PanelHostV1['terminal'], entry: Entry | u
       failed();
     }
   };
-  return { open: () => launch(entry, SHELL_RETRIES) };
+  // A menu is drawn from the record of the moment it opened; the press takes the newest one.
+  return { open: () => launch(newer(entry) ?? entry, SHELL_RETRIES) };
 }
 
 /** One menu item per mode of the object: the default one marked, one that cannot be used with its reason. */
@@ -139,10 +161,10 @@ export function shellModeItems(terminal: PanelHostV1['terminal'], entry: Entry, 
 }
 
 /** The Shell items of a row's menu: Open shell in the default mode and, for a type with more than one mode, a submenu of them. None for a type that has no shell. */
-export function shellMenuItems(terminal: PanelHostV1['terminal'], entry: Entry, settings: ShellSettings): MenuItem[] {
+export function shellMenuItems(terminal: PanelHostV1['terminal'], entry: Entry, settings: ShellSettings, options: Omit<ShellOptions, 'mode'> = {}): MenuItem[] {
   if (!SHELL_TYPES.has(entry.type)) return [];
-  const { disabledReason, open } = shellCommand(terminal, entry, settings);
+  const { disabledReason, open } = shellCommand(terminal, entry, settings, options);
   const items: MenuItem[] = [{ kind: 'action', id: 'shell', label: 'Open shell', icon: 'square-terminal', ...(disabledReason === undefined ? {} : { disabled: disabledReason }), onSelect: open }];
-  if (modesOf(entry.type).length > 1) items.push({ kind: 'submenu', id: 'shell-modes', label: 'Open shell with', icon: 'square-terminal', items: shellModeItems(terminal, entry, settings) });
+  if (modesOf(entry.type).length > 1) items.push({ kind: 'submenu', id: 'shell-modes', label: 'Open shell with', icon: 'square-terminal', items: shellModeItems(terminal, entry, settings, options) });
   return items;
 }

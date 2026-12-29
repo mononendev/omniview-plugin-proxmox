@@ -59,7 +59,8 @@ var sshTrustAction = sdkaction.Descriptor{
 	},
 	ParamsSchema: &sdkaction.Schema{
 		Properties: map[string]sdkaction.SchemaProperty{
-			"fingerprint": {Type: sdkaction.SchemaString, Description: "SHA256 fingerprint of the offered key, as the state shows it."},
+			// The host's confirm shows the value under a narrow label: "fingerprint" broke in two there.
+			"fingerprint": {Type: sdkaction.SchemaString, Title: "Key", Description: "SHA256 fingerprint of the offered key, as the state shows it."},
 		},
 		Required:             []string{"fingerprint"},
 		AdditionalProperties: new(false),

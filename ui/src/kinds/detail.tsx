@@ -7,6 +7,7 @@ import { connectionFace, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { useKindRows } from '../data/useKindRows';
+import { newest as newestOf } from '../data/newest';
 import { useObject } from '../data/useObject';
 import { ConfigSheet } from '../guest/configSheet';
 import { entriesOfAnswer, onConfigChanged } from '../guest/pending';
@@ -101,17 +102,6 @@ function useRelated(entry: Entry | undefined, enabled: boolean) {
   return useMemo(() => (graph.data === undefined ? undefined : relatedSections(graph.data)), [graph.data]);
 }
 
-/** Holds the entry that a page shows now, for a callback that outlives the render it was made in. */
-function newestEntry() {
-  let entry: Entry | undefined;
-  return {
-    get: () => entry,
-    set: (next: Entry | undefined) => {
-      entry = next;
-    },
-  };
-}
-
 /** A type's page's one data hook: which connection it reads, the object and the state it is in, what the page adds to the summary, and the commands of the header. */
 export function useKindDetailPage(kind: KindDefinition, context: ContextV1): DetailPageViewV1 {
   const { plugin, route, panel, deleteResources } = context;
@@ -131,7 +121,7 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
   const [hostKey, setHostKey] = useState(false);
   const shellSettings = useMemo(() => shellSettingsOf(connection.chosen), [connection.chosen]);
   // The newest entry, for a Shell press whose record is replaced while the shell starts.
-  const [newest] = useState(newestEntry);
+  const [newest] = useState(() => newestOf<Entry | undefined>(undefined));
   useEffect(() => newest.set(entry), [newest, entry]);
 
   const overview = useMemo<readonly DetailSection[]>(() => {

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESOURCE_KEYS } from './constants';
 import { entryOf } from './kinds/testing';
 import { logsCommand, logTarget, NO_LOGS_PANEL } from './logs';
-import { NO_SSH, NO_SSH_SETTINGS, NO_TERMINAL, NO_WITNESS, shellCommand, shellMenuItems, shellSettingsOf, type ShellSettings } from './shell';
+import { NEWER_RECORD_WAIT_MS, NO_SSH, NO_SSH_SETTINGS, NO_TERMINAL, NO_WITNESS, shellCommand, shellMenuItems, shellSettingsOf, type ShellSettings } from './shell';
 
 vi.mock('@omniviewdev/runtime/ui/v2', async (load) => ({ ...(await load<typeof runtime>()), extensionRootOf: vi.fn() }));
 
@@ -93,20 +93,47 @@ describe('the shell command', () => {
 });
 
 describe('a shell whose record is replaced while it starts', () => {
-  it('opens again with the newest record, and fails only when there is none', async () => {
+  it('opens with the newest record, which a menu opened before it was replaced does not have', async () => {
+    const shown = vm('running', { cpu: 0.1 });
+    const newest = vm('running', { cpu: 0.2 });
+    shellCommand(terminal, shown, SSH, { latest: () => newest }).open();
+    await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(open.mock.calls[0]![0].record).toBe(newest.record);
+  });
+
+  it('opens again once the page or the list has the newer record, which the host published before they drew it', async () => {
     const first = vm('running', { cpu: 0.1 });
     const newer = vm('running', { cpu: 0.2 });
-    open.mockRejectedValueOnce(new Error('This resource shell is unavailable.'));
+    let held = first;
+    open.mockImplementationOnce(() => {
+      // The host ends the launch as it publishes the newer record; the page draws it a moment later.
+      setTimeout(() => {
+        held = newer;
+      }, 300);
+      return Promise.reject(new Error('This resource shell is unavailable.'));
+    });
     const failed = vi.fn();
-    shellCommand(terminal, first, SSH, { onFailed: failed, latest: () => newer }).open();
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    shellCommand(terminal, first, SSH, { onFailed: failed, latest: () => held }).open();
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2), { timeout: 1500 });
     expect(open.mock.calls[1]![0].record).toBe(newer.record);
     expect(failed).not.toHaveBeenCalled();
+  });
 
-    open.mockReset().mockRejectedValue(new Error('no'));
+  it('says that it failed when no newer record comes, and never opens a guest that stopped meanwhile', async () => {
+    const first = vm('running');
+    open.mockRejectedValue(new Error('no'));
+    const failed = vi.fn();
     shellCommand(terminal, first, SSH, { onFailed: failed, latest: () => first }).open();
-    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce(), { timeout: NEWER_RECORD_WAIT_MS + 1000 });
     expect(open).toHaveBeenCalledOnce();
+
+    open.mockClear();
+    const stopped = vm('stopped');
+    const gone = vi.fn();
+    shellCommand(terminal, first, SSH, { onFailed: gone, latest: () => stopped }).open();
+    await vi.waitFor(() => expect(gone).toHaveBeenCalledOnce(), { timeout: NEWER_RECORD_WAIT_MS + 1000 });
+    expect(open).toHaveBeenCalledOnce();
+    expect(open.mock.calls[0]![0].record).toBe(first.record);
   });
 
   it('logs in twice at most when every launch fails and the record changes each time', async () => {
@@ -116,6 +143,15 @@ describe('a shell whose record is replaced while it starts', () => {
     shellCommand(terminal, vm('running'), SSH, { onFailed: failed, latest: () => vm('running', { cpu: ++cpu }) }).open();
     await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
     expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives the row menu the same retry and words as the page', async () => {
+    const first = vm('running', { cpu: 0.1 });
+    open.mockRejectedValue(new Error('no'));
+    const failed = vi.fn();
+    const [item] = shellMenuItems(terminal, first, SSH, { onFailed: failed, latest: () => first });
+    (item as { onSelect: () => void }).onSelect();
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce(), { timeout: NEWER_RECORD_WAIT_MS + 1000 });
   });
 });
 

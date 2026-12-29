@@ -70,8 +70,8 @@ const note = (id: string, label: string, role: 'healthy' | 'attention' | 'error'
   ...(detail === undefined ? {} : { detail }),
 });
 
-/** The section of what needs attention. */
-export function attentionSection(found: ConnectionFindingsV1, ceph: CephStatusSummary | undefined, stale: boolean): DetailListSection {
+/** The section of what needs attention; rightsMissing are the rights the token lacks for what Proxmox VE leaves out of its lists, said where the checks could not judge everything. */
+export function attentionSection(found: ConnectionFindingsV1, ceph: CephStatusSummary | undefined, stale: boolean, rightsMissing: readonly string[] = []): DetailListSection {
   const rows: DetailListRow[] = [];
   if (stale) rows.push(note('stale', 'Warning', 'attention', 'The last refresh failed; figures may be stale'));
   const health = ceph === undefined ? undefined : cephRow(ceph);
@@ -88,7 +88,10 @@ export function attentionSection(found: ConnectionFindingsV1, ceph: CephStatusSu
     if (left > 0) rows.push(note('more', 'More', 'attention', `${String(left)} more ${left === 1 ? 'finding' : 'findings'} in Problems`));
     if (found.muted > 0) rows.push(note('muted', 'Muted', 'stopped', `${String(found.muted)} ${found.muted === 1 ? 'finding is' : 'findings are'} snoozed or suppressed`));
     if (!found.checked) {
-      rows.push(note('unchecked', 'Not all checked', 'attention', 'The checks could not judge everything', found.notChecked.length === 0 ? (found.why === undefined ? undefined : (WHY_WORDS[found.why] ?? found.why)) : found.notChecked.map((gap) => gapWords(gap.type, gap.why)).join('; ')));
+      const why = found.notChecked.length === 0 ? (found.why === undefined ? undefined : (WHY_WORDS[found.why] ?? found.why)) : found.notChecked.map((gap) => gapWords(gap.type, gap.why)).join('; ');
+      const rights = rightsMissing.length === 0 ? undefined : `The token lacks ${rightsMissing.length === 1 ? rightsMissing[0] : `${rightsMissing.slice(0, -1).join(', ')} and ${rightsMissing.at(-1)}`}.`;
+      const detail = [why, rights].filter((part) => part !== undefined).join('. ');
+      rows.push(note('unchecked', 'Not all checked', 'attention', 'The checks could not judge everything', detail === '' ? undefined : detail));
     } else if (found.total === 0 && found.muted === 0 && problems === 0) {
       rows.push(note('well', 'Healthy', 'healthy', 'The checks found nothing wrong'));
     }

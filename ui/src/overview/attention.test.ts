@@ -44,3 +44,21 @@ describe('attentionSection', () => {
     expect(section.count).toBe(1);
   });
 });
+
+describe('the figures and the checks of a token that may not read everything', () => {
+  it('shows a missing figure as a dash, never as zero, and names the rights it lacks', async () => {
+    const { analyzeCluster } = await import('../utils/clusterOverview');
+    const { capacityStats, overviewSections } = await import('./sections');
+    const node = { id: 'node/pve-sandbox', type: 'node', status: 'online', node: 'pve-sandbox' };
+    const vm = { id: 'qemu/291', type: 'qemu', status: 'running', node: 'pve-sandbox', maxcpu: 1, cpu: 0.5, maxmem: 64 * 2 ** 20, mem: 2 ** 20, name: 'b', vmid: 291 };
+    const overview = analyzeCluster([node], [], [vm], []);
+    const notes = capacityStats(overview, undefined).map((item) => `${String(item.value)} | ${String(item.note)}`);
+    expect(notes).toEqual(['null | — of — cores busy · 1 vCPUs on running guests', 'null | — of — · 64.0 MiB assigned to running guests', 'null | — of — · — available storages, shared ones counted once']);
+    expect(notes.join(' ')).not.toMatch(/\b0 B|0\.0 of|<1m/);
+    const sections = overviewSections(overview, undefined, false, { state: 'ready', checked: false, why: 'undecided', notChecked: [{ type: 'proxmox::v1::Node', why: 'undecided' }], total: 0, muted: 0, findings: [] });
+    const attention = sections[0] as { rows: { id: string; detail?: string }[] };
+    expect(attention.rows[0]?.detail).toBe('Nodes: some checks cannot tell yet. The token lacks Sys.Audit on /nodes/pve-sandbox and Datastore.Audit on /storage.');
+    const nodes = sections.find((section) => section.id === 'nodes') as { columns: { id: string; cell: (row: unknown) => unknown }[]; rows: unknown[] };
+    expect(nodes.columns.find((column) => column.id === 'uptime')?.cell(nodes.rows[0])).toEqual({ kind: 'none' });
+  });
+});

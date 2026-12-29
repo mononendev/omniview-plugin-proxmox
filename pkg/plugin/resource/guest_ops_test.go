@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,8 @@ type fakePVE struct {
 	// current answers status/current of a guest ("lxc/200") with its data; a guest without one is in the state
 	// /cluster/resources lists.
 	current map[string]string
+	// currentAfter, when it has the guest, answers its status/current once a write was sent.
+	currentAfter map[string]string
 	// writeReason, when set, is the reason phrase of the status line of a write's answer, where Proxmox puts its
 	// error message.
 	writeReason string
@@ -85,7 +88,10 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/status/current"):
 		parts := strings.Split(path, "/")
 		guest := parts[3] + "/" + parts[4]
-		data, ok := f.current[guest]
+		data, ok := f.currentAfter[guest]
+		if !ok || len(f.writes) == 0 {
+			data, ok = f.current[guest]
+		}
 		if !ok {
 			data = map[string]string{"qemu/100": `{"status":"running"}`, "lxc/200": `{"status":"stopped"}`}[guest]
 		}
@@ -456,11 +462,13 @@ func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 	snaps := snapshotKind()
 	for _, c := range []struct {
 		name, reason, raw, exit string
-		code                    int
-		write                   func(*proxmox.Client) error
-		refused                 bool
-		k                       *kind
-		message                 string
+		// current is the VM's status/current, stopped when empty.
+		current string
+		code    int
+		write   func(*proxmox.Client) error
+		refused bool
+		k       *kind
+		message string
 	}{
 		// The answers of the sandbox node (PVE 9.3) and of qemu-server's source.
 		{name: "delete of a container started meanwhile", code: 500, reason: "unable to destroy CT 200 - container is running", k: cts, refused: true,
@@ -472,8 +480,9 @@ func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 		{name: "start of a container whose configuration is gone", code: 500, reason: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist", k: cts, refused: true,
 			message: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist",
 			write:   func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
-		// Proxmox answers a write to a locked guest with a task, which fails: a task that ran is no proof.
-		{name: "start of a locked VM", exit: "VM is locked (backup)", k: vms, message: "VM is locked (backup)",
+		// Proxmox answers a write to a locked guest with a task, which fails: a task that ran is no proof, nor is a
+		// guest that holds a lock before and after it.
+		{name: "start of a locked VM", exit: "VM is locked (backup)", current: `{"status":"stopped","lock":"backup"}`, k: vms, message: "VM is locked (backup)",
 			write: func(c *proxmox.Client) error { _, err := act(vms, c, "start", "qemu/100"); return err }},
 		{name: "delete of a snapshot that is gone", exit: "snapshot 'pre' does not exist", k: snaps, message: "snapshot 'pre' does not exist",
 			write: func(c *proxmox.Client) error { _, err := mutate(snaps, c, "delete", "qemu/100/pre", nil); return err }},
@@ -504,7 +513,7 @@ func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f, client := newFakePVE(t)
-			f.current = map[string]string{"qemu/100": `{"status":"stopped"}`}
+			f.current = map[string]string{"qemu/100": cmp.Or(c.current, `{"status":"stopped"}`)}
 			if c.code != 0 {
 				f.writeCode, f.writeReason, f.writeRaw = c.code, c.reason, c.raw
 			} else {
@@ -595,7 +604,7 @@ func TestWriteErrorsAreClassified(t *testing.T) {
 	_, err = actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"cores": 0})
 	opErr = opError(t, cts, err)
 	wantFields := map[string]string{"/cores": "value must have a minimum value of 1", "/memory": "invalid format"}
-	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request)" ||
+	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request). Nothing was saved." ||
 		len(opErr.Fields) != 2 || opErr.Fields["/cores"] != wantFields["/cores"] || opErr.Fields["/memory"] != wantFields["/memory"] {
 		t.Fatalf("update 400: %+v", opErr)
 	}

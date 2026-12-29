@@ -56,3 +56,13 @@ describe('Card', () => {
     expect(screen.queryByText(/online/)).toBeNull();
   });
 });
+
+describe('the filter of the connections', () => {
+  it('counts a connection that needs sign-in, or failed, apart from one that is only disconnected', async () => {
+    const { rowsOf, standingCounts, narrowed } = await import('./model');
+    const of = (key: string, state: ConnectionV1['state']) => ({ key, name: key, state, labels: {} }) as unknown as ConnectionV1;
+    const rows = rowsOf([of('a', 'connected'), of('b', 'unauthorized'), of('c', 'disconnected'), of('d', 'unreachable'), of('e', 'connecting')]);
+    expect(standingCounts(rows)).toEqual([['connected', 1], ['attention', 2], ['disconnected', 2]]);
+    expect(narrowed(rows, 'disconnected', '').map((row) => row.connection.key)).toEqual(['c', 'e']);
+  });
+});

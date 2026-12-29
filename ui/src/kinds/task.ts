@@ -47,6 +47,11 @@ export const taskKind: KindDefinition = {
     const { label, role } = taskStatus(entry.data);
     return { label, role };
   },
+  // The table's Status says Failed, with the error in its tip; the page says the error itself.
+  summaryRows: (entry) => {
+    const { tip } = taskStatus(entry.data);
+    return tip === undefined ? [] : [{ id: 'error', label: 'Error', cell: { kind: 'text', text: tip } }];
+  },
   defaultSort: { column: 'starttime', direction: 'descending' },
   columns: [
     { id: 'upid', header: 'UPID', fit: 'id', cell: (entry) => textCell(entry.data, 'upid', true), sort: 'text', sortValue: TASK_TEXT },

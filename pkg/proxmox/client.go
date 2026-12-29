@@ -395,11 +395,14 @@ func (e *APIError) ownAnswer() bool {
 }
 
 // ConfigModified reports whether err is Proxmox's refusal of a configuration edit whose digest is not the one of the
-// configuration any more: it compares them before it writes anything.
+// configuration any more: it compares them before it writes anything. qemu-server says "checksum mismatch (file change
+// by other user?)", pve-container (PVE::Tools::assert_if_modified) "detected modified configuration - file changed by
+// other user? Try again.", in PVE 8 and 9.
 func ConfigModified(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Kind == ConfigWrite && apiErr.StatusCode == http.StatusInternalServerError &&
-		apiErr.ownReason() && strings.HasPrefix(apiErr.Reason, "detected modified configuration")
+		apiErr.ownReason() && (strings.HasPrefix(apiErr.Reason, "detected modified configuration") ||
+		strings.HasPrefix(apiErr.Reason, "checksum mismatch"))
 }
 
 // ownReason says that the status line holds Proxmox's own message, which it puts there with a JSON body, and not a

@@ -40,3 +40,32 @@ describe('analyzeCluster', () => {
     expect(overview.topMemory.map((guest) => guest.name)).toEqual(['web (100)', 'cache (200)']);
   });
 });
+
+// What Proxmox VE 9.3 lists to a token with VM.Audit on one guest only: the node without its figures (it gives them only with Sys.Audit on
+// /nodes/<node>), no storage (Datastore.Audit), and the guest.
+const AUDIT_NODE = { id: 'node/pve-sandbox', type: 'node', status: 'online', level: '', hastate: 'online', node: 'pve-sandbox', 'cgroup-mode': 2 };
+const AUDIT_VM = { status: 'running', maxcpu: 1, node: 'pve-sandbox', cpu: 0.85, name: 'pxc-vm-b', vmid: 291, id: 'qemu/291', type: 'qemu', maxmem: 67108864, mem: 29544448, template: 0, uptime: 231 };
+
+describe('a token that may not read every figure', () => {
+  const overview = analyzeCluster([AUDIT_NODE], [], [AUDIT_VM], []);
+
+  it('has no cores, memory, storage or uptime, rather than zeros', () => {
+    expect(overview.summary.cores).toBeUndefined();
+    expect(overview.summary.memoryBytes).toBeUndefined();
+    expect(overview.storage).toBeUndefined();
+    expect(overview.nodes[0]?.uptime).toBeUndefined();
+    expect(overview.summary.nodes).toEqual({ up: 1, total: 1 });
+  });
+
+  it('does not sum the nodes it sees into a total of the cluster', () => {
+    const summary = summarizeCluster([NODES[0]!, { ...AUDIT_NODE, id: 'node/pve3', node: 'pve3' }], [], []);
+    expect(summary.cores).toBeUndefined();
+    expect(summary.cpu).toBeUndefined();
+    expect(summary.memory).toBeUndefined();
+  });
+
+  it('names the rights it lacks', () => {
+    expect(overview.rightsMissing).toEqual(['Sys.Audit on /nodes/pve-sandbox', 'Datastore.Audit on /storage']);
+    expect(analyzeCluster(NODES, STORAGE, VMS, CONTAINERS).rightsMissing).toEqual([]);
+  });
+});

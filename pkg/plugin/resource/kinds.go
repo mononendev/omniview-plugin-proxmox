@@ -435,9 +435,13 @@ func (k *kind) ClassifyError(err error) error {
 			Suggestions: []string{suggestion},
 		}
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:
+		message := invalidMessage(apiErr)
+		if apiErr.NotRun {
+			message += ". Nothing was saved."
+		}
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "INVALID_INPUT", Title: "Rejected by Proxmox",
-			Message: invalidMessage(apiErr), Fields: invalidFields(apiErr),
+			Message: message, Fields: invalidFields(apiErr),
 		}
 	case errors.As(err, &taskErr):
 		// Proxmox VE ran the task, and it ended with an error. A task that ran

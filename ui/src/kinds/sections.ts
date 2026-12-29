@@ -19,7 +19,7 @@ export function summarySection(kind: KindDefinition, entry: Entry): DetailKvSect
     id: 'summary',
     title: 'Summary',
     columns: 2,
-    rows: kind.columns.map((column) => ({ id: column.id, label: column.header, cell: column.cell(entry) })),
+    rows: [...kind.columns.map((column) => ({ id: column.id, label: column.header, cell: column.cell(entry) })), ...(kind.summaryRows?.(entry) ?? [])],
   };
 }
 

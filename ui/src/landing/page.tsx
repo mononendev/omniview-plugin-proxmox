@@ -1,4 +1,4 @@
-import { Button, DataView, KindTile, Meter, Notice, PageHeader, ResourceCard, SearchField, Stack, Status, WorkspaceToolbar, useMenu, type DataViewState, type MenuItem, type ResourceCardMetric } from '@omniviewdev/kit';
+import { Button, DataView, KindTile, Notice, PageHeader, ResourceCard, SearchField, Stack, Status, WorkspaceToolbar, useMenu, type DataViewState, type MenuItem, type ResourceCardMetric } from '@omniviewdev/kit';
 import type { ConnectionOpenOptionsV1, ConnectionV1, ConnectionVerbResultV1, ConnectionsHostV1, CustomPageContextV1, CustomPageV1 } from '@omniviewdev/runtime/ui/pages/v1';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 
@@ -21,7 +21,7 @@ export const LANDING_PAGE = 'landing';
 
 type Verb = 'connect' | 'check' | 'disconnect';
 const VERB_LABELS: Readonly<Record<Verb, string>> = { connect: 'Connect', check: 'Check', disconnect: 'Disconnect' };
-const STANDING_LABELS: Readonly<Record<Standing, string>> = { connected: 'Connected', disconnected: 'Disconnected' };
+const STANDING_LABELS: Readonly<Record<Standing, string>> = { connected: 'Connected', attention: 'Needs attention', disconnected: 'Disconnected' };
 
 /** What the page says of the answer a verb got: nothing when the person said no, the connection healthy after a check, or the host's own sentence. */
 type Answer = { readonly tone: 'success' | 'warning'; readonly text: string; readonly title?: string | undefined; readonly retry?: (() => void) | undefined };
@@ -67,13 +67,6 @@ const itemsOf =
 /** The muted line under a card's name: the host's reason when its last start failed, else the connection's description, else the API URL. */
 const metaOf = ({ connection, cluster }: ConnectionRow): string | undefined => connection.reason ?? connection.description ?? (cluster.insecure ? 'TLS verification disabled' : cluster.url);
 
-const USAGE_TONES = (fraction: number) => (fraction >= 0.85 ? 'error' : fraction >= 0.6 ? 'warning' : 'success');
-
-/** A usage meter with its percentage. */
-function Usage({ label, fraction }: { readonly label: string; readonly fraction: number }) {
-  return <Meter label={label} max={1} size="micro" parts={[{ value: Math.min(fraction, 1), label, tone: USAGE_TONES(fraction) }]} valueText={formatPercent(fraction)} />;
-}
-
 /** The figures of a connected cluster, three at most: nodes online, guests running, memory used. Read only while the connection is connected; it starts nothing. */
 function useClusterFigures(connection: ConnectionV1): readonly ResourceCardMetric[] {
   const reading = connection.state === 'connected' ? connection.key : undefined;
@@ -89,7 +82,8 @@ function useClusterFigures(connection: ConnectionV1): readonly ResourceCardMetri
   return [
     { label: 'Nodes', value: `${summary.nodes.up}/${summary.nodes.total} online` },
     { label: 'Guests', value: `${vm.up + ct.up}/${vm.total + ct.total} running` },
-    ...(summary.memory === undefined ? [] : [{ label: 'Memory', value: <Usage label="Memory" fraction={summary.memory} /> }]),
+    // The percentage alone: a card's three columns leave a meter beside it too little room at 1280 px.
+    ...(summary.memory === undefined ? [] : [{ label: 'Memory', value: formatPercent(summary.memory) }]),
   ];
 }
 
@@ -137,7 +131,7 @@ function bodyState(loaded: boolean, failed: boolean, total: number, shown: numbe
       ? { kind: 'error', title: "Couldn't read connections", onRetry: refresh }
       : { kind: 'empty', title: 'No Proxmox VE clusters configured', hint: "Clusters are read from the config files listed in this plugin's settings.", ...(settings === undefined ? {} : { action: { label: 'Open settings', onSelect: () => settings.open() } }) };
   }
-  return shown === 0 ? { kind: 'no-match' } : { kind: 'ready' };
+  return shown === 0 ? { kind: 'no-match', title: 'No connections match' } : { kind: 'ready' };
 }
 
 function Landing({ context }: { readonly context: CustomPageContextV1 }) {

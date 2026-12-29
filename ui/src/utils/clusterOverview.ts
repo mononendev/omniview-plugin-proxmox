@@ -1,6 +1,6 @@
 import { RESOURCE_KEYS } from '../constants';
 import { type Capacity, type ClusterSummary, isTemplate, num, summarizeCluster } from './clusterSummary';
-import type { ProxmoxObject } from './format';
+import { numberOf, type ProxmoxObject } from './format';
 
 /** Guests of one type by state; `other` is paused, suspended, unknown and the like. Templates are not guests here. */
 export type GuestBreakdown = { running: number; stopped: number; other: number; templates: number };
@@ -29,7 +29,8 @@ export type NodeLoad = {
   cpu?: number;
   cores: number;
   memory: Capacity;
-  uptime: number;
+  /** Seconds up; undefined for a node that is not online or is listed without its figures. */
+  uptime?: number;
   /** Non-template guests placed on this node. */
   guests: { running: number; total: number };
 };
@@ -52,8 +53,10 @@ export type ClusterOverview = {
   containers: GuestBreakdown;
   /** vCPUs and memory configured on running guests. */
   allocated: { vcpus: number; memory: number };
-  /** Capacity of available storage; shared storage counted once. */
-  storage: Capacity;
+  /** Capacity of available storage; shared storage counted once. Undefined when no storage is listed: the token sees none. */
+  storage?: Capacity;
+  /** The rights the token lacks for what Proxmox VE leaves out of its lists: `Sys.Audit on /nodes/pve1`. */
+  rightsMissing: readonly string[];
   nodes: NodeLoad[];
   storageEntries: StorageUsage[];
   /** Running guests by busy cores, busiest first. */
@@ -162,6 +165,7 @@ export function analyzeCluster(
   const nodeLoads: NodeLoad[] = nodes
     .map((n) => {
       const isOnline = n.status === 'online';
+      const uptime = isOnline ? numberOf(n.uptime) : undefined;
       return {
         entry: n,
         name: str(n.node) || n.id,
@@ -169,7 +173,7 @@ export function analyzeCluster(
         cpu: isOnline && num(n.maxcpu) > 0 ? num(n.cpu) : undefined,
         cores: num(n.maxcpu),
         memory: { used: isOnline ? num(n.mem) : 0, total: num(n.maxmem) },
-        uptime: isOnline ? num(n.uptime) : 0,
+        ...(uptime === undefined ? {} : { uptime }),
         guests: perNode.get(str(n.node)) ?? { running: 0, total: 0 },
       };
     })
@@ -179,13 +183,20 @@ export function analyzeCluster(
   const capacity = storageEntries
     .filter((s) => s.available)
     .reduce((sum, s) => ({ used: sum.used + s.used, total: sum.total + s.total }), { used: 0, total: 0 });
+  // Proxmox VE lists an online node with its figures only to a token with Sys.Audit on it (pve-manager's extract_node_stats), and a storage only
+  // with Datastore.Audit on it.
+  const rightsMissing = [
+    ...nodeLoads.filter((n) => n.online && numberOf(n.entry.maxcpu) === undefined).map((n) => `Sys.Audit on /nodes/${n.name}`),
+    ...(nodes.length > 0 && storage.length === 0 ? ['Datastore.Audit on /storage'] : []),
+  ];
 
   return {
     summary,
     virtualMachines: breakdown(virtualMachines),
     containers: breakdown(containers),
     allocated,
-    storage: capacity,
+    ...(storage.length === 0 ? {} : { storage: capacity }),
+    rightsMissing,
     nodes: nodeLoads,
     storageEntries,
     topCpu: [...guests].sort((a, b) => b.cores - a.cores || naturally(a.name, b.name)).slice(0, TOP_GUESTS),
