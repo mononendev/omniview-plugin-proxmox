@@ -418,6 +418,11 @@ type StorageDefinition struct {
 	Type     string `json:"type"`
 	VGName   string `json:"vgname"`
 	ThinPool string `json:"thinpool"`
+	// Pool is the Ceph pool of an rbd storage, "" for the default (rbd).
+	Pool string `json:"pool"`
+	// MonHost names the monitors of an external Ceph cluster; "" for the
+	// cluster's own Ceph.
+	MonHost string `json:"monhost"`
 }
 
 // StorageDefinitions reads GET /storage, filtered by Datastore.Audit.

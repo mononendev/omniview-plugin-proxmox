@@ -45,6 +45,24 @@ const WHY_WORDS: Readonly<Record<string, string>> = {
 
 const gapWords = (type: string, why: string): string => `${TYPE_WORDS[type] ?? type}: ${WHY_WORDS[why] ?? why}`;
 
+/**
+ * Ceph's health in one row: its status and how many errors and warnings it has, with a link to the Ceph status page that lists them. Each check of Ceph is said there, and in the Ceph plugin's findings where
+ * that plugin is connected: one row for each would repeat a page beside the findings.
+ */
+function cephRow(ceph: CephStatusSummary): DetailListRow | undefined {
+  const checks = ceph.health.checks.filter((check) => !check.muted);
+  if (checks.length === 0) return undefined;
+  const errors = checks.filter((check) => check.severity === 'HEALTH_ERR').length;
+  const warnings = checks.length - errors;
+  const counted = [errors === 0 ? '' : `${String(errors)} ${errors === 1 ? 'error' : 'errors'}`, warnings === 0 ? '' : `${String(warnings)} ${warnings === 1 ? 'warning' : 'warnings'}`].filter((part) => part !== '');
+  return {
+    id: 'ceph',
+    lead: { kind: 'status', label: errors > 0 ? 'Error' : 'Warning', role: errors > 0 ? 'error' : 'attention' },
+    title: { kind: 'text', text: `Ceph: ${ceph.health.status}, ${counted.join(' and ')}` },
+    ...(ceph.fsid === '' ? {} : { meta: objectRef(ceph.fsid, RESOURCE_KEYS.cephCluster, 'Ceph status') }),
+  };
+}
+
 const note = (id: string, label: string, role: 'healthy' | 'attention' | 'error' | 'progress' | 'stopped', text: string, detail?: string): DetailListRow => ({
   id,
   lead: { kind: 'status', label, role },
@@ -56,9 +74,8 @@ const note = (id: string, label: string, role: 'healthy' | 'attention' | 'error'
 export function attentionSection(found: ConnectionFindingsV1, ceph: CephStatusSummary | undefined, stale: boolean): DetailListSection {
   const rows: DetailListRow[] = [];
   if (stale) rows.push(note('stale', 'Warning', 'attention', 'The last refresh failed; figures may be stale'));
-  for (const check of (ceph?.health.checks ?? []).filter((c) => !c.muted)) {
-    rows.push(note(`ceph:${check.summary}`, check.severity === 'HEALTH_ERR' ? 'Error' : 'Warning', check.severity === 'HEALTH_ERR' ? 'error' : 'attention', `Ceph: ${check.summary}`));
-  }
+  const health = ceph === undefined ? undefined : cephRow(ceph);
+  if (health !== undefined) rows.push(health);
   const problems = rows.length;
   if (found.state === 'loading') {
     rows.push(note('checks', 'Reading', 'progress', 'Reading what the checks found'));

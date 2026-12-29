@@ -434,6 +434,26 @@ In the UI:
   entry's node and guests.
 - **Storage** column in the virtual machine and container tables.
 
+### Links to the Ceph plugin
+
+On a cluster with Ceph the records carry the keys of Omniview's link kinds, so that Omniview joins
+them to the records of the Ceph plugin's connection to the same Ceph, both ways (Related). The fsid
+is the one `ceph status` gave when the connection started; before that, and on a cluster without
+Ceph, no record has a key.
+
+| Record | Key | Value | Ceph plugin |
+| --- | --- | --- | --- |
+| CephCluster (Ceph Status) | holds `ceph.fsid` | the fsid | its connection and cluster hold it: the same cluster |
+| CephPool | holds `ceph.pool` | `<fsid>/<pool name>` | its pool holds it: the same pool |
+| Node | refers to `ceph.host` (`manages`) | `<fsid>/<node name>` | its CRUSH host of that name, which Ceph gives the node's host name |
+| Storage of type rbd | refers to `ceph.pool` (`backed_by`) | `<fsid>/<pool>` (`rbd` when storage.cfg names none) | its pool |
+
+The values are in the record's `keys` object, except the fsid, which the status holds. A storage of
+an external Ceph (`monhost` in storage.cfg) and a CephFS storage have no key, and the connection lists
+no `ceph.fsid`: a key that two records hold makes them one thing, and a Proxmox VE cluster, a node or
+a storage is not its Ceph. The storage configuration (`GET /storage`, `Datastore.Audit`) is read for
+it every 10 minutes on a cluster with an rbd storage.
+
 ## Checks
 
 The plugin ships check packs (`checks/`) that Omniview 0.37 runs on every connection. Their
@@ -451,7 +471,7 @@ section of its pages, and under Health on the connection's Summary.
 | `storage.nearly-full` | a storage 90 % full (a shared one told once) | warning |
 | `storage.not-active` | a storage enabled on a node and not active there | warning |
 | `storage.thin-metadata-full` | an LVM thin pool's metadata 80 % full | warning |
-| `vm.io-error` | a VM paused by a failed write | error |
+| `vm.io-error` | a VM paused by a failed read or write of a disk | error |
 | `vm.` / `container.not-started-at-boot` | the start at the node's boot failed for it or stopped before it, and nobody started it since | error |
 | `vm.` / `container.locked` | a lock that no running task holds, 10 minutes after the guest's last task | warning |
 | `vm.` / `container.ha-error` | HA state error, fence or recovery | error |
@@ -556,8 +576,9 @@ before Proxmox is asked.
 A connection opens on **Summary** (connection sidebar, above Topology), built from the same
 10-second poll as the tables:
 
-- **Health**: what the plugin's checks found on the connection (see Checks), failing Ceph health
-  checks (muted ones left out), and a failed last refresh. It says that nothing is wrong only when
+- **Health**: what the plugin's checks found on the connection (see Checks), Ceph's health in one
+  row ("Ceph: HEALTH_WARN, 2 warnings", muted checks left out) with a link to the Ceph Status page
+  that lists its checks, and a failed last refresh. It says that nothing is wrong only when
   the checks judged everything and found nothing; checks that could not judge a type are named.
 - **Capacity**: CPU and memory of online nodes (CPU weighted by core count), with the vCPUs and
   memory configured on running guests; storage summed over available storage, shared storage
@@ -571,11 +592,11 @@ A connection opens on **Summary** (connection sidebar, above Topology), built fr
 
 ## Connections page
 
-The plugin's landing page lists every configured cluster with its URL, token ID and TLS
-verification (from the connection labels), a warning when TLS verification is off, and Connect and
-Disconnect. A connected cluster also shows a tile with online nodes, running VMs and running
-containers (templates excluded), plus CPU and memory use across online nodes (CPU weighted by
-core count). With no cluster configured it offers to open the plugin settings.
+The plugin's landing page lists every configured cluster with its API URL under its name (where no
+failure or description is to be said there), a warning when TLS verification is off, and Connect and
+Disconnect. A connected cluster also shows three figures: online nodes, running guests (VMs and
+containers, templates excluded) and memory use across online nodes. With no cluster configured it
+offers to open the plugin settings.
 
 ## Diagnostics
 

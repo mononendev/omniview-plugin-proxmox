@@ -64,4 +64,4 @@ expect:
 - subject: qemu/300
   check: proxmox/vm.io-error
   outcome: fire
-  message: It is paused because a write to one of its disks failed.
+  message: It is paused because a read or a write of one of its disks failed.

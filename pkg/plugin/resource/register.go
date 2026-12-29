@@ -33,7 +33,7 @@ const (
 	typeSnapshot        = "proxmox::v1::Snapshot"
 	representationID    = "native"
 	representationRev   = "1"
-	catalogRevisionBase = "2"
+	catalogRevisionBase = "3"
 )
 
 // staticKinds are served on every connection; cephKinds only on connections
@@ -49,7 +49,7 @@ var (
 	}
 	cephKinds = []*kind{
 		cephKind(typeCephCluster, "Ceph Status", "Ceph cluster", (*proxmox.Client).CephStatus),
-		cephKind(typeCephPool, "Pools", "Ceph pool", (*proxmox.Client).CephPools),
+		cephKind(typeCephPool, "Pools", "Ceph pool", cephPools),
 		cephKind(typeCephOSD, "OSDs", "Ceph OSD", (*proxmox.Client).CephOSDs),
 		cephKind(typeCephMonitor, "Monitors", "Ceph monitor", (*proxmox.Client).CephMonitors),
 		cephKind(typeCephManager, "Managers", "Ceph manager", (*proxmox.Client).CephManagers),

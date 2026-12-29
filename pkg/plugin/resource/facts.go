@@ -494,6 +494,12 @@ func deriveGuests(ctx context.Context, client *proxmox.Client, guestType string,
 func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.Entry, h guestHead, detail proxmox.GuestDetail, hasDetail bool) string {
 	client := r.c.client
 	vmid := strconv.FormatInt(h.VMID, 10)
+	// A VMID is reused: the tasks, backups and replication runs of a guest
+	// that had it before this one was made are not this guest's.
+	var created int64
+	if hasDetail {
+		created = detail.Created
+	}
 	d := derived{}
 	node, nodeKnown := r.c.node(h.Node)
 	// Of a guest of a node that is not online, Proxmox VE knows no state and
@@ -529,7 +535,7 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 	case h.Status != "stopped":
 		d.text(factBootStart, map[string]string{"result": "not-asked"})
 	case hasDetail && r.c.nodeTasks(ctx, h.Node):
-		if start, ok := r.bootStart(ctx, guestType, node, vmid, detail.Created); ok {
+		if start, ok := r.bootStart(ctx, guestType, node, vmid, created); ok {
 			d.text(factBootStart, start)
 		}
 	}
@@ -539,7 +545,7 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 		client.LockSeen(e.ID, "")
 		d.text(factLockState, map[string]string{"locked": "false"})
 	default:
-		if state, ok := r.lockState(ctx, h, vmid, client.LockSeen(e.ID, h.Lock)); ok {
+		if state, ok := r.lockState(ctx, h, vmid, created, client.LockSeen(e.ID, h.Lock)); ok {
 			d.text(factLockState, state)
 		}
 	}
@@ -548,7 +554,7 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 	}
 	backupStorage := ""
 	if r.backupsOK {
-		run, result, state := r.backups.LastOf(vmid)
+		run, result, state := r.backups.LastOf(vmid, created)
 		switch state {
 		case proxmox.BackupUndecided:
 		case proxmox.BackupNone:
@@ -564,7 +570,7 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 		}
 	}
 	if r.replErr == nil {
-		d.text(factReplication, replicationState(r.replication[vmid]))
+		d.text(factReplication, replicationState(r.replication[vmid], created))
 	}
 	d.set(e)
 	return backupStorage
@@ -609,11 +615,13 @@ func (w lockWork) holds(t proxmox.ActiveTask, vmid string) bool {
 	return true
 }
 
-// lockState is what holds the lock of a guest of an online node, which the
-// client first saw at seen: running when a task that holds such a lock runs,
-// else when the guest's last task ended. ok is false when a task list that
-// could hold it cannot be read whole. A list read before seen is read again.
-func (r *guestReads) lockState(ctx context.Context, h guestHead, vmid string, seen time.Time) (map[string]string, bool) {
+// lockState is what holds the lock of a guest of an online node, made at
+// created (0: not known), which the client first saw at seen: running when a
+// task that holds such a lock runs, else when the guest's last task ended. A
+// task that ended before the guest was made is of an earlier guest with its
+// VMID: the guest has no task then. ok is false when a task list that could
+// hold it cannot be read whole. A list read before seen is read again.
+func (r *guestReads) lockState(ctx context.Context, h guestHead, vmid string, created int64, seen time.Time) (map[string]string, bool) {
 	client := r.c.client
 	if !r.c.nodeTasks(ctx, h.Node) {
 		return nil, false
@@ -642,7 +650,7 @@ func (r *guestReads) lockState(ctx context.Context, h guestHead, vmid string, se
 	state := map[string]string{"locked": "true", "running": boolText(running)}
 	switch {
 	case running:
-	case last.None:
+	case last.None, last.End < created:
 		state["noTask"] = "true"
 	default:
 		state["lastEnd"] = unixText(last.End)
@@ -662,9 +670,14 @@ func (r *guestReads) bootStart(ctx context.Context, guestType string, node nodeH
 	if err != nil || !start.Done {
 		return nil, false
 	}
+	if created != 0 && created >= start.End {
+		// Made after the start at boot ended: never asked to start then. What
+		// that start says of the VMID is of an earlier guest.
+		return map[string]string{"result": "not-asked"}, true
+	}
 	since := unixText(start.End)
 	reason, failed := start.Failed[vmid]
-	if !failed && !start.Started[vmid] && start.Stopped() && (created == 0 || created < start.End) {
+	if !failed && !start.Started[vmid] && start.Stopped() {
 		// The start at boot stopped before it reached the guest, which was
 		// there (or may have been) when it ran.
 		reason, failed = "the start at boot stopped before it: "+start.Status, true
@@ -685,15 +698,17 @@ func (r *guestReads) bootStart(ctx context.Context, guestType string, node nodeH
 	return map[string]string{"result": "none", "since": since}, true
 }
 
-// replicationState is the worst replication job of a guest: one that failed
-// twice or more.
-func replicationState(jobs []proxmox.ReplicationState) map[string]string {
+// replicationState is the worst replication job of a guest made at created
+// (0: not known): one that failed twice or more. A job whose last try was
+// before the guest was made failed for an earlier guest with its VMID, and a
+// sync before then is not of this guest.
+func replicationState(jobs []proxmox.ReplicationState, created int64) map[string]string {
 	for _, job := range jobs {
-		if job.FailCount >= 2 {
+		if job.FailCount >= 2 && (job.LastTry == 0 || job.LastTry >= created) {
 			out := map[string]string{
 				"failing": "true", "job": job.ID, "failCount": strconv.FormatInt(job.FailCount, 10), "error": job.Error,
 			}
-			if job.LastSync > 0 {
+			if job.LastSync > 0 && job.LastSync >= created {
 				out["since"] = unixText(job.LastSync)
 			}
 			return out

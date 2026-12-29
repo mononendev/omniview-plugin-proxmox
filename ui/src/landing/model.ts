@@ -3,10 +3,9 @@ import type { ConnectionV1 } from '@omniviewdev/runtime/ui/pages/v1';
 // The landing's connections as plain data: each connection with what its labels say of the cluster, what a person can search it by, how many are connected (the strip's counts) and the ones a search and a
 // filter leave. Framework-free.
 
-/** What the backend puts on a connection as labels: the API URL, the token's id and whether the server's certificate is verified. */
+/** What the card reads of the labels the backend puts on a connection: the API URL and whether the server's certificate is verified. */
 export type ClusterLabels = {
   readonly url: string | undefined;
-  readonly tokenId: string | undefined;
   /** TLS verification is turned off for this connection (`insecure_skip_verify`). */
   readonly insecure: boolean;
 };
@@ -24,14 +23,14 @@ const text = (value: string | undefined): string | undefined => (value === undef
 
 /** The facts of a cluster from the labels of its connection; a label the backend does not set is not a fact. */
 export function clusterOf(labels: Readonly<Record<string, string>>): ClusterLabels {
-  return { url: text(labels.url), tokenId: text(labels.token_id), insecure: labels.tls_verify === 'false' };
+  return { url: text(labels.url), insecure: labels.tls_verify === 'false' };
 }
 
 /** The rows of the host's connections, in the host's order (by name). */
 export function rowsOf(connections: readonly ConnectionV1[]): readonly ConnectionRow[] {
   return connections.map((connection) => {
     const cluster = clusterOf(connection.labels);
-    const words = [connection.name, connection.description, cluster.url, cluster.tokenId];
+    const words = [connection.name, connection.description, cluster.url];
     return { connection, cluster, search: words.filter((word): word is string => word !== undefined).join('\n').toLowerCase() };
   });
 }

@@ -87,6 +87,9 @@ func clusterKind(typ, label, noun string, apiType proxmox.ResourceType, entryTyp
 			if err != nil {
 				return nil, err
 			}
+			if err := addKeys(ctx, client, entryType, out); err != nil {
+				return nil, err
+			}
 			if err := deriveFacts(ctx, client, entryType, out, details); err != nil {
 				return nil, err
 			}
@@ -157,6 +160,7 @@ func (k *kind) resourceType() resourcev2.ResourceType {
 		Capabilities:          capabilities,
 		AcquireOnConnect:      k.acquireOnConnect,
 		Facts:                 factsOf(k.typ),
+		Keys:                  keysOf(k.typ),
 	}
 }
 
@@ -309,7 +313,7 @@ func sameIncarnation(requested, got *string) bool {
 }
 
 // revision names the state of a native entry. Proxmox has none of its own, so
-// it is a digest of the entry without refsField, which the plugin adds. The
+// it is a digest of the entry without refsField and keysField, which the plugin adds. The
 // usage of a running guest changes it at each poll; that of a stopped one, the
 // only kind that can be deleted, is constant.
 func revision(raw json.RawMessage) (string, error) {
@@ -318,6 +322,7 @@ func revision(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	delete(fields, refsField)
+	delete(fields, keysField)
 	native, err := json.Marshal(fields)
 	if err != nil {
 		return "", err

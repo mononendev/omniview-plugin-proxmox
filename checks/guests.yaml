@@ -4,7 +4,7 @@ checks:
     version: 1.0.0
     title: A virtual machine is paused by an I/O error
     description: >-
-      QEMU paused the virtual machine because a write to one of its disks failed, mostly because its storage is
+      QEMU paused the virtual machine because a read or a write of one of its disks failed, mostly because its storage is
       full. It does nothing until it is resumed.
     category: availability
     class: guests.paused.io-error
@@ -12,7 +12,7 @@ checks:
     maturity: stable
     target: {provider: proxmox, type: "proxmox::v1::VirtualMachine"}
     when: self.facts.guestState.status == 'io-error'
-    message: It is paused because a write to one of its disks failed.
+    message: It is paused because a read or a write of one of its disks failed.
     fixes:
       - id: resume
         title: Resume the virtual machine

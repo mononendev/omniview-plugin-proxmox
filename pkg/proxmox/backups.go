@@ -28,7 +28,9 @@ type BackupRun struct {
 	ID string
 	// Job tells the runs of one job from those of others: the command of the
 	// job, or the task's ID when the log names none.
-	Job     string
+	Job string
+	// Start and End are when the task began and ended, on its node's clock.
+	Start   int64
 	End     int64
 	OK      bool
 	Status  string
@@ -128,19 +130,23 @@ const (
 
 // LastOf is the newest run that names the guest, and its result there, when
 // no run that is not known can be newer.
-func (h BackupHistory) LastOf(vmid string) (BackupRun, GuestBackup, GuestBackupState) {
+//
+// A guest made at created (0: not known) is in no run that began before: a
+// VMID is reused, and such a run backed up an earlier guest with it. What is
+// not known of the runs that ended before then says nothing of the guest.
+func (h BackupHistory) LastOf(vmid string, created int64) (BackupRun, GuestBackup, GuestBackupState) {
 	var last BackupRun
 	var result GuestBackup
 	found := false
 	for _, run := range h.Runs {
-		if r, ok := run.Guests[vmid]; ok && (!found || run.End > last.End) {
+		if r, ok := run.Guests[vmid]; ok && run.Start >= created && (!found || run.End > last.End) {
 			last, result, found = run, r, true
 		}
 	}
 	switch {
 	case found && last.End > h.Open:
 		return last, result, BackupFound
-	case !found && h.Open == 0:
+	case !found && h.Open < max(created, 1):
 		return last, result, BackupNone
 	}
 	return BackupRun{}, GuestBackup{}, BackupUndecided
@@ -220,7 +226,7 @@ func (c *Client) Backups(ctx context.Context, nodes []string) (BackupHistory, er
 			if err != nil {
 				return BackupHistory{}, err
 			}
-			run = BackupRun{UPID: t.UPID, Node: e.node, ID: t.ID, End: t.EndTime, OK: TaskSucceeded(t.Status), Status: t.Status,
+			run = BackupRun{UPID: t.UPID, Node: e.node, ID: t.ID, Start: t.StartTime, End: t.EndTime, OK: TaskSucceeded(t.Status), Status: t.Status,
 				Cut: len(lines) >= maxBackupLogLines}
 			parseBackupLog(&run, lines)
 			c.health.mu.Lock()

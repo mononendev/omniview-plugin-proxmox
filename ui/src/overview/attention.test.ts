@@ -34,4 +34,13 @@ describe('attentionSection', () => {
     expect(found.rows.map((row) => row.id).slice(-2)).toEqual(['more', 'muted']);
     expect(found.rows.find((row) => row.id === 'more')?.title).toEqual({ kind: 'text', text: '3 more findings in Problems' });
   });
+
+  it('says the health of Ceph in one row with a link to its status, not each of its checks', () => {
+    const check = (code: string, severity: string, muted = false) => ({ code, severity, summary: code, details: [], muted });
+    const ceph = { fsid: 'c4edd188', health: { status: 'HEALTH_ERR', checks: [check('OSD_DOWN', 'HEALTH_WARN'), check('OSD_HOST_DOWN', 'HEALTH_WARN'), check('PG_AVAILABILITY', 'HEALTH_ERR'), check('MON_DISK_LOW', 'HEALTH_WARN', true)] }, services: [], progress: [] };
+    const section = attentionSection({ state: 'ready', checked: true, total: 0, muted: 0, findings: [] }, ceph, false);
+    expect(section.rows.map((row) => row.id)).toEqual(['ceph']);
+    expect(section.rows[0]).toMatchObject({ lead: { role: 'error' }, title: { kind: 'text', text: 'Ceph: HEALTH_ERR, 1 error and 2 warnings' }, meta: { kind: 'ref', text: 'Ceph status', to: { params: { id: 'c4edd188' } } } });
+    expect(section.count).toBe(1);
+  });
 });

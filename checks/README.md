@@ -47,6 +47,7 @@ A check of virtual machines and one of containers are two checks of one class: O
 - A node in HA maintenance mode is down on purpose. A node that reboots is back before five minutes. Its storages are not judged while it is down and for five minutes after its boot.
 - A cluster that was shut down and boots: the node that answers first waits for quorum, the others count from when the cluster came back, and the start of the guests is judged once its task has ended.
 - A guest that a person paused (`qm suspend`), stopped, or hibernated (lock `suspended`).
+- A VMID that is used again: a guest is not judged on the tasks, backups, starts at boot and replication runs from before it was made (the `ctime` of its configuration's `meta`), which were of an earlier guest with its VMID. Its last task is then none.
 - A guest that HA manages is started by HA, not at boot. A guest made after the node's boot was never asked to start at boot. A guest that was started after the failed start at boot, by anybody, is left alone even if it is stopped again.
 - A shared storage is one storage: it is told once, on the first node where it is active.
 - A failure of one guest in a backup job is told on that guest, not on the job's task as well.
@@ -90,7 +91,7 @@ For a cluster of 10 nodes and 500 guests, beside the plugin's per-guest configur
 | `GET /cluster/status` | `Sys.Audit` on `/` | every 30 s | 2 |
 | `GET /cluster/ha/status/current` | `Sys.Audit` on `/` | every 30 s, only while a node is not online | 0 – 2 |
 | `GET /cluster/backup`, then `GET /cluster/backup/{id}/included_volumes` of each enabled job | `Sys.Audit` on `/` | every 10 minutes | 0.1 + 0.1 a job |
-| `GET /storage` | `Datastore.Audit` | every 10 minutes, with LVM-thin storage | 0.1 |
+| `GET /storage` | `Datastore.Audit` | every 10 minutes, with LVM-thin or rbd storage (rbd: the Ceph pool of its link key) | 0.1 |
 | `GET /nodes/{node}/disks/lvmthin` | `Sys.Audit` on the node | every 5 minutes, nodes with LVM-thin storage | 2 |
 | `GET /nodes/{node}/disks/zfs` | `Sys.Audit` on the node | every 5 minutes | 2 |
 | `GET /nodes/{node}/certificates/info` | `Sys.Audit` on the node | every hour | 0.2 |

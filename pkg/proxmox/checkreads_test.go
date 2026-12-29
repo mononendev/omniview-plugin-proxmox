@@ -417,10 +417,10 @@ func TestBackupsAreNotWholeWhenCut(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, state := h.LastOf("100"); state != BackupFound {
+		if _, _, state := h.LastOf("100", 0); state != BackupFound {
 			t.Fatalf("100: %v", state)
 		}
-		if _, _, state := h.LastOf("101"); state != BackupNone {
+		if _, _, state := h.LastOf("101", 0); state != BackupNone {
 			t.Fatalf("101: %v", state)
 		}
 	})
@@ -444,10 +444,10 @@ func TestBackupsAreNotWholeWhenCut(t *testing.T) {
 			k.add(time.Minute)
 		}
 		// 101 may be in a run older than the list.
-		if _, _, state := h.LastOf("101"); state != BackupUndecided {
+		if _, _, state := h.LastOf("101", 0); state != BackupUndecided {
 			t.Fatalf("101: %v", state)
 		}
-		if _, _, state := h.LastOf("100"); state != BackupFound {
+		if _, _, state := h.LastOf("100", 0); state != BackupFound {
 			t.Fatalf("100: %v", state)
 		}
 	})
@@ -470,7 +470,7 @@ func TestBackupsAreNotWholeWhenCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		// 101 may have failed after the cut.
-		if _, _, state := h.LastOf("101"); state != BackupUndecided {
+		if _, _, state := h.LastOf("101", 0); state != BackupUndecided {
 			t.Fatalf("101: %v", state)
 		}
 		if !h.Runs[task["upid"].(string)].Cut {
@@ -509,7 +509,7 @@ func TestBackupLogsAreReadAtABoundedRateNewestFirst(t *testing.T) {
 		t.Fatalf("first read: %d logs", got)
 	}
 	// The newest run is read first, and its guest is told.
-	if _, _, state := h.LastOf("100"); state != BackupFound {
+	if _, _, state := h.LastOf("100", 0); state != BackupFound {
 		t.Fatalf("100: %v", state)
 	}
 	for range 6 {

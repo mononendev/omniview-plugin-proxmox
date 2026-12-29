@@ -1147,3 +1147,47 @@ func TestAnOfflineNodeCountsOnTheNodesClock(t *testing.T) {
 		t.Fatalf("pve2 counts from %v, want its last HA report", state)
 	}
 }
+
+// A VMID is reused: a guest made half an hour ago is not judged on what the
+// tasks of an earlier guest with its VMID say: a backup that failed, a last
+// task, a start at boot that failed, a replication job that failed.
+func TestANewGuestIsNotJudgedOnAnEarlierGuestWithItsVMID(t *testing.T) {
+	guest := func(vmid int, status, lock string) sceneGuest {
+		g := vm(vmid, "pve1", status)
+		g.lock, g.created = lock, 30*time.Minute
+		return g
+	}
+	s := newScene([]sceneNode{onlineNode("pve1")}, nil,
+		[]sceneGuest{guest(120, "running", ""), guest(121, "running", "snapshot"), guest(122, "stopped", ""), guest(123, "running", "")})
+	failed := map[string]any{"upid": "UPID:pve1:00000001:00000000:6B300000:vzdump:120:root@pam:", "type": "vzdump", "id": "120", "status": "job errors",
+		"starttime": unix(3 * time.Hour), "endtime": unix(2 * time.Hour)}
+	s.answers["/nodes/pve1/tasks?typefilter=vzdump"] = []any{failed}
+	s.answers["/nodes/pve1/tasks/"+failed["upid"].(string)+"/log"] = logLines("INFO: starting new backup job: vzdump 120 --storage nas",
+		"INFO: Starting Backup of VM 120 (qemu)", "ERROR: Backup of VM 120 failed - command 'qm start' failed")
+	s.answers["/nodes/pve1/tasks?vmid=121"] = []map[string]any{{"upid": "s", "type": "qmsnapshot", "id": "121", "status": "OK", "starttime": unix(2 * time.Hour), "endtime": unix(2 * time.Hour)}}
+	s.booted("pve1", "OK", "Starting VM 122", "Starting VM 122 failed: storage 'nas' is not online", "TASK OK")
+	s.answers["/cluster/replication"] = []map[string]any{{"id": "123-0", "guest": 123, "target": "pve2"}}
+	s.answers["/nodes/pve1/replication"] = []map[string]any{{"id": "123-0", "guest": "123", "fail_count": 3, "error": "no route to host",
+		"last_sync": unix(5 * time.Hour), "last_try": unix(time.Hour)}}
+	j := judgeScene(t, s)
+	j.is(t, "qemu/120", "proxmox/vm.backup-failed", check.OutcomeClear, "")
+	j.is(t, "qemu/121", "proxmox/vm.locked", check.OutcomeFire, "Its last task ended: never.")
+	j.is(t, "qemu/122", "proxmox/vm.not-started-at-boot", check.OutcomeClear, "")
+	j.is(t, "qemu/123", "proxmox/vm.replication-failed", check.OutcomeClear, "")
+}
+
+// A replication job that fails since the guest was made fails, and says that
+// it never synced for this guest.
+func TestAReplicationThatFailsForANewGuestSaysItNeverSynced(t *testing.T) {
+	g := vm(123, "pve1", "running")
+	g.created = 30 * time.Minute
+	s := newScene([]sceneNode{onlineNode("pve1")}, nil, []sceneGuest{g})
+	s.answers["/cluster/replication"] = []map[string]any{{"id": "123-0", "guest": 123, "target": "pve2"}}
+	s.answers["/nodes/pve1/replication"] = []map[string]any{{"id": "123-0", "guest": "123", "fail_count": 3, "error": "no route to host",
+		"last_sync": unix(5 * time.Hour), "last_try": unix(time.Minute)}}
+	facts := factsOfList(t, s.client(t), kindOf(typeVM))
+	state, _ := facts["qemu/123"][factReplication].(map[string]any)
+	if state["failing"] != "true" || state["since"] != nil {
+		t.Fatalf("replication of a new guest: %v", state)
+	}
+}

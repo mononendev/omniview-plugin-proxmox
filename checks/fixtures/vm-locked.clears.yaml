@@ -45,8 +45,7 @@ subjects:
     id: qemu/290
   facts:
     bootStart:
-      result: none
-      since: '2026-12-27T16:44:17Z'
+      result: not-asked
     guestState:
       ha: ''
       lock: backup
