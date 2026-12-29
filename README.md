@@ -460,6 +460,7 @@ section of its pages, and under Health on the connection's Summary.
 | `vm.` / `container.not-backed-up` | no enabled backup job includes the guest | info |
 | `vm.` / `container.old-snapshot` | a snapshot older than 30 days | info |
 | `task.backup-failed` | a backup job that failed before it reached a guest | warning |
+| `task.backup-warnings` | the newest run of a backup job ended with warnings, with the first of them | info |
 
 The numbers are parameters that you can change for a connection. A check that cannot read what it
 needs says that it cannot tell, and never that all is well: a token with fewer rights than

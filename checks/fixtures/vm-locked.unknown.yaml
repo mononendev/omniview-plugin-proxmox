@@ -16,9 +16,6 @@ types:
   - name: guestState
     kind: stringMap
     track: none
-  - name: onBoot
-    kind: bool
-    track: none
   - name: bootStart
     kind: stringMap
     track: none
@@ -63,7 +60,6 @@ subjects:
       storage: pxc-gone
       task: 'UPID:pve1:00193698:0094157E:6B32BB3A:vzdump:290:root@pam:'
     notBackedUp: true
-    onBoot: true
     replication:
       failing: 'false'
     snapshotTimes:

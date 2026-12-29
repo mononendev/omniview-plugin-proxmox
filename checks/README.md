@@ -20,7 +20,7 @@ A check that waits counts from when the fault began, as Proxmox VE dates it, nev
 
 | Check | Counts from |
 |---|---|
-| `node.offline` | the last report of the node's HA local resource manager (`/cluster/ha/status/current`, which also an idle LRM writes every few seconds), or the boot of the first node that is online now where that is later: after a shutdown of the whole cluster a node counts from when the cluster came back. Where the HA status cannot be read (no `Sys.Audit` on `/`), from when the plugin saw the node go offline. A node that was offline already when the plugin (or its connection) started went offline before: the check cannot tell until five minutes after that start, and then fires. The finding says which. |
+| `node.offline` | the last report of the node's HA local resource manager (`/cluster/ha/status/current`, which also an idle LRM writes every few seconds), or the boot of the first node that is online now where that is later, on the nodes' own clock as the reports are: after a shutdown of the whole cluster a node counts from when the cluster came back. Where the HA status cannot be read (no `Sys.Audit` on `/`), from when the plugin saw the node go offline. A node that was offline already when the plugin (or its connection) started went offline before: the check cannot tell until five minutes after that start, and then fires. The finding says which. |
 | `node.no-quorum` | no time: a state |
 | `node.memory-overcommitted` | no time: the average of the last 15 minutes |
 | `node.certificate-expires` | no wait: the certificate's end |
@@ -38,6 +38,7 @@ A check that waits counts from when the fault began, as Proxmox VE dates it, nev
 | `vm.replication-failed`, `container.replication-failed` | the job's last good sync |
 | `vm.old-snapshot`, `container.old-snapshot` | no wait: when the snapshot was taken |
 | `task.backup-failed` | the end of the task |
+| `task.backup-warnings` | no wait: the end of the task |
 
 A check of virtual machines and one of containers are two checks of one class: Omniview 0.37 targets one type with a check.
 
@@ -101,7 +102,7 @@ For a cluster of 10 nodes and 500 guests, beside the plugin's per-guest configur
 | `GET /nodes/{node}/tasks?source=active` | `Sys.Audit` on the node | every minute, only while a guest is locked: its own node for a `backup` lock, every online node for `clone`, `create` and `migrate`; again at once when a new lock appears | 0; 1 a node while such a lock is held |
 | `GET .../snapshot` of a guest | `VM.Audit` | when its configuration's digest changed, else every 6 hours; 20 a minute at most | 1.4 |
 | node memory, average of 15 minutes (`memory` signal, RRD) | `Sys.Audit` on the node | Omniview's metric round, every minute | 10 |
-| `GET /cluster/tasks` | `Sys.Audit` | Omniview follows the Task type for `task.backup-failed`: every 10 s | 6 |
+| `GET /cluster/tasks` | `Sys.Audit` | Omniview follows the Task type for `task.backup-failed` and `task.backup-warnings`: every 10 s | 6 |
 
 The `PVEAuditor` role has every right above. In all some 50 requests a minute in steady state, 18 of them `/cluster/resources`.
 
@@ -121,6 +122,7 @@ After a connect the plugin knows nothing yet, and reads what it judges at a boun
 - `*.not-started-at-boot` reads the log of the `startall` task that began within 30 minutes plus the node's `startall-onboot-delay` of the node's boot: a start that failed in a later `startall` that a person ran is not told. The boot time is the node's own clock less its uptime, read once a boot, so a client whose clock is off does not miss the task. A node keeps some 2,000 tasks in its index: on a busy node that has been up for weeks the boot's task is gone, and from then on a stopped guest set to start at boot cannot be told (the Summary then says that not all was checked). When that task stopped early (it lost quorum), a stopped guest set to start at boot that it did not reach is told with the task's error; one made after the task (the `ctime` of its configuration's `meta`) is not. A guest without `ctime` (made before Proxmox VE 8) counts as made before.
 - `disk.smart-failed` says nothing of a disk without SMART (a virtual disk, health `UNKNOWN`), and cannot tell for a node until its turn: within about an hour of the plugin's first connect to the cluster (longer for a cluster of more than 100 nodes, at 30 s a node).
 - `node.offline` counts from the plugin's own sight where the HA status cannot be read; a node that was offline when the plugin started cannot be told for five minutes.
+- At connect only Proxmox VE's own answers about Ceph decide: a node that says Ceph is not installed or not set up has none, any other answer is a Ceph that is lost. A node that could not be asked (a timeout, pveproxy's 595) says nothing; when no node could be asked, the plugin offers the Ceph types, and their reads say what is there.
 - A token that may not read Ceph (`ceph/status` answers 403) cannot tell whether the cluster runs Ceph: the plugin connects and offers the Ceph types, which say that they cannot be read, also on a cluster without Ceph. No check of this plugin reads them, so they leave nothing "not checked".
 - A fix or action whose Proxmox VE task ran and ended with an error is shown by Omniview 0.37 as of an unknown outcome: the task may have done a part (a destroy, a migration, a clone), and 0.37 has no class for "failed after doing a part" of an action. The plugin's words say the task's error and that what it did stays.
 - The systems broker's data (SMART detail, sensors, services, ZFS from the node) is not used: the broker runs only while a page needs it, and a check would need it all the time.

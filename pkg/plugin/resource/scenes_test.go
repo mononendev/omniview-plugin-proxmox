@@ -1036,8 +1036,11 @@ func TestALostCephIsNotNoCeph(t *testing.T) {
 	}{
 		{"binary not installed: /usr/bin/ceph-mon", false},
 		{"pveceph configuration not initialized", false},
+		{"pveceph configuration not enabled", false},
+		{"Supplied ceph config doesn't exist, /etc/ceph/ceph.conf", false},
 		{"got timeout", true},
 		{"rados_connect failed - Connection timed out", true},
+		{"error parsing file /etc/ceph/ceph.conf: parse error", true},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(r.URL.Path, "/ceph/") {
@@ -1055,5 +1058,92 @@ func TestALostCephIsNotNoCeph(t *testing.T) {
 		if err != nil || got != c.ceph {
 			t.Errorf("%q: ceph=%v err=%v, want %v", c.said, got, err, c.ceph)
 		}
+	}
+}
+
+// At connect only Proxmox VE's own answers decide: a node that could not be
+// asked (pveproxy's 595, a timeout, a lost connection) says nothing of Ceph.
+// With no answer of Proxmox VE at all the Ceph types are offered, and their
+// reads say what is there.
+func TestANodeThatCouldNotBeAskedDecidesNothingOfCeph(t *testing.T) {
+	unreachable := func(w http.ResponseWriter) {
+		proxmoxError(w, 595, "Errors during connection establishment, proxy handshake: No route to host")
+	}
+	timedOut := func(w http.ResponseWriter) { proxmoxError(w, 596, "Connection timed out") }
+	dropped := func(w http.ResponseWriter) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+	absent := func(w http.ResponseWriter) {
+		proxmoxError(w, http.StatusInternalServerError, "binary not installed: /usr/bin/ceph-mon")
+	}
+	for _, c := range []struct {
+		name     string
+		pve1     func(http.ResponseWriter)
+		pve2     func(http.ResponseWriter)
+		wantCeph bool
+	}{
+		{"no Ceph, the other node unreachable", absent, unreachable, false},
+		{"no Ceph, the other node timed out", absent, timedOut, false},
+		{"no Ceph, the other node's answer lost", absent, dropped, false},
+		{"no node could be asked", unreachable, timedOut, true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/api2/json/nodes/pve1/ceph/"):
+				c.pve1(w)
+			case strings.HasPrefix(r.URL.Path, "/api2/json/nodes/pve2/ceph/"):
+				c.pve2(w)
+			default:
+				_, _ = w.Write([]byte(`{"data":[{"id":"node/pve1","type":"node","node":"pve1","status":"online"},{"id":"node/pve2","type":"node","node":"pve2","status":"online"}]}`))
+			}
+		}))
+		client, err := proxmox.NewClient(proxmox.Cluster{ID: "c", URL: srv.URL, TokenID: "root@pam!t", TokenSecret: "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := probeCeph(context.Background(), client)
+		srv.Close()
+		if err != nil || got != c.wantCeph {
+			t.Errorf("%s: ceph=%v err=%v, want %v", c.name, got, err, c.wantCeph)
+		}
+	}
+}
+
+// A backup job that backed up its guests and warned is a note with its first
+// warning, until a later run of the job ends well; its guests' backups are good.
+func TestABackupJobWithWarningsIsANote(t *testing.T) {
+	const upid = "UPID:pve1:00000001:00000000:6B300000:vzdump::root@pam:"
+	build := func(status string, log ...string) judged {
+		s := newScene([]sceneNode{onlineNode("pve1")}, nil, []sceneGuest{vm(100, "pve1", "running")})
+		run := map[string]any{"upid": upid, "type": "vzdump", "id": "", "node": "pve1", "status": status,
+			"starttime": unix(3 * time.Hour), "endtime": unix(2 * time.Hour)}
+		s.answers["/nodes/pve1/tasks?typefilter=vzdump"] = []any{run}
+		s.answers["/nodes/pve1/tasks/"+upid+"/log"] = logLines(log...)
+		s.answers["/cluster/tasks"] = []any{run}
+		return judgeScene(t, s)
+	}
+	job, start, finish := "INFO: starting new backup job: vzdump --all 1 --storage nas", "INFO: Starting Backup of VM 100 (qemu)", "INFO: Finished Backup of VM 100 (00:01:00)"
+	j := build("WARNINGS: 1", job, start, "WARN: fs-freeze failed - guest agent not running", finish)
+	j.is(t, upid, "proxmox/task.backup-warnings", check.OutcomeFire, "for example: fs-freeze failed - guest agent not running")
+	j.is(t, upid, "proxmox/task.backup-failed", check.OutcomeClear, "")
+	j.is(t, "qemu/100", "proxmox/vm.backup-failed", check.OutcomeClear, "")
+
+	j = build("OK", job, start, finish)
+	j.is(t, upid, "proxmox/task.backup-warnings", check.OutcomeClear, "")
+}
+
+// The cluster's boot is on the nodes' clock, as their HA reports are: a node
+// whose clock is behind the plugin's went offline after the cluster came back,
+// and counts from its last HA report.
+func TestAnOfflineNodeCountsOnTheNodesClock(t *testing.T) {
+	s := newScene([]sceneNode{{name: "pve1", status: "online", uptime: 30 * time.Minute}, {name: "pve2", status: "offline", lrm: 80 * time.Minute}}, nil, nil)
+	behind := sceneNow.Add(-time.Hour).Unix()
+	s.answers["/nodes/pve1/time"] = map[string]any{"time": behind, "localtime": behind, "timezone": "UTC"}
+	facts := factsOfList(t, s.client(t), kindOf(typeNode))
+	state, _ := facts["node/pve2"][factNodeState].(map[string]any)
+	if state["sinceSource"] != "lrm" {
+		t.Fatalf("pve2 counts from %v, want its last HA report", state)
 	}
 }

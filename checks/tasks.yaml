@@ -28,3 +28,31 @@ checks:
       fires: [checks/fixtures/task-backup.fires.yaml]
       clears: [checks/fixtures/task-backup.clears.yaml]
       unknown: [checks/fixtures/task-backup.unknown.yaml]
+  - id: proxmox/task.backup-warnings
+    version: 1.0.0
+    title: A backup job ended with warnings
+    description: >-
+      The newest run of a backup job backed up its guests and ended with warnings, for example a guest agent that
+      could not freeze the file systems, so that the backup is only crash-consistent. A later run of the same job
+      that ends well ends it, and a task older than eight days is no longer told.
+    category: reliability
+    class: backup.job.warned
+    severity: info
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Task"}
+    when: >-
+      self.facts.taskType == 'vzdump' && self.facts.backupRun.state == 'ok'
+      && has(self.facts.backupRun.warnings) && self.facts.backupRun.superseded == 'false'
+    evidence:
+      warnings: self.facts.backupRun.warnings
+      example: "has(self.facts.backupRun.warning) ? self.facts.backupRun.warning : 'the task log has them'"
+      since: self.facts.backupRun.end
+    message: 'The backup job ended with warnings ({evidence.warnings}), for example: {evidence.example}.'
+    fixes:
+      - id: investigate
+        title: Find out what the backup warned of
+        steps: checks/steps/backup-warnings.md
+    tests:
+      fires: [checks/fixtures/task-backup-warnings.fires.yaml]
+      clears: [checks/fixtures/task-backup-warnings.clears.yaml]
+      unknown: [checks/fixtures/task-backup-warnings.unknown.yaml]

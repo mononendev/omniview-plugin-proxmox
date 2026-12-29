@@ -37,6 +37,8 @@ type BackupRun struct {
 	Guests map[string]GuestBackup
 	// Cut is true when the log was longer than was read.
 	Cut bool
+	// Warning is the first warning the log gives (its WARN: lines), "" for none.
+	Warning string
 }
 
 // GuestBackup is the result of one guest in a backup run.
@@ -50,6 +52,7 @@ var (
 	backupStartLine   = regexp.MustCompile(`^INFO: Starting Backup of VM (\d+) `)
 	backupFinishLine  = regexp.MustCompile(`^INFO: Finished Backup of VM (\d+) `)
 	backupFailedLine  = regexp.MustCompile(`^ERROR: Backup of VM (\d+) failed - (.*)$`)
+	backupWarnLine    = regexp.MustCompile(`^WARN: (.+)$`)
 	backupStorageArg  = regexp.MustCompile(`(?:^|\s)--storage[ =](\S+)`)
 	backupStorageText = regexp.MustCompile(`storage '([^']+)'`)
 	singleVMID        = regexp.MustCompile(`^\d+$`)
@@ -78,6 +81,8 @@ func parseBackupLog(run *BackupRun, lines []TaskLogLine) {
 		case backupFailedLine.MatchString(text):
 			m := backupFailedLine.FindStringSubmatch(text)
 			run.Guests[m[1]] = GuestBackup{Reason: m[2]}
+		case run.Warning == "" && backupWarnLine.MatchString(text):
+			run.Warning = backupWarnLine.FindStringSubmatch(text)[1]
 		}
 	}
 	if run.Job == "" {

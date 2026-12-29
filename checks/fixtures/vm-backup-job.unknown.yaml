@@ -16,9 +16,6 @@ types:
   - name: guestState
     kind: stringMap
     track: none
-  - name: onBoot
-    kind: bool
-    track: none
   - name: bootStart
     kind: stringMap
     track: none
@@ -58,7 +55,6 @@ subjects:
       template: 'false'
     lastBackup:
       result: none
-    onBoot: true
     replication:
       failing: 'false'
     snapshotTimes: {}

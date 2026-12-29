@@ -408,6 +408,13 @@ func (e *APIError) ownReason() bool {
 	return e.proxmoxBody && e.Reason != "" && e.Reason != http.StatusText(e.StatusCode)
 }
 
+// ProxmoxAnswered reports whether err is the answer of Proxmox VE's own handler (ownAnswer), not of a proxy, of
+// pveproxy for a node it could not reach, a timeout or a lost connection.
+func ProxmoxAnswered(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.ownAnswer()
+}
+
 // WriteNotRun reports whether err proves that Proxmox did not run a write: NotRun of its APIError, which the kind
 // of the write decides.
 func WriteNotRun(err error) bool {

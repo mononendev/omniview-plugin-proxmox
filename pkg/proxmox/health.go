@@ -178,6 +178,13 @@ func cached[T any](ctx context.Context, c *Client, key string, ttl time.Duration
 // cachedAfter is cached, and reads again a value that was read before after:
 // a read that cannot have seen what began then.
 func cachedAfter[T any](ctx context.Context, c *Client, key string, ttl time.Duration, after time.Time, read func(context.Context) (T, error)) (T, error) {
+	return cacheRead(ctx, c, key, ttl, after, true, read)
+}
+
+// cacheRead is cachedAfter; a failed read is kept for errorTTL at most when
+// keepErr, else not at all: the next caller, also one that waited for the
+// read, reads itself.
+func cacheRead[T any](ctx context.Context, c *Client, key string, ttl time.Duration, after time.Time, keepErr bool, read func(context.Context) (T, error)) (T, error) {
 	e := c.health.entry(key)
 	if err := e.acquire(ctx); err != nil {
 		var zero T
@@ -193,8 +200,9 @@ func cachedAfter[T any](ctx context.Context, c *Client, key string, ttl time.Dur
 		return e.value.(T), nil
 	}
 	value, err := read(ctx)
-	if err != nil && ctx.Err() != nil {
-		// A read that was called off says nothing of the cluster.
+	if err != nil && (ctx.Err() != nil || !keepErr) {
+		// A read that was called off says nothing of the cluster; a failure
+		// that is not kept leaves the entry as it was.
 		return value, err
 	}
 	e.at, e.value, e.err, e.ttl = now, value, err, ttl
@@ -208,25 +216,11 @@ func cachedAfter[T any](ctx context.Context, c *Client, key string, ttl time.Dur
 // what the facts of one kind read of the others, which their own sources read
 // every ten.
 // A failed read is not kept: the sources that share it each poll it again,
-// as they would alone.
+// as they would alone, also one that waited for it.
 func (c *Client) RecentClusterResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
-	key := "resources/" + string(typ)
-	all, err := cached(ctx, c, key, 9*time.Second, func(ctx context.Context) ([]ClusterResource, error) {
+	return cacheRead(ctx, c, "resources/"+string(typ), 9*time.Second, time.Time{}, false, func(ctx context.Context) ([]ClusterResource, error) {
 		return c.ClusterResources(ctx, typ)
 	})
-	if err != nil && ctx.Err() == nil {
-		// A read that holds the entry now writes it anew in any case.
-		e := c.health.entry(key)
-		select {
-		case e.lock <- struct{}{}:
-			if e.err != nil {
-				e.at = time.Time{}
-			}
-			e.release()
-		default:
-		}
-	}
-	return all, err
 }
 
 // Permissions are the privileges of the token by ACL path, as

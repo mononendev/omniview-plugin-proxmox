@@ -56,6 +56,26 @@ func TestChecks(t *testing.T) {
 	checktest.Run(t, manifestPacks(t), pluginDir)
 }
 
+// Every fact that the plugin derives is read by a check of its packs: a fact
+// that nothing reads is a read and a declaration for nothing.
+func TestEveryFactIsReadByACheck(t *testing.T) {
+	var packs strings.Builder
+	for _, name := range []string{"nodes", "storage", "guests", "tasks"} {
+		data, err := os.ReadFile(filepath.Join(pluginDir, "checks", name+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		packs.Write(data)
+	}
+	for _, typ := range []string{typeNode, typeStorage, typeVM, typeContainer, typeTask} {
+		for _, f := range factsOf(typ) {
+			if !strings.Contains(packs.String(), "self.facts."+f.Name) {
+				t.Errorf("%s: no check reads the fact %s", typ, f.Name)
+			}
+		}
+	}
+}
+
 // A fixture declares a type as the plugin's catalog does: the facts that the
 // plugin derives, of the kinds it derives them.
 func TestFixturesDeclareTheCatalogsFacts(t *testing.T) {

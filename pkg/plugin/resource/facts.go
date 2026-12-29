@@ -40,7 +40,6 @@ const (
 	factThinPool     = "thinPool"
 
 	factGuestState    = "guestState"
-	factOnBoot        = "onBoot"
 	factBootStart     = "bootStart"
 	factLockState     = "lockState"
 	factNotBackedUp   = "notBackedUp"
@@ -86,7 +85,6 @@ var (
 	}
 	guestFacts = []resourcev2.FactField{
 		field(factGuestState, resourcev2.FactKindStringMap, "status and lock (left out on a node that is not online), ha (the HA manager's state, empty when HA does not manage it) and template."),
-		field(factOnBoot, resourcev2.FactKindBool, "The guest's onboot option."),
 		field(factBootStart, resourcev2.FactKindStringMap, "What the start of the guests at its node's last boot did of it: result (failed, started, none, started-later; not-asked for a guest that is not stopped, not set to start at boot, a template or HA's), reason and since. A start at boot that stopped early failed for the guests it did not reach."),
 		field(factLockState, resourcev2.FactKindStringMap, "locked (false for a guest without a lock); of a locked guest running (a task that holds a lock of its kind runs), and lastEnd, when its last task ended, or noTask."),
 		field(factNotBackedUp, resourcev2.FactKindBool, "No enabled backup job includes the guest."),
@@ -97,7 +95,7 @@ var (
 	}
 	taskFacts = []resourcev2.FactField{
 		field(factTaskType, resourcev2.FactKindString, "The type of the task, such as vzdump for a backup."),
-		field(factBackupRun, resourcev2.FactKindStringMap, "Of a backup task (empty for another task): state (running, ok, failed, old: ended before the eight days that are read), attributed (its log names the guests that failed), superseded (a later run of the same job ended well), end, reason and storage."),
+		field(factBackupRun, resourcev2.FactKindStringMap, "Of a backup task (empty for another task): state (running, ok, failed, old: ended before the eight days that are read), attributed (its log names the guests that failed), superseded (a later run of the same job ended well), end, reason and storage; of a task that ended with warnings, warnings (how many) and warning (the first of its log)."),
 	}
 )
 
@@ -218,11 +216,20 @@ func deriveNodes(ctx context.Context, client *proxmox.Client, entries []proxmox.
 	online := len(c.onlineNodes())
 	// A node that is not back cannot be told before the cluster is: after a
 	// shutdown of the whole cluster, the last report of an LRM is hours old.
+	// The boot is on the node's clock, as the LRM's reports are; where the
+	// node's clock cannot be read, on the plugin's.
 	var clusterUp int64
 	now := client.Now().Unix()
 	for _, n := range heads {
-		if n.online() && n.Uptime > 0 && (clusterUp == 0 || now-n.Uptime < clusterUp) {
-			clusterUp = now - n.Uptime
+		if len(lrm) == 0 || !n.online() || n.Uptime <= 0 {
+			continue
+		}
+		boot, err := client.NodeBoot(ctx, n.Node, n.Uptime)
+		if err != nil {
+			boot = now - n.Uptime
+		}
+		if clusterUp == 0 || boot < clusterUp {
+			clusterUp = boot
 		}
 	}
 	answering, found := c.node(quorum.Local)
@@ -502,20 +509,17 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 		d[factSnapshots] = resourcev2.StringsFact(nil)
 		d.text(factSnapshotTimes, map[string]string{})
 	}
-	if hasDetail {
-		d[factOnBoot] = resourcev2.BoolFact(detail.OnBoot)
-		if h.Template != 1 && nodeOnline {
-			g := proxmox.GuestRef{ID: e.ID, Node: h.Node}
-			if list, ok := client.GuestSnapshotList(ctx, g, detail.Digest); ok {
-				slices.SortFunc(list, func(a, b proxmox.Snapshot) int { return cmp.Compare(a.Time, b.Time) })
-				names, times := []string{}, map[string]string{}
-				for _, s := range list[:min(len(list), resourcev2.MaxFactListItems)] {
-					names = append(names, s.Name)
-					times[s.Name] = unixText(s.Time)
-				}
-				d[factSnapshots] = resourcev2.StringsFact(names)
-				d.text(factSnapshotTimes, times)
+	if hasDetail && h.Template != 1 && nodeOnline {
+		g := proxmox.GuestRef{ID: e.ID, Node: h.Node}
+		if list, ok := client.GuestSnapshotList(ctx, g, detail.Digest); ok {
+			slices.SortFunc(list, func(a, b proxmox.Snapshot) int { return cmp.Compare(a.Time, b.Time) })
+			names, times := []string{}, map[string]string{}
+			for _, s := range list[:min(len(list), resourcev2.MaxFactListItems)] {
+				names = append(names, s.Name)
+				times[s.Name] = unixText(s.Time)
 			}
+			d[factSnapshots] = resourcev2.StringsFact(names)
+			d.text(factSnapshotTimes, times)
 		}
 	}
 	switch {
@@ -751,10 +755,17 @@ func deriveTasks(ctx context.Context, client *proxmox.Client, entries []proxmox.
 			for _, g := range run.Guests {
 				failedGuests = failedGuests || !g.OK
 			}
-			d.text(factBackupRun, map[string]string{
+			state := map[string]string{
 				"state": map[bool]string{true: "ok", false: "failed"}[run.OK], "attributed": boolText(failedGuests),
 				"superseded": boolText(superseded), "end": unixText(run.End), "reason": run.Status, "storage": run.Storage,
-			})
+			}
+			if n, ok := strings.CutPrefix(run.Status, "WARNINGS: "); ok {
+				state["warnings"] = n
+				if run.Warning != "" {
+					state["warning"] = run.Warning
+				}
+			}
+			d.text(factBackupRun, state)
 			if run.Storage != "" && (run.OK || blamesStorage(run.Status)) {
 				raw, err := withRefs(entries[i].Raw, func(ref *refs) { ref.Storage = &[]string{"storage/" + run.Node + "/" + run.Storage} })
 				if err != nil {

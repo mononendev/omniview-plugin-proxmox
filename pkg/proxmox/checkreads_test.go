@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -308,8 +309,8 @@ func TestABackupWithWarningsEndedWell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run := h.Runs[warned["upid"].(string)]; !run.OK {
-		t.Fatalf("a run with warnings failed: %+v", run)
+	if run := h.Runs[warned["upid"].(string)]; !run.OK || run.Warning != "fs-freeze timed out" {
+		t.Fatalf("a run with warnings failed, or its first warning is not there: %+v", run)
 	}
 	if superseded, known := h.Superseded(h.Runs[failed["upid"].(string)]); !superseded || !known {
 		t.Fatalf("superseded=%v known=%v", superseded, known)
@@ -669,6 +670,36 @@ func TestBootStartOnTheNodesClockAndDelay(t *testing.T) {
 				t.Fatalf("new boot: %d, %v; want %d", again, err, nodeNow+100)
 			}
 		})
+	}
+}
+
+// Two sources poll at once and the read of the first fails: the second, which
+// waited for it, reads itself instead of taking the failure.
+func TestASourceThatWaitedOnAFailedSharedReadReadsItself(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			time.Sleep(200 * time.Millisecond)
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer srv.Close()
+	c := clientOf(t, srv.URL)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Go(func() {
+			if i == 1 {
+				time.Sleep(50 * time.Millisecond)
+			}
+			_, errs[i] = c.RecentClusterResources(context.Background(), ResourceTypeNode)
+		})
+	}
+	wg.Wait()
+	if errs[0] == nil || errs[1] != nil || calls.Load() != 2 {
+		t.Fatalf("first %v, second %v, %d reads; want the second to read itself", errs[0], errs[1], calls.Load())
 	}
 }
 
