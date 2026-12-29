@@ -181,7 +181,7 @@ function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
           Couldn't refresh connections
         </Notice>
       ) : null}
-      {unread === undefined ? null : <Notice tone="warning" title="Why a cluster is not listed could not be read">{unread}</Notice>}
+      {unread === undefined || rows.length > 0 ? null : <Notice tone="warning" title="Why a cluster is not listed could not be read">{unread}</Notice>}
       {files.map((file) => (
         <FileNotice key={file.file} file={file} retry={refresh} />
       ))}

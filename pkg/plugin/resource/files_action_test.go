@@ -91,6 +91,14 @@ func TestARefusedSSHSectionIsToldBesideItsCluster(t *testing.T) {
 	}
 }
 
+func TestARefusedSSHSectionQuotesNoValueOfTheWrongType(t *testing.T) {
+	got := filesOf(t, goodCluster+"    ssh: {user: root, port: s3cr3t-value}\n")[0]
+	reason := got["ssh"].([]any)[0].(map[string]any)["reason"].(string)
+	if strings.Contains(reason, "s3cr3t") || !strings.Contains(reason, "ssh: line 6: a value of the wrong type") {
+		t.Fatalf("%q", reason)
+	}
+}
+
 func TestAClusterInTwoFilesFailsTheSecond(t *testing.T) {
 	got := filesOf(t, goodCluster, goodCluster)
 	if got[0]["state"] != "read" || got[1]["state"] != "failed" || !strings.Contains(got[1]["reason"].(string), "defined in both") {

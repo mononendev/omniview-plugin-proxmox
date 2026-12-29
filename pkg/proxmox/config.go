@@ -114,6 +114,9 @@ func LoadFile(path string) ([]Cluster, error) {
 		*c = cfg.Clusters[i].Cluster
 		if node := &cfg.Clusters[i].SSH; node.Kind != 0 {
 			section, err := sshsection.Decode(node)
+			if typeErr := (*yaml.TypeError)(nil); errors.As(err, &typeErr) {
+				err = fmt.Errorf("ssh: %w", yamlError(err))
+			}
 			if err != nil {
 				c.SSHInvalid = fmt.Sprintf("%s: clusters[%d]: %v", filepath.Base(path), i, err)
 			}
@@ -242,7 +245,7 @@ func (c Cluster) apiBase() (*url.URL, error) {
 	u, err := url.Parse(c.URL)
 	if err != nil {
 		// The error of the parser quotes the URL, which can hold a password.
-		return nil, errors.New("invalid url")
+		return nil, errors.New("invalid url; write it as https://pve.lan:8006")
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return nil, errors.New("url must use https")
