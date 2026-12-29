@@ -397,7 +397,7 @@ more.
 
 The backend supplies no presentation metadata: the UI defines the columns of every type.
 
-Each connection carries three labels for the connections page: `url`, `token_id` and `tls_verify`
+Each connection carries three labels for the Clusters page: `url`, `token_id` and `tls_verify`
 (`"true"`, or `"false"` when `insecure_skip_verify` is set). The token secret is never a label.
 
 ## Relationships
@@ -574,8 +574,9 @@ before Proxmox is asked.
 ## Summary page
 
 The plugin opens on **Summary**: of the only cluster, or of the one used last when there are several
-(Omniview's Home lists them when none was used yet). Opening Summary connects the cluster if it is
-not connected. **Clusters**, the first entry of the sidebar, leads to the [Clusters
+(Omniview's Home lists them when none was used yet). Opening Summary connects the cluster once. After
+a failed connection, or after you disconnect the cluster, Summary shows **Connect** and does not
+connect by itself. **Clusters**, the first entry of the sidebar, leads to the [Clusters
 page](#clusters-page). Summary is built from the same 10-second poll as the tables:
 
 - **Health**: what the plugin's checks found on the connection (see Checks), Ceph's health in one

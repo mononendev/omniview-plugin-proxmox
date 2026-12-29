@@ -18,24 +18,15 @@ export const OVERVIEW_PAGE = 'overview';
 
 const TITLE = 'Summary';
 const NO_SECTIONS: readonly DetailSection[] = [];
-/** What the page says when the plugin has no connection: the Clusters page says where they come from, and opens the settings. */
-const NO_CLUSTERS: readonly DetailSection[] = [
-  {
-    kind: 'list',
-    id: 'no-clusters',
-    title: NO_CONNECTIONS_TEXT,
-    placement: 'main',
-    rows: [{ id: 'no-clusters', title: { kind: 'text', text: 'Open Clusters' }, detail: 'No Proxmox VE cluster is configured, or the config files could not be read.', to: { page: CLUSTERS_PAGE } }],
-  },
-];
 const refreshNothing = (): Promise<void> => Promise.resolve();
 
 /**
  * The overview's one data hook: the connection's capacity, workload counts, per-node load, storage and busiest guests, all from the watched `/cluster/resources` types (refreshed as they are), its health as the plugin's
  * checks found it, plus `ceph status` on clusters where connecting found Ceph. Opening the page starts a connection that is stopped, once; one that failed, or that a person disconnected since, says so and offers Connect.
+ * A route that names a connection the plugin does not have any more reads, and starts, no other one in its place.
  */
 export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailPageViewV1 {
-  const connection = useChosenConnection(plugin, route.connection);
+  const connection = useChosenConnection(plugin, route.connection, 'none');
   const connectionID = connection.chosen?.id;
   const readiness = useConnectionReadiness({ pluginID: PLUGIN_ID, connectionID: connectionID ?? '', enabled: connectionID !== undefined });
   useStartOnOpen(connectionID, readiness.phase, readiness.connect);
@@ -56,9 +47,27 @@ export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailP
 
   let state: DetailState;
   let sections: readonly DetailSection[] = NO_SECTIONS;
-  if (connectionID === undefined) {
-    state = connection.pending ? { kind: 'loading' } : { kind: 'ready' };
-    if (!connection.pending) sections = NO_CLUSTERS;
+  if (connectionID === undefined && connection.pending) {
+    state = { kind: 'loading' };
+  } else if (connectionID === undefined) {
+    // The Clusters page lists the clusters there are, and opens the settings that say where they come from.
+    const [title, detail] =
+      route.connection === undefined
+        ? [NO_CONNECTIONS_TEXT, 'No Proxmox VE cluster is configured, or the config files could not be read.']
+        : ['Cluster not found', 'This cluster is not in the config files any more, or they could not be read.'];
+    state = { kind: 'ready' };
+    sections = [{ kind: 'list', id: 'no-cluster', title, placement: 'main', rows: [{ id: 'no-cluster', title: { kind: 'text', text: 'Open Clusters' }, detail, to: { page: CLUSTERS_PAGE } }] }];
+  } else if (readiness.phase === 'connecting' || readiness.phase === 'checking') {
+    state = { kind: 'ready' };
+    sections = [
+      {
+        kind: 'list',
+        id: 'connecting',
+        title: 'Connecting',
+        placement: 'main',
+        rows: [{ id: 'connecting', lead: { kind: 'status', label: 'Connecting', role: 'progress' }, title: { kind: 'text', text: `Connecting to ${connection.named ?? 'the cluster'}` } }],
+      },
+    ];
   } else if (!connected) {
     const name = connection.named ?? 'The connection';
     state = { kind: 'ready' };
@@ -68,11 +77,12 @@ export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailP
         id: 'not-connected',
         title: 'Not connected',
         placement: 'main',
-        action: { label: 'Connect', icon: 'plug', onSelect: () => void readiness.connect() },
+        // A press starts a login again that was refused, which `connect` does not.
+        action: { label: 'Connect', icon: 'plug', onSelect: () => void (readiness.retryByPress ?? readiness.connect)() },
         rows: [
           {
             id: 'not-connected',
-            lead: { kind: 'status', label: readiness.phase === 'connecting' || readiness.phase === 'checking' ? 'Connecting' : 'Disconnected', role: readiness.phase === 'connecting' || readiness.phase === 'checking' ? 'progress' : 'stopped' },
+            lead: { kind: 'status', label: 'Disconnected', role: 'stopped' },
             title: { kind: 'text', text: `${name} is not connected` },
             detail: readiness.message ?? "Connect to see the cluster's health, capacity and workloads.",
           },
