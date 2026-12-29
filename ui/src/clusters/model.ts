@@ -1,6 +1,6 @@
 import type { ConnectionV1 } from '@omniviewdev/runtime/ui/pages/v1';
 
-// The landing's connections as plain data: each connection with what its labels say of the cluster, what a person can search it by, how many are connected (the strip's counts) and the ones a search and a
+// The Clusters page's connections as plain data: each connection with what its labels say of the cluster, what a person can search it by, how many are connected (the strip's counts) and the ones a search and a
 // filter leave. Framework-free.
 
 /** What the card reads of the labels the backend puts on a connection: the API URL and whether the server's certificate is verified. */

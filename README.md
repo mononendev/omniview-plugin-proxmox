@@ -397,7 +397,7 @@ more.
 
 The backend supplies no presentation metadata: the UI defines the columns of every type.
 
-Each connection carries three labels for the connections page: `url`, `token_id` and `tls_verify`
+Each connection carries three labels for the Clusters page: `url`, `token_id` and `tls_verify`
 (`"true"`, or `"false"` when `insecure_skip_verify` is set). The token secret is never a label.
 
 ## Relationships
@@ -573,8 +573,11 @@ before Proxmox is asked.
 
 ## Summary page
 
-A connection opens on **Summary** (connection sidebar, above Topology), built from the same
-10-second poll as the tables:
+The plugin opens on **Summary**: of the only cluster, or of the one used last when there are several
+(Omniview's Home lists them when none was used yet). Opening Summary connects the cluster once. After
+a failed connection, or after you disconnect the cluster, Summary shows **Connect** and does not
+connect by itself. **Clusters**, the first entry of the sidebar, leads to the [Clusters
+page](#clusters-page). Summary is built from the same 10-second poll as the tables:
 
 - **Health**: what the plugin's checks found on the connection (see Checks), Ceph's health in one
   row ("Ceph: HEALTH_WARN, 2 warnings", muted checks left out) with a link to the Ceph Status page
@@ -590,9 +593,9 @@ A connection opens on **Summary** (connection sidebar, above Topology), built fr
 - **Nodes** (CPU, memory, guests running/total, uptime), **Storage** (fullest first), and the five
   running guests using the most CPU cores and the most memory. Rows open the resource drawer.
 
-## Connections page
+## Clusters page
 
-The plugin's landing page lists every configured cluster with its API URL under its name (where no
+The page lists every configured cluster with its API URL under its name (where no
 failure or description is to be said there), a warning when TLS verification is off, and Connect and
 Disconnect. A connected cluster also shows three figures: online nodes, running guests (VMs and
 containers, templates excluded) and memory use across online nodes. With no cluster configured it

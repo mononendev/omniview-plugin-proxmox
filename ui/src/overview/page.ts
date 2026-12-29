@@ -2,17 +2,18 @@ import type { OverviewPageV1, ContextV1, DetailPageViewV1, DetailSection, Detail
 import { useConnectionFindings, useConnectionReadiness, useResourceTypes } from '@omniviewdev/runtime/ui/v2';
 import { useMemo } from 'react';
 
-import { connectionFace, useChosenConnection } from '../connection/chosen';
+import { CLUSTERS_PAGE } from '../clusters/page';
+import { connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import { useClusterObjects } from '../data/useClusterObjects';
-import { useKindRows } from '../data/useKindRows';
+import { useKindRows, useStartOnOpen } from '../data/useKindRows';
 import { TILE } from '../plugin';
 import { summarizeCephStatus } from '../utils/cephStatus';
 import { analyzeCluster } from '../utils/clusterOverview';
 
 import { overviewSections } from './sections';
 
-/** The id of the page a connection opens: `home` of the contribution, and the first entry of the sidebar. */
+/** The id of the page the plugin and each of its connections open on: `home` of the contribution. */
 export const OVERVIEW_PAGE = 'overview';
 
 const TITLE = 'Summary';
@@ -21,12 +22,14 @@ const refreshNothing = (): Promise<void> => Promise.resolve();
 
 /**
  * The overview's one data hook: the connection's capacity, workload counts, per-node load, storage and busiest guests, all from the watched `/cluster/resources` types (refreshed as they are), its health as the plugin's
- * checks found it, plus `ceph status` on clusters where connecting found Ceph. A connection that is not connected says so and offers Connect: a page never starts a connection by being opened.
+ * checks found it, plus `ceph status` on clusters where connecting found Ceph. Opening the page starts a connection that is stopped, once; one that failed, or that a person disconnected since, says so and offers Connect.
+ * A route that names a connection the plugin does not have any more reads, and starts, no other one in its place.
  */
 export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailPageViewV1 {
-  const connection = useChosenConnection(plugin, route.connection);
+  const connection = useChosenConnection(plugin, route.connection, 'none');
   const connectionID = connection.chosen?.id;
   const readiness = useConnectionReadiness({ pluginID: PLUGIN_ID, connectionID: connectionID ?? '', enabled: connectionID !== undefined });
+  useStartOnOpen(connectionID, readiness.phase, readiness.connect);
   const connected = readiness.phase === 'connected';
   const reading = connected ? connectionID : undefined;
   const cluster = useClusterObjects(reading, { startOnce: false });
@@ -44,8 +47,27 @@ export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailP
 
   let state: DetailState;
   let sections: readonly DetailSection[] = NO_SECTIONS;
-  if (connectionID === undefined) {
-    state = connection.pending ? { kind: 'loading' } : { kind: 'failed', message: 'No connection to read.' };
+  if (connectionID === undefined && connection.pending) {
+    state = { kind: 'loading' };
+  } else if (connectionID === undefined) {
+    // The Clusters page lists the clusters there are, and opens the settings that say where they come from.
+    const [title, detail] =
+      route.connection === undefined
+        ? [NO_CONNECTIONS_TEXT, 'No Proxmox VE cluster is configured, or the config files could not be read.']
+        : ['Cluster not found', 'This cluster is not in the config files any more, or they could not be read.'];
+    state = { kind: 'ready' };
+    sections = [{ kind: 'list', id: 'no-cluster', title, placement: 'main', rows: [{ id: 'no-cluster', title: { kind: 'text', text: 'Open Clusters' }, detail, to: { page: CLUSTERS_PAGE } }] }];
+  } else if (readiness.phase === 'connecting' || readiness.phase === 'checking') {
+    state = { kind: 'ready' };
+    sections = [
+      {
+        kind: 'list',
+        id: 'connecting',
+        title: 'Connecting',
+        placement: 'main',
+        rows: [{ id: 'connecting', lead: { kind: 'status', label: 'Connecting', role: 'progress' }, title: { kind: 'text', text: `Connecting to ${connection.named ?? 'the cluster'}` } }],
+      },
+    ];
   } else if (!connected) {
     const name = connection.named ?? 'The connection';
     state = { kind: 'ready' };
@@ -55,11 +77,12 @@ export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailP
         id: 'not-connected',
         title: 'Not connected',
         placement: 'main',
-        action: { label: 'Connect', icon: 'plug', onSelect: () => void readiness.connect() },
+        // A press starts a login again that was refused, which `connect` does not.
+        action: { label: 'Connect', icon: 'plug', onSelect: () => void (readiness.retryByPress ?? readiness.connect)() },
         rows: [
           {
             id: 'not-connected',
-            lead: { kind: 'status', label: readiness.phase === 'connecting' || readiness.phase === 'checking' ? 'Connecting' : 'Disconnected', role: readiness.phase === 'connecting' || readiness.phase === 'checking' ? 'progress' : 'stopped' },
+            lead: { kind: 'status', label: 'Disconnected', role: 'stopped' },
             title: { kind: 'text', text: `${name} is not connected` },
             detail: readiness.message ?? "Connect to see the cluster's health, capacity and workloads.",
           },
