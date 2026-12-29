@@ -215,7 +215,7 @@ func (c *Client) Backups(ctx context.Context, nodes []string) (BackupHistory, er
 			if err != nil {
 				return BackupHistory{}, err
 			}
-			run = BackupRun{UPID: t.UPID, Node: e.node, ID: t.ID, End: t.EndTime, OK: t.Status == "OK", Status: t.Status,
+			run = BackupRun{UPID: t.UPID, Node: e.node, ID: t.ID, End: t.EndTime, OK: TaskSucceeded(t.Status), Status: t.Status,
 				Cut: len(lines) >= maxBackupLogLines}
 			parseBackupLog(&run, lines)
 			c.health.mu.Lock()

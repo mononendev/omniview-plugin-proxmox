@@ -32,7 +32,7 @@ type healthCache struct {
 	// it saw it online before.
 	offline map[string]offlineSight
 	// boots is the boot time of each node, kept while uptime agrees with it.
-	boots      map[string]int64
+	boots      map[string]nodeBoot
 	snapshots  map[string]snapshotRead
 	backupRuns map[string]BackupRun
 	// buckets bound the reads that a new client makes of everything once.
@@ -112,7 +112,9 @@ func (h *healthCache) take(kind string, perMinute int) bool {
 }
 
 type cacheEntry struct {
-	mu    sync.Mutex
+	// lock is held by the one read of the key; a caller whose context ends
+	// stops waiting for it.
+	lock  chan struct{}
 	at    time.Time
 	ttl   time.Duration
 	value any
@@ -149,11 +151,23 @@ func (h *healthCache) entry(key string) *cacheEntry {
 	}
 	e, ok := h.entries[key]
 	if !ok {
-		e = &cacheEntry{}
+		e = &cacheEntry{lock: make(chan struct{}, 1)}
 		h.entries[key] = e
 	}
 	return e
 }
+
+// acquire takes the entry's lock, or gives up when ctx ends.
+func (e *cacheEntry) acquire(ctx context.Context) error {
+	select {
+	case e.lock <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *cacheEntry) release() { <-e.lock }
 
 // cached returns the value of key, reading it when it is older than ttl. One
 // read of a key runs at a time: sources that poll at once share it.
@@ -165,8 +179,11 @@ func cached[T any](ctx context.Context, c *Client, key string, ttl time.Duration
 // a read that cannot have seen what began then.
 func cachedAfter[T any](ctx context.Context, c *Client, key string, ttl time.Duration, after time.Time, read func(context.Context) (T, error)) (T, error) {
 	e := c.health.entry(key)
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if err := e.acquire(ctx); err != nil {
+		var zero T
+		return zero, err
+	}
+	defer e.release()
 	now := c.health.clock()
 	if !e.at.IsZero() && now.Sub(e.at) < e.ttl && !e.at.Before(after) {
 		if e.err != nil {
@@ -190,10 +207,26 @@ func cachedAfter[T any](ctx context.Context, c *Client, key string, ttl time.Dur
 // RecentClusterResources is ClusterResources read at most every nine seconds:
 // what the facts of one kind read of the others, which their own sources read
 // every ten.
+// A failed read is not kept: the sources that share it each poll it again,
+// as they would alone.
 func (c *Client) RecentClusterResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
-	return cached(ctx, c, "resources/"+string(typ), 9*time.Second, func(ctx context.Context) ([]ClusterResource, error) {
+	key := "resources/" + string(typ)
+	all, err := cached(ctx, c, key, 9*time.Second, func(ctx context.Context) ([]ClusterResource, error) {
 		return c.ClusterResources(ctx, typ)
 	})
+	if err != nil && ctx.Err() == nil {
+		// A read that holds the entry now writes it anew in any case.
+		e := c.health.entry(key)
+		select {
+		case e.lock <- struct{}{}:
+			if e.err != nil {
+				e.at = time.Time{}
+			}
+			e.release()
+		default:
+		}
+	}
+	return all, err
 }
 
 // Permissions are the privileges of the token by ACL path, as
@@ -650,8 +683,10 @@ const maxBootLogLines = 5000
 func (c *Client) BootStartOf(ctx context.Context, node string, boot int64) (BootStart, error) {
 	key := "startall/" + node + "/" + strconv.FormatInt(boot, 10)
 	e := c.health.entry(key)
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	if err := e.acquire(ctx); err != nil {
+		return BootStart{}, err
+	}
+	defer e.release()
 	now := c.health.clock()
 	if !e.at.IsZero() && now.Sub(e.at) < e.ttl {
 		if e.err != nil {
@@ -677,22 +712,54 @@ func (c *Client) BootStartOf(ctx context.Context, node string, boot int64) (Boot
 }
 
 // The start at boot is a startall task that began between bootStartBefore
-// seconds before the boot time (the uptime is rounded) and bootStartWithin
-// seconds after it: pve-guests runs it as the node boots, before it waits
-// for quorum.
+// seconds before the boot time (the uptime is rounded and up to a poll old)
+// and bootStartWithin seconds plus the node's startall-onboot-delay after it:
+// pve-guests runs it once the node's services are up, and sleeps that delay
+// before it (pve-startall-delay, its ExecStartPre).
 const (
 	bootStartBefore = 120
-	bootStartWithin = 600
+	bootStartWithin = 1800
+	// maxOnbootDelay is the longest startall-onboot-delay that Proxmox VE
+	// takes: the delay of a node whose configuration the token cannot read.
+	maxOnbootDelay = 300
 )
 
+// onbootDelay is the startall-onboot-delay of the node, in seconds
+// (GET /nodes/{node}/config, Sys.Audit on /). A token without the right
+// gets the longest possible delay.
+func (c *Client) onbootDelay(ctx context.Context, node string) (int64, error) {
+	delay, err := cached(ctx, c, "onboot-delay/"+node, 10*time.Minute, func(ctx context.Context) (int64, error) {
+		// Proxmox VE gives the delay as a string ("7"), and leaves it out
+		// when it is not set.
+		var config struct {
+			Delay json.Number `json:"startall-onboot-delay"`
+		}
+		if err := c.get(ctx, "/nodes/"+url.PathEscape(node)+"/config", url.Values{"property": {"startall-onboot-delay"}}, &config); err != nil {
+			return 0, err
+		}
+		if config.Delay == "" {
+			return 0, nil
+		}
+		return config.Delay.Int64()
+	})
+	if IsForbidden(err) {
+		return maxOnbootDelay, nil
+	}
+	return delay, err
+}
+
 func (c *Client) readBootStart(ctx context.Context, node string, boot int64) (BootStart, error) {
-	// The boot time comes from the uptime, which is rounded. Proxmox VE gives
-	// the newest tasks first: the list is bounded to the minutes after the
-	// boot, so that a person's later Start all does not push the boot's own
-	// task out of it.
+	delay, err := c.onbootDelay(ctx, node)
+	if err != nil {
+		return BootStart{}, err
+	}
+	until := boot + bootStartWithin + delay
+	// Proxmox VE gives the newest tasks first: the list is bounded to the
+	// minutes after the boot, so that a person's later Start all does not
+	// push the boot's own task out of it.
 	tasks, err := c.nodeTasks(ctx, node, url.Values{
 		"typefilter": {"startall"}, "since": {strconv.FormatInt(boot-bootStartBefore, 10)},
-		"until": {strconv.FormatInt(boot+bootStartWithin, 10)}, "limit": {"50"}, "source": {"all"},
+		"until": {strconv.FormatInt(until, 10)}, "limit": {"50"}, "source": {"all"},
 	})
 	if err != nil {
 		return BootStart{}, err
@@ -703,17 +770,14 @@ func (c *Client) readBootStart(ctx context.Context, node string, boot int64) (Bo
 	var task *nodeTask
 	for i := range tasks {
 		t := &tasks[i]
-		if t.StartTime < boot-bootStartBefore || t.StartTime > boot+bootStartWithin {
+		if t.StartTime < boot-bootStartBefore || t.StartTime > until {
 			continue
 		}
 		if task == nil || t.StartTime < task.StartTime {
 			task = t
 		}
 	}
-	if task != nil && task.running() {
-		return BootStart{}, nil
-	}
-	if task == nil {
+	if task == nil || task.running() {
 		return BootStart{}, nil
 	}
 	lines, err := c.TaskLog(ctx, node, task.UPID, 0, maxBootLogLines)
@@ -823,22 +887,45 @@ func (c *Client) GuestLastTask(ctx context.Context, node, vmid string, after tim
 	})
 }
 
-// NodeBoot is the boot time of a node from its uptime. A later uptime that
-// agrees with it within two minutes keeps it, so that the time does not move
-// with the rounding of the uptime.
-func (c *Client) NodeBoot(node string, uptime int64) int64 {
-	now := c.health.clock().Unix()
-	boot := now - uptime
+// nodeBoot is a node's boot time on its own clock, and the same boot on the
+// client's clock, by which a later uptime is told to be of that boot.
+type nodeBoot struct {
+	local, boot int64
+}
+
+// NodeBoot is the boot time of a node on its own clock, which its task times
+// use: the node's time (GET /nodes/{node}/time, Sys.Audit on the node) less
+// its uptime. It is read once a boot: a later uptime that agrees with the
+// boot on the client's clock within two minutes keeps it, so that the time
+// does not move with the rounding of the uptime.
+func (c *Client) NodeBoot(ctx context.Context, node string, uptime int64) (int64, error) {
+	local := c.health.clock().Unix() - uptime
+	c.health.mu.Lock()
+	kept, ok := c.health.boots[node]
+	c.health.mu.Unlock()
+	if ok && kept.local-local < 120 && local-kept.local < 120 {
+		return kept.boot, nil
+	}
+	// The node's clock less the client's: sources that see a new boot at
+	// once share the read.
+	skew, err := cached(ctx, c, "clock-skew/"+node, time.Minute, func(ctx context.Context) (int64, error) {
+		t, err := c.NodeTime(ctx, node)
+		if err != nil {
+			return 0, err
+		}
+		return t.Now.Unix() - c.health.clock().Unix(), nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	boot := local + skew
 	c.health.mu.Lock()
 	defer c.health.mu.Unlock()
 	if c.health.boots == nil {
-		c.health.boots = map[string]int64{}
+		c.health.boots = map[string]nodeBoot{}
 	}
-	if kept, ok := c.health.boots[node]; ok && kept-boot < 120 && boot-kept < 120 {
-		return kept
-	}
-	c.health.boots[node] = boot
-	return boot
+	c.health.boots[node] = nodeBoot{local: local, boot: boot}
+	return boot, nil
 }
 
 // OfflineSince is when the client first saw the node not online, the zero time

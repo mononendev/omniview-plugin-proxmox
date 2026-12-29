@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -179,9 +180,26 @@ func noCephPVE(extra http.HandlerFunc) http.HandlerFunc {
 		case strings.HasSuffix(r.URL.Path, "/config"):
 			_, _ = w.Write([]byte(`{"data":{}}`))
 		default:
-			http.Error(w, "binary not installed: /usr/bin/ceph-mon", http.StatusInternalServerError)
+			proxmoxError(w, http.StatusInternalServerError, "binary not installed: /usr/bin/ceph-mon")
 		}
 	}
+}
+
+// proxmoxError answers as Proxmox VE does: its message in the status line,
+// beside a JSON body.
+func proxmoxError(w http.ResponseWriter, status int, message string) {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, message, status)
+		return
+	}
+	conn, buf, err := hijacker.Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(buf, "HTTP/1.1 %d %s\r\nContent-Type: application/json;charset=UTF-8\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"data\":null}", status, message)
+	_ = buf.Flush()
 }
 
 // startedProvider runs the provider against a fake cluster: one connection,

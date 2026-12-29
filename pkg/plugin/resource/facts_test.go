@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,6 +53,7 @@ func newRecordedPVE(t *testing.T, edit func(map[string]json.RawMessage)) (*recor
 	r.answers["/access/roles"] = json.RawMessage(`[{"roleid":"PVEAuditor","privs":"Datastore.Audit,Mapping.Audit,Pool.Audit,SDN.Audit,Sys.Audit,VM.Audit","special":1},{"roleid":"NoAccess","privs":"","special":1}]`)
 	r.answers["/cluster/backup"] = json.RawMessage(`[]`)
 	r.answers["/nodes/pve1/tasks?source=active"] = json.RawMessage(`[]`)
+	r.answers["/nodes/pve1/time"] = json.RawMessage(fmt.Sprintf(`{"time":%d,"localtime":%d,"timezone":"UTC"}`, recordedAt.Unix(), recordedAt.Unix()))
 	if edit != nil {
 		edit(r.answers)
 	}

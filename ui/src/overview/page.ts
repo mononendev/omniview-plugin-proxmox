@@ -20,8 +20,8 @@ const NO_SECTIONS: readonly DetailSection[] = [];
 const refreshNothing = (): Promise<void> => Promise.resolve();
 
 /**
- * The overview's one data hook: the connection's health, capacity, workload counts, per-node load, storage and busiest guests, all from the watched `/cluster/resources` types (refreshed as they are), plus `ceph status`
- * on clusters where connecting found Ceph. A connection that is not connected says so and offers Connect: a page never starts a connection by being opened.
+ * The overview's one data hook: the connection's capacity, workload counts, per-node load, storage and busiest guests, all from the watched `/cluster/resources` types (refreshed as they are), its health as the plugin's
+ * checks found it, plus `ceph status` on clusters where connecting found Ceph. A connection that is not connected says so and offers Connect: a page never starts a connection by being opened.
  */
 export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailPageViewV1 {
   const connection = useChosenConnection(plugin, route.connection);

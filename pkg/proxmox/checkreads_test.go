@@ -292,6 +292,30 @@ func TestStartedSinceCountsAStartWithWarnings(t *testing.T) {
 	}
 }
 
+// A backup run that ended with warnings backed up its guests: it is a run that
+// ended well, and a later one of its job supersedes a failed run.
+func TestABackupWithWarningsEndedWell(t *testing.T) {
+	end := testStart.Add(-time.Hour).Unix()
+	failed, warned := vzdumpTask("n1", 1, end-86400, "job errors"), vzdumpTask("n1", 2, end, "WARNINGS: 1")
+	job := "INFO: starting new backup job: vzdump --all 1 --storage nas"
+	_, c, k := fakeClient(t, map[string]any{
+		"/nodes/n1/tasks?typefilter=vzdump":                   []map[string]any{failed, warned},
+		"/nodes/n1/tasks/" + failed["upid"].(string) + "/log": logOf(job, "INFO: Starting Backup of VM 100 (qemu)", "ERROR: Backup of VM 100 failed - no space left"),
+		"/nodes/n1/tasks/" + warned["upid"].(string) + "/log": logOf(job, "INFO: Starting Backup of VM 100 (qemu)", "WARN: fs-freeze timed out", "INFO: Finished Backup of VM 100 (00:01:00)"),
+	})
+	setClock(c, k)
+	h, err := c.Backups(context.Background(), []string{"n1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run := h.Runs[warned["upid"].(string)]; !run.OK {
+		t.Fatalf("a run with warnings failed: %+v", run)
+	}
+	if superseded, known := h.Superseded(h.Runs[failed["upid"].(string)]); !superseded || !known {
+		t.Fatalf("superseded=%v known=%v", superseded, known)
+	}
+}
+
 // The plugin's own time of a node that is offline is exact only when it saw
 // the node online before; a node offline at its first sight went offline
 // earlier, so its time is only a bound.
@@ -578,5 +602,107 @@ func TestBootStartIsTheTaskOfTheBoot(t *testing.T) {
 	got, err = c.BootStartOf(context.Background(), "n1", boot)
 	if err != nil || got.Done {
 		t.Fatalf("a later Start all is taken for the start at boot: %+v, %v", got, err)
+	}
+}
+
+// The boot time is on the node's clock, which its task times use, whatever
+// the client's clock says; the start at boot may begin up to 30 minutes plus
+// the node's startall-onboot-delay after it, and a token that cannot read
+// that delay counts the longest one.
+func TestBootStartOnTheNodesClockAndDelay(t *testing.T) {
+	const uptime = 3 * 3600
+	skew := 47 * time.Minute // the node's clock runs ahead of the client's
+	nodeNow := testStart.Add(skew).Unix()
+	boot := nodeNow - uptime
+	task := func(start int64) map[string]any {
+		return map[string]any{"upid": fmt.Sprintf("UPID:n1:00000001:00000000:%08X:startall::root@pam:", start), "type": "startall",
+			"status": "OK", "starttime": start, "endtime": start + 30}
+	}
+	cases := []struct {
+		name   string
+		delay  any // nil: the token cannot read the node's configuration
+		start  int64
+		within bool
+	}{
+		{"without delay, late in the window", "0", boot + 1790, true},
+		{"without delay, after the window", "0", boot + 1810, false},
+		{"with delay", "250", boot + 1800 + 240, true},
+		{"after the window of the delay", "250", boot + 1800 + 260, false},
+		{"delay not readable: the longest", nil, boot + 1800 + 290, true},
+		{"after the longest delay", nil, boot + 1800 + 310, false},
+		{"before the boot by the age of the uptime", "0", boot - 60, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bootTask := task(tc.start)
+			answers := map[string]any{
+				"/nodes/n1/time":                                        map[string]any{"time": nodeNow, "localtime": nodeNow, "timezone": "UTC"},
+				"/nodes/n1/tasks?typefilter=startall":                   []map[string]any{bootTask},
+				"/nodes/n1/tasks/" + bootTask["upid"].(string) + "/log": logOf("Starting VM 100", "TASK OK"),
+			}
+			if tc.delay != nil {
+				answers["/nodes/n1/config"] = map[string]any{"startall-onboot-delay": tc.delay}
+			}
+			f, c, k := fakeClient(t, answers)
+			setClock(c, k)
+			got, err := c.NodeBoot(context.Background(), "n1", uptime)
+			if err != nil || got != boot {
+				t.Fatalf("boot %d, %v; want %d on the node's clock", got, err, boot)
+			}
+			start, err := c.BootStartOf(context.Background(), "n1", got)
+			if err != nil || start.Done != tc.within || start.Started["100"] != tc.within {
+				t.Fatalf("start at boot found=%v (%+v, %v), want %v", start.Done, start, err, tc.within)
+			}
+
+			// The same boot a poll later, with a rounded uptime: no new read
+			// of the node's clock, the same time.
+			k.add(10 * time.Second)
+			if again, err := c.NodeBoot(context.Background(), "n1", uptime+11); err != nil || again != boot || f.count("/nodes/n1/time") != 1 {
+				t.Fatalf("same boot: %d, %v, %d reads of the time", again, err, f.count("/nodes/n1/time"))
+			}
+			// A new boot is read on the node's clock again.
+			k.add(2 * time.Minute)
+			f.mu.Lock()
+			f.answers["/nodes/n1/time"] = map[string]any{"time": nodeNow + 130, "localtime": nodeNow + 130, "timezone": "UTC"}
+			f.mu.Unlock()
+			if again, err := c.NodeBoot(context.Background(), "n1", 30); err != nil || again != nodeNow+100 {
+				t.Fatalf("new boot: %d, %v; want %d", again, err, nodeNow+100)
+			}
+		})
+	}
+}
+
+// A failed shared read of /cluster/resources is not kept: the next source
+// that polls reads it again. A source that stops does not wait for a read that
+// another one holds.
+func TestASharedReadThatFailedIsNotKept(t *testing.T) {
+	f, c, k := fakeClient(t, map[string]any{})
+	setClock(c, k)
+	if _, err := c.RecentClusterResources(context.Background(), ResourceTypeNode); err == nil {
+		t.Fatal("a refused read succeeded")
+	}
+	f.mu.Lock()
+	f.answers["/cluster/resources?type=node"] = []map[string]any{{"id": "node/n1", "type": "node", "node": "n1", "status": "online"}}
+	f.mu.Unlock()
+	if all, err := c.RecentClusterResources(context.Background(), ResourceTypeNode); err != nil || len(all) != 1 {
+		t.Fatalf("the read after a failure: %v, %v", all, err)
+	}
+
+	e := c.health.entry("resources/vm")
+	if err := e.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer e.release()
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan error, 1)
+	go func() { _, err := c.RecentClusterResources(stopped, ResourceTypeVM); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a stopped source read")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stopped source waits for the lock")
 	}
 }

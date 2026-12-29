@@ -435,16 +435,20 @@ func (k *kind) ClassifyError(err error) error {
 			Message: invalidMessage(apiErr), Fields: invalidFields(apiErr),
 		}
 	case errors.As(err, &taskErr):
-		// Proxmox VE ran the task and says how it ended: the outcome is known.
-		// CONFLICT is a class that Omniview takes for an answer to the request
-		// (failed), where PROVIDER_ERROR would leave it unknown. What the task
-		// did before its error is not undone, and the words say so.
+		// Proxmox VE ran the task, and it ended with an error. A task that ran
+		// may have done a part of its work (a destroy, a migration, a clone, a
+		// rollback), and nothing tells how much: no class of a refusal, which
+		// Omniview takes for proof that nothing was written, ever stands for it.
+		// Omniview 0.37 has no class for "failed, may have done a part" of an
+		// action (PARTIAL_RESULT is read so only in a stream of events), so it
+		// says that the outcome is not known; the words say what Proxmox VE
+		// said and that what the task did stays.
 		what := "The Proxmox task"
 		if isWrite {
 			what = "The task to " + writeErr.what
 		}
 		return &resourcev2.ResourceOperationError{
-			Err: err, Code: "CONFLICT", Title: "Task failed",
+			Err: err, Code: "PROVIDER_ERROR", Title: "Task failed",
 			Message: what + " ended with an error: " + strings.TrimSuffix(strings.TrimSpace(taskErr.ExitStatus), ".") +
 				". What the task did before the error stays; read the object again before another try.",
 		}

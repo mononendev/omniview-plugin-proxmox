@@ -187,7 +187,11 @@ func bootFailure(ctx context.Context, client *proxmox.Client, g proxmox.GuestRef
 		if n.Node != g.Node || !n.online() {
 			continue
 		}
-		start, err := client.BootStartOf(ctx, n.Node, client.NodeBoot(n.Node, n.Uptime))
+		boot, err := client.NodeBoot(ctx, n.Node, n.Uptime)
+		if err != nil {
+			return ""
+		}
+		start, err := client.BootStartOf(ctx, n.Node, boot)
 		if err != nil || !start.Done {
 			return ""
 		}
@@ -303,9 +307,9 @@ func (k *kind) deleteGuestSnapshot(ctx context.Context, client *proxmox.Client, 
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}
-	// The snapshots of the guest are read again with its next list.
-	client.ExpireGuest(g.ID)
 	done, err := waitTask(ctx, client, g.Node, upid)
+	// The guest's configuration changed: its snapshots are read again.
+	client.ExpireGuest(g.ID)
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}

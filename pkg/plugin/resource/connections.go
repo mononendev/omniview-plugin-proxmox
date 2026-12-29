@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -139,6 +140,12 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 	}
 }
 
+// cephAbsent is how Proxmox VE says that a node has no Ceph: its packages are
+// not installed (`binary not installed: /usr/bin/ceph-mon`), or `pveceph init`
+// never ran (`pveceph configuration not initialized`, or no ceph.conf to
+// connect with).
+var cephAbsent = regexp.MustCompile(`binary not installed|not initialized|ceph\.conf|rados_connect failed - No such file or directory`)
+
 // probeCeph reports whether the connection offers the Ceph kinds: an online
 // node answers `ceph status`. A cluster without Ceph is not an error: it has
 // no Ceph kinds. A token that may not read Ceph cannot tell whether the
@@ -151,6 +158,14 @@ func probeCeph(ctx context.Context, client *proxmox.Client) (bool, error) {
 	case err == nil, proxmox.IsStatus(err, http.StatusForbidden):
 		return true, nil
 	case errors.As(err, &unavailable):
+		// Only a node that says Ceph is not installed or not set up says that
+		// the cluster has none. Monitors that are down, a timeout or another
+		// error is a Ceph that is lost: its kinds say so.
+		for _, nodeErr := range unavailable.Errs {
+			if !cephAbsent.MatchString(nodeErr.Error()) {
+				return true, nil
+			}
+		}
 		return false, nil
 	default:
 		return false, err

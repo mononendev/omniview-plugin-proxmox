@@ -471,7 +471,7 @@ func deriveGuests(ctx context.Context, client *proxmox.Client, guestType string,
 		detail, hasDetail := details[entries[i].ID]
 		backupStorage := r.derive(ctx, guestType, &entries[i], h, detail, hasDetail)
 		if backupStorage != "" {
-			raw, err := withBackupRef(entries[i].Raw, backupStorage)
+			raw, err := withRefs(entries[i].Raw, func(ref *refs) { ref.Backup = backupStorage })
 			if err != nil {
 				return err
 			}
@@ -650,7 +650,10 @@ func (r *guestReads) lockState(ctx context.Context, h guestHead, vmid string, se
 // made at created (0: not known).
 func (r *guestReads) bootStart(ctx context.Context, guestType string, node nodeHead, vmid string, created int64) (map[string]string, bool) {
 	client := r.c.client
-	boot := client.NodeBoot(node.Node, node.Uptime)
+	boot, err := client.NodeBoot(ctx, node.Node, node.Uptime)
+	if err != nil {
+		return nil, false
+	}
 	start, err := client.BootStartOf(ctx, node.Node, boot)
 	if err != nil || !start.Done {
 		return nil, false
@@ -704,22 +707,6 @@ var storageFailure = regexp.MustCompile(`(?i)no space left|not enough space|disk
 // that the guest failed, is not explained by a storage that is full now.
 func blamesStorage(reason string) bool { return storageFailure.MatchString(reason) }
 
-// withBackupRef adds the storage of the guest's last, failed backup to its references.
-func withBackupRef(raw json.RawMessage, storage string) (json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	var ref refs
-	if existing, ok := fields[refsField]; ok {
-		if err := json.Unmarshal(existing, &ref); err != nil {
-			return nil, err
-		}
-	}
-	ref.Backup = storage
-	return withField(raw, refsField, ref)
-}
-
 // deriveTasks sets the type of each task, and the facts of backup tasks and
 // the storage they wrote to.
 func deriveTasks(ctx context.Context, client *proxmox.Client, entries []proxmox.Entry) error {
@@ -760,13 +747,16 @@ func deriveTasks(ctx context.Context, client *proxmox.Client, entries []proxmox.
 		case end > 0 && end < window:
 			d.text(factBackupRun, map[string]string{"state": "old", "end": unixText(end)})
 		case ok && read && !run.Cut && supersededKnown:
-			failedGuests := slices.ContainsFunc(sortedKeys(run.Guests), func(id string) bool { return !run.Guests[id].OK })
+			failedGuests := false
+			for _, g := range run.Guests {
+				failedGuests = failedGuests || !g.OK
+			}
 			d.text(factBackupRun, map[string]string{
 				"state": map[bool]string{true: "ok", false: "failed"}[run.OK], "attributed": boolText(failedGuests),
 				"superseded": boolText(superseded), "end": unixText(run.End), "reason": run.Status, "storage": run.Storage,
 			})
 			if run.Storage != "" && (run.OK || blamesStorage(run.Status)) {
-				raw, err := withTaskStorage(entries[i].Raw, "storage/"+run.Node+"/"+run.Storage)
+				raw, err := withRefs(entries[i].Raw, func(ref *refs) { ref.Storage = &[]string{"storage/" + run.Node + "/" + run.Storage} })
 				if err != nil {
 					return err
 				}
@@ -828,17 +818,9 @@ func deriveFacts(ctx context.Context, client *proxmox.Client, entryType string, 
 	return nil
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// withTaskStorage adds the storage a backup task wrote to to its references.
-func withTaskStorage(raw json.RawMessage, storage string) (json.RawMessage, error) {
+// withRefs changes the references of an entry: a guest's storage of its last,
+// failed backup, or the storage a backup task wrote to.
+func withRefs(raw json.RawMessage, change func(*refs)) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
@@ -849,6 +831,6 @@ func withTaskStorage(raw json.RawMessage, storage string) (json.RawMessage, erro
 			return nil, err
 		}
 	}
-	ref.Storage = &[]string{storage}
+	change(&ref)
 	return withField(raw, refsField, ref)
 }

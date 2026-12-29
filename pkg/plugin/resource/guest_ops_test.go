@@ -329,8 +329,8 @@ func TestLifecycleActionPostsAndWaitsForTask(t *testing.T) {
 	f.exitStatus = "can't lock file '/var/lock/qemu-server/lock-100.conf' - got timeout"
 	_, err = act(vms, client, "stop", "qemu/100")
 	opErr := opError(t, vms, err)
-	// The task ended with an error: Omniview takes CONFLICT for a known failure, PROVIDER_ERROR for an unknown outcome.
-	if opErr.Code != "CONFLICT" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") || !strings.Contains(opErr.Message, "What the task did before the error stays") {
+	// The task ran and ended with an error: it may have done a part, so no class of a refusal.
+	if opErr.Code != "PROVIDER_ERROR" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") || !strings.Contains(opErr.Message, "What the task did before the error stays") {
 		t.Fatalf("unexpected error %+v", opErr)
 	}
 	if f.writes[1].path != "/nodes/pve2/qemu/100/status/stop" {
@@ -1010,5 +1010,28 @@ func TestSnapshotOfMissingGuestNamesTheGuest(t *testing.T) {
 	if opErr := opError(t, snaps, err); opErr.Code != "NOT_FOUND" || !strings.Contains(opErr.Message, "guest qemu/999 ") ||
 		!strings.Contains(opErr.Message, "qemu/999/pre") {
 		t.Fatalf("create: %+v", opErr)
+	}
+}
+
+// A task that ran may have done a part of its work: its failure is never told
+// with a class that Omniview 0.37 takes for proof that nothing was written
+// (refused.go: refused, refusedRun), nor with the SDK's proof, for any write.
+func TestATaskThatRanIsNeverARefusal(t *testing.T) {
+	refusals := map[string]bool{"FORBIDDEN": true, "PERMISSION_DENIED": true, "UNAUTHORIZED": true, "INVALID_INPUT": true,
+		"CONFLICT": true, "NOT_FOUND": true, "INVALID_REQUEST": true}
+	failed := &proxmox.TaskError{UPID: "UPID:pve1:1:2:3:qmdestroy:100:root@pam:", ExitStatus: "unable to remove disk: storage 'nas' is not online"}
+	for _, err := range []error{
+		failed,
+		&writeError{privilege: "VM.Allocate", what: "delete virtual machine qemu/100", err: failed},
+		&writeError{privilege: "VM.PowerMgmt", what: "start virtual machine qemu/100", err: failed},
+		&writeError{privilege: privSnapshot, what: "roll virtual machine qemu/100 back", err: failed},
+	} {
+		classified := vms.ClassifyError(err)
+		if code := resourcev2.ErrorCode(classified); refusals[code] || resourcev2.IsWriteRefused(writeOutcome(err)) {
+			t.Errorf("%v: told as a refusal (%s)", err, code)
+		}
+		if !strings.Contains(classified.Error(), "What the task did before the error stays") {
+			t.Errorf("%v: %v", err, classified)
+		}
 	}
 }

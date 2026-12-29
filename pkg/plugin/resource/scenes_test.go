@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -91,6 +92,7 @@ func newScene(nodes []sceneNode, storages []sceneStorage, guests []sceneGuest) *
 		a["/nodes/"+n.name+"/tasks?typefilter=vzstart"] = []any{}
 		a["/nodes/"+n.name+"/certificates/info"] = []any{}
 		a["/nodes/"+n.name+"/disks/zfs"] = []any{}
+		a["/nodes/"+n.name+"/time"] = map[string]any{"time": sceneNow.Unix(), "localtime": sceneNow.Unix(), "timezone": "UTC"}
 	}
 	if online*2 > len(nodes) {
 		quorate = 1
@@ -364,8 +366,8 @@ func judgeScene(t *testing.T, s *scene) judged {
 // quiet fails for every finding.
 func (j judged) quiet(t *testing.T) {
 	t.Helper()
-	for _, id := range sortedKeys(j) {
-		for _, c := range sortedKeys(j[id]) {
+	for _, id := range slices.Sorted(maps.Keys(j)) {
+		for _, c := range slices.Sorted(maps.Keys(j[id])) {
 			for _, r := range j[id][c] {
 				if r.Outcome == check.OutcomeFire {
 					t.Errorf("%s: %s fires: %s", id, c, r.Message)
@@ -1022,5 +1024,36 @@ func TestATokenThatMayNotReadCephConnects(t *testing.T) {
 	}, PageSize: 10})
 	if resourcev2.ErrorCode(err) != "FORBIDDEN" {
 		t.Fatalf("listing Ceph: %v", err)
+	}
+}
+
+// Only Ceph that is not installed or not set up is no Ceph: a Ceph whose
+// monitors do not answer at connect is lost, and its kinds say so.
+func TestALostCephIsNotNoCeph(t *testing.T) {
+	for _, c := range []struct {
+		said string
+		ceph bool
+	}{
+		{"binary not installed: /usr/bin/ceph-mon", false},
+		{"pveceph configuration not initialized", false},
+		{"got timeout", true},
+		{"rados_connect failed - Connection timed out", true},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/ceph/") {
+				proxmoxError(w, http.StatusInternalServerError, c.said)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"node/pve1","type":"node","node":"pve1","status":"online"}]}`))
+		}))
+		client, err := proxmox.NewClient(proxmox.Cluster{ID: "c", URL: srv.URL, TokenID: "root@pam!t", TokenSecret: "s"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := probeCeph(context.Background(), client)
+		srv.Close()
+		if err != nil || got != c.ceph {
+			t.Errorf("%q: ceph=%v err=%v, want %v", c.said, got, err, c.ceph)
+		}
 	}
 }
