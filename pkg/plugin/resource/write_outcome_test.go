@@ -246,6 +246,8 @@ func TestAPowerTaskThatFailedAndLeftTheGuestAsBeforeWasRefused(t *testing.T) {
 		k                                 *kind
 		id                                string
 		refused                           string
+		// changedDigest is the digest of the configuration after the task, when the task wrote it.
+		changedDigest string
 	}{
 		{name: "a start that left the VM stopped", action: "start", before: stoppedVM, after: stoppedVM, exit: missing, k: vms, id: "qemu/100",
 			refused: "Proxmox VE did not start web01 (qemu/100): " + missing + ". The virtual machine is as before."},
@@ -255,6 +257,10 @@ func TestAPowerTaskThatFailedAndLeftTheGuestAsBeforeWasRefused(t *testing.T) {
 		{name: "a start of a container that left it stopped", action: "start", before: `{"status":"stopped","ha":{"managed":0}}`,
 			after: `{"status":"stopped","ha":{"managed":0}}`, exit: "startup for container '200' failed", k: cts, id: "lxc/200",
 			refused: "Proxmox VE did not start ct (lxc/200): startup for container '200' failed. The container is as before."},
+		{name: "a start that applied pending changes before it failed", action: "start", before: stoppedVM, after: stoppedVM,
+			exit: "start failed: QEMU exited with code 1", k: vms, id: "qemu/100", changedDigest: "d2"},
+		{name: "a suspend that QEMU did not answer in time", action: "suspend", before: runningVM, after: runningVM,
+			exit: "VM 100 qmp command 'stop' failed - got timeout", k: vms, id: "qemu/100"},
 		{name: "a start that left the VM running", action: "start", before: stoppedVM, after: runningVM, exit: "post-start hookscript failed", k: vms, id: "qemu/100"},
 		{name: "a reboot that started a new process", action: "reboot", before: runningVM,
 			after: strings.Replace(runningVM, "2119194", "2119300", 1), exit: "start failed", k: vms, id: "qemu/100"},
@@ -274,6 +280,7 @@ func TestAPowerTaskThatFailedAndLeftTheGuestAsBeforeWasRefused(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f, client := newFakePVE(t)
 			f.exitStatus = c.exit
+			f.changedDigest = c.changedDigest
 			f.current = map[string]string{c.id: c.before}
 			f.currentAfter = map[string]string{c.id: c.after}
 			_, err := act(c.k, client, c.action, c.id)
@@ -330,6 +337,19 @@ func TestAValueProxmoxRefusedOfARunningVMSavedNothing(t *testing.T) {
 				t.Fatalf("not known: %+v", opErr)
 			}
 		})
+	}
+}
+
+// pve-container makes the volume of a new mount point before it writes the configuration, and leaves it behind when
+// another change then fails.
+func TestAFailedPendingChangeOfAStoppedContainerIsNotKnown(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.current = map[string]string{"lxc/200": `{"status":"stopped"}`}
+	f.writeCode, f.writeReason = http.StatusBadRequest, "Parameter verification failed."
+	f.writeRaw = `{"message":"Parameter verification failed.\n","errors":{"mp1":"unable to apply pending change mp1: storage 'x' does not exist\n"},"data":null}`
+	_, err := actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"memory": 2048, "digest": "d1"})
+	if opErr := opError(t, cts, err); resourcev2.IsWriteRefused(err) || !strings.Contains(opErr.Message, "may be saved") {
+		t.Fatalf("refused %v: %+v", resourcev2.IsWriteRefused(err), opErr)
 	}
 }
 

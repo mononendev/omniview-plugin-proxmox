@@ -280,14 +280,19 @@ func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[stri
 // configUnchanged reports whether the guest's configuration is the one of
 // digest after Proxmox's handler ended with answer, and nothing else of the
 // guest changed: a container that may run has its resources changed before
-// its configuration is written, and a VM's hotplug or pending change, which
-// fails with a 400 too, can unplug a device without writing it (and still
-// unplug it later). A read that fails proves nothing.
+// its configuration is written, one that is stopped gets the volume of a new
+// mount point before it, and a VM's hotplug or pending change, which fails
+// with a 400 too, can unplug a device without writing it (and still unplug
+// it later). A read that fails proves nothing.
 func (c *Client) configUnchanged(ctx context.Context, g GuestRef, digest string, answer *APIError) bool {
 	if _, current, err := c.GuestConfig(ctx, g); err != nil || current != digest {
 		return false
 	}
-	if strings.HasPrefix(g.ID, "lxc/") || answer.StatusCode == http.StatusBadRequest && !valueRefused(answer) {
+	container := strings.HasPrefix(g.ID, "lxc/")
+	if container && changeFailed(answer) {
+		return false
+	}
+	if container || answer.StatusCode == http.StatusBadRequest && !valueRefused(answer) {
 		state, err := c.GuestState(ctx, g)
 		return err == nil && state.Status == "stopped"
 	}
@@ -302,17 +307,19 @@ var appliedErrors = []string{"hotplug problem", "unable to apply pending change"
 // valueRefused says that a 400 is Proxmox's refusal of a value before it wrote anything: "Parameter verification
 // failed", with no word of a change it applied.
 func valueRefused(answer *APIError) bool {
-	if !strings.HasPrefix(answer.Reason, "Parameter verification failed") || len(answer.Errors) == 0 {
-		return false
-	}
+	return strings.HasPrefix(answer.Reason, "Parameter verification failed") && len(answer.Errors) > 0 && !changeFailed(answer)
+}
+
+// changeFailed says that a change failed while Proxmox applied it, after others of the same request may have been.
+func changeFailed(answer *APIError) bool {
 	for _, msg := range answer.Errors {
 		for _, applied := range appliedErrors {
 			if strings.Contains(msg, applied) {
-				return false
+				return true
 			}
 		}
 	}
-	return true
+	return false
 }
 
 // CreateGuest creates guest vmid of guestType (qemu or lxc) on node with
