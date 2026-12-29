@@ -1,0 +1,69 @@
+# The certificates of a node that is offline, or of a token without Sys.Audit on the node, are not read.
+types:
+- type: proxmox::v1::Node
+  displayName: Nodes
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: nodeState
+    kind: stringMap
+    track: none
+  - name: quorum
+    kind: stringMap
+    track: none
+  - name: memoryTotal
+    kind: number
+    track: none
+  - name: guestMemory
+    kind: number
+    track: none
+  - name: certificates
+    kind: strings
+    track: none
+  - name: certificateEnds
+    kind: stringMap
+    track: none
+  - name: zfsPools
+    kind: strings
+    track: none
+  - name: zfsHealth
+    kind: stringMap
+    track: none
+  - name: smartDisks
+    kind: strings
+    track: none
+  - name: smartHealth
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: node/pve1
+  type: proxmox::v1::Node
+  address:
+    id: node/pve1
+  facts:
+    nodeState:
+      maintenance: 'false'
+      status: online
+    quorum:
+      local: 'true'
+      quorate: 'true'
+    memoryTotal: 8324440064
+    guestMemory: 805306368
+    zfsPools:
+    - tank
+    zfsHealth:
+      tank: ONLINE
+expect:
+- subject: node/pve1
+  check: proxmox/node.certificate-expires
+  outcome: unknown
+  reason: missing

@@ -410,6 +410,8 @@ watched objects:
 | VirtualMachine, Container | `runs_on` | Node | the entry's `node` |
 | VirtualMachine, Container | `uses` | Storage | volumes in the guest config |
 | Storage | `runs_on` | Node | the entry's `node` |
+| Task (backup) | `uses` | Storage | the storage its log names |
+| VirtualMachine, Container | `proxmox.backs_up_to` | Storage | the storage its last, failed backup was written to |
 
 Proxmox names nodes and storage by bare name, so the plugin writes the target IDs into
 `omniview.node` (`node/pve1`) and `omniview.storage` (`["storage/pve1/local-lvm"]`) and the
@@ -431,6 +433,74 @@ In the UI:
 - **Related** (detail page): a guest's node and storage, a node's guests and storage, a storage
   entry's node and guests.
 - **Storage** column in the virtual machine and container tables.
+
+### Links to the Ceph plugin
+
+On a cluster with Ceph the records carry the keys of Omniview's link kinds, so that Omniview joins
+them to the records of the Ceph plugin's connection to the same Ceph, both ways (Related). The fsid
+is the one `ceph status` gave when the connection started; before that, and on a cluster without
+Ceph, no record has a key.
+
+| Record | Key | Value | Ceph plugin |
+| --- | --- | --- | --- |
+| CephCluster (Ceph Status) | holds `ceph.fsid` | the fsid | its connection and cluster hold it: the same cluster |
+| CephPool | holds `ceph.pool` | `<fsid>/<pool name>` | its pool holds it: the same pool |
+| Node | refers to `ceph.host` (`manages`) | `<fsid>/<node name>` | its CRUSH host of that name, which Ceph gives the node's host name |
+| Storage of type rbd | refers to `ceph.pool` (`backed_by`) | `<fsid>/<pool>` (`rbd` when storage.cfg names none) | its pool |
+
+The values are in the record's `keys` object, except the fsid, which the status holds. A storage of
+an external Ceph (`monhost` in storage.cfg) and a CephFS storage have no key, and the connection lists
+no `ceph.fsid`: a key that two records hold makes them one thing, and a Proxmox VE cluster, a node or
+a storage is not its Ceph. The storage configuration (`GET /storage`, `Datastore.Audit`) is read for
+it every 10 minutes on a cluster with an rbd storage.
+
+## Checks
+
+The plugin ships check packs (`checks/`) that Omniview 0.37 runs on every connection. Their
+findings show in Problems, on Home, as a mark on the rows of the plugin's lists, in the Findings
+section of its pages, and under Health on the connection's Summary.
+
+| Check | Finds | Severity |
+| --- | --- | --- |
+| `node.offline` | a node not online for 5 minutes, not in HA maintenance | error |
+| `node.no-quorum` | the node that answers has no quorum | error |
+| `node.memory-overcommitted` | guests given more memory than the node has, and 90 % used for 15 minutes | warning |
+| `node.certificate-expires` | a certificate of the node ends within 30 days | warning |
+| `zfs.pool-unhealthy` | a ZFS pool that is not ONLINE | error |
+| `disk.smart-failed` | a disk whose SMART check says FAILED | error |
+| `storage.nearly-full` | a storage 90 % full (a shared one told once) | warning |
+| `storage.not-active` | a storage enabled on a node and not active there | warning |
+| `storage.thin-metadata-full` | an LVM thin pool's metadata 80 % full | warning |
+| `vm.io-error` | a VM paused by a failed read or write of a disk | error |
+| `vm.` / `container.not-started-at-boot` | the start at the node's boot failed for it or stopped before it, and nobody started it since | error |
+| `vm.` / `container.locked` | a lock that no running task holds, 10 minutes after the guest's last task | warning |
+| `vm.` / `container.ha-error` | HA state error, fence or recovery | error |
+| `vm.` / `container.backup-failed` | the last backup of the guest failed | warning |
+| `vm.` / `container.replication-failed` | a replication job failed twice or more | warning |
+| `vm.` / `container.not-backed-up` | no enabled backup job includes the guest | info |
+| `vm.` / `container.old-snapshot` | a snapshot older than 30 days | info |
+| `task.backup-failed` | a backup job that failed before it reached a guest | warning |
+| `task.backup-warnings` | the newest run of a backup job ended with warnings, with the first of them | info |
+
+The numbers are parameters that you can change for a connection. A check that cannot read what it
+needs says that it cannot tell, and never that all is well: a token with fewer rights than
+`PVEAuditor` gives answers of "cannot tell". Info findings are notes: Omniview lists them apart and
+does not count them as problems.
+
+Three findings have a fix that runs an action of the plugin, after a preview and your confirmation:
+**Resume** a VM paused by an I/O error, **Start** a guest that did not start at boot (the preview
+says why the start at boot failed), and **Delete** an old snapshot. Each is held to what the preview
+showed: a guest that changed or was replaced since, or a snapshot taken again under its name, is
+refused and nothing is written. The other findings have steps to follow by hand.
+
+`disk.smart-failed` reads `GET /nodes/{node}/disks/list`, which runs `smartctl` on every disk of the
+node and can wake a disk that sleeps. The plugin reads it at most every six hours for a node, one
+node of the cluster at a time, none in the first ten minutes after it first connects to the cluster,
+and every node within about an hour of that; a reconnect reads nothing again. Turn the check off to
+never read it.
+
+`checks/README.md` says what each check reads and what it costs in requests, from when it counts,
+what causes what, and its limits.
 
 ## Operations
 
@@ -506,9 +576,10 @@ before Proxmox is asked.
 A connection opens on **Summary** (connection sidebar, above Topology), built from the same
 10-second poll as the tables:
 
-- **Health banner**: offline nodes, storage at 85 % full or more (red from 95 %), storage
-  unavailable on an online node, guests neither running nor stopped, failing Ceph health checks
-  (muted ones left out), and a failed last refresh. Green when there is nothing to report.
+- **Health**: what the plugin's checks found on the connection (see Checks), Ceph's health in one
+  row ("Ceph: HEALTH_WARN, 2 warnings", muted checks left out) with a link to the Ceph Status page
+  that lists its checks, and a failed last refresh. It says that nothing is wrong only when
+  the checks judged everything and found nothing; checks that could not judge a type are named.
 - **Capacity**: CPU and memory of online nodes (CPU weighted by core count), with the vCPUs and
   memory configured on running guests; storage summed over available storage, shared storage
   counted once (storages on the same disk or Ceph pool each count, as in Proxmox's datacenter
@@ -521,11 +592,11 @@ A connection opens on **Summary** (connection sidebar, above Topology), built fr
 
 ## Connections page
 
-The plugin's landing page lists every configured cluster with its URL, token ID and TLS
-verification (from the connection labels), a warning when TLS verification is off, and Connect and
-Disconnect. A connected cluster also shows a tile with online nodes, running VMs and running
-containers (templates excluded), plus CPU and memory use across online nodes (CPU weighted by
-core count). With no cluster configured it offers to open the plugin settings.
+The plugin's landing page lists every configured cluster with its API URL under its name (where no
+failure or description is to be said there), a warning when TLS verification is off, and Connect and
+Disconnect. A connected cluster also shows three figures: online nodes, running guests (VMs and
+containers, templates excluded) and memory use across online nodes. With no cluster configured it
+offers to open the plugin settings.
 
 ## Diagnostics
 

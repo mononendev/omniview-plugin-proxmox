@@ -1,0 +1,43 @@
+# The job could not begin: its storage was not active, and its log names no guest.
+types:
+- type: proxmox::v1::Task
+  displayName: Tasks
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: taskType
+    kind: string
+    track: none
+  - name: backupRun
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  type: proxmox::v1::Task
+  address:
+    id: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  facts:
+    taskType: vzdump
+    backupRun:
+      attributed: 'false'
+      end: '2026-12-28T19:40:42Z'
+      reason: 'could not activate storage ''pxc-gone'': unable to activate storage ''pxc-gone'' - directory is expected to be a mount point but
+        is not mounted: ''/mnt/pxc-gone'''
+      state: failed
+      storage: pxc-gone
+      superseded: 'false'
+expect:
+- subject: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  check: proxmox/task.backup-failed
+  outcome: fire
+  message: 'The backup job failed: could not activate storage ''pxc-gone'': unable to activate storage ''pxc-gone'' - directory is expected to
+    be a mount point but is not mounted: ''/mnt/pxc-gone''.'

@@ -84,12 +84,45 @@ func (c *Client) FindGuest(ctx context.Context, id string) (GuestRef, error) {
 // has none.
 type GuestState struct {
 	Status string `json:"status"`
-	Lock   string `json:"lock"`
+	// QMPStatus is QEMU's own status of a VM that runs: running, paused,
+	// io-error, suspended…; empty for a container.
+	QMPStatus string `json:"qmpstatus"`
+	Lock      string `json:"lock"`
+	// PID is the process of a guest that runs (QEMU's, or the container's init), and Uptime how long it has run,
+	// in seconds; both are left out or 0 for a guest that does not run. They are kept as Proxmox wrote them.
+	PID    json.RawMessage `json:"pid"`
+	Uptime json.RawMessage `json:"uptime"`
 	// HA is whether HA manages the guest, and the state of HA's manager for it (not the requested state).
 	HA struct {
 		Managed int    `json:"managed"`
 		State   string `json:"state"`
 	} `json:"ha"`
+}
+
+// SameRun reports whether after is the same run of the guest as s, read before: the same status, QEMU status and
+// process, an uptime that went on, and neither a lock nor HA, which can act on the guest later. A power action that
+// failed and left its guest so changed nothing of how it runs.
+func (s GuestState) SameRun(after GuestState) bool {
+	if s.Lock != "" || after.Lock != "" || s.HA.Managed != 0 || after.HA.Managed != 0 ||
+		s.Status == "" || s.Status != after.Status || s.QMPStatus != after.QMPStatus {
+		return false
+	}
+	pid, ok1 := rawNumber(s.PID)
+	afterPID, ok2 := rawNumber(after.PID)
+	up, ok3 := rawNumber(s.Uptime)
+	afterUp, ok4 := rawNumber(after.Uptime)
+	// A guest that is not stopped has a process; one whose process is not told cannot be compared.
+	return ok1 && ok2 && ok3 && ok4 && pid == afterPID && (pid == 0) == (s.Status == "stopped") && (pid == 0 || afterUp >= up)
+}
+
+// rawNumber reads a number Proxmox wrote as a number or a string, 0 when absent; ok is false for anything else.
+func rawNumber(raw json.RawMessage) (n float64, ok bool) {
+	text := strings.Trim(string(raw), `"`)
+	if text == "" || text == "null" {
+		return 0, true
+	}
+	n, err := strconv.ParseFloat(text, 64)
+	return n, err == nil
 }
 
 // Task is a task of a node's list.
@@ -238,27 +271,55 @@ func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[stri
 			// Compared before anything is written.
 			apiErr.NotRun = true
 		case apiErr.ownAnswer() && base != "":
-			apiErr.NotRun = c.configUnchanged(ctx, g, base, apiErr.StatusCode)
+			apiErr.NotRun = c.configUnchanged(ctx, g, base, apiErr)
 		}
 	}
 	return err
 }
 
 // configUnchanged reports whether the guest's configuration is the one of
-// digest after Proxmox's handler ended with status, and nothing else of the
+// digest after Proxmox's handler ended with answer, and nothing else of the
 // guest changed: a container that may run has its resources changed before
-// its configuration is written, and a running VM's hotplug, which fails with a
-// 400, can unplug a device without writing it (and still unplug it later). A
-// read that fails proves nothing.
-func (c *Client) configUnchanged(ctx context.Context, g GuestRef, digest string, status int) bool {
+// its configuration is written, one that is stopped gets the volume of a new
+// mount point before it, and a VM's hotplug or pending change, which fails
+// with a 400 too, can unplug a device without writing it (and still unplug
+// it later). A read that fails proves nothing.
+func (c *Client) configUnchanged(ctx context.Context, g GuestRef, digest string, answer *APIError) bool {
 	if _, current, err := c.GuestConfig(ctx, g); err != nil || current != digest {
 		return false
 	}
-	if strings.HasPrefix(g.ID, "lxc/") || status == http.StatusBadRequest {
+	container := strings.HasPrefix(g.ID, "lxc/")
+	if container && changeFailed(answer) {
+		return false
+	}
+	if container || answer.StatusCode == http.StatusBadRequest && !valueRefused(answer) {
 		state, err := c.GuestState(ctx, g)
 		return err == nil && state.Status == "stopped"
 	}
 	return true
+}
+
+// appliedErrors are the words of qemu-server (PVE 8 and 9) for a change it applied to a VM, in a 400 "Parameter
+// verification failed" too: "hotplug problem - …" and "error unplugging cpuN" of a running VM, "unable to apply
+// pending change …" of a stopped one, and pve-container's "unable to hotplug …".
+var appliedErrors = []string{"hotplug problem", "unable to apply pending change", "error unplugging", "unable to hotplug"}
+
+// valueRefused says that a 400 is Proxmox's refusal of a value before it wrote anything: "Parameter verification
+// failed", with no word of a change it applied.
+func valueRefused(answer *APIError) bool {
+	return strings.HasPrefix(answer.Reason, "Parameter verification failed") && len(answer.Errors) > 0 && !changeFailed(answer)
+}
+
+// changeFailed says that a change failed while Proxmox applied it, after others of the same request may have been.
+func changeFailed(answer *APIError) bool {
+	for _, msg := range answer.Errors {
+		for _, applied := range appliedErrors {
+			if strings.Contains(msg, applied) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // CreateGuest creates guest vmid of guestType (qemu or lxc) on node with

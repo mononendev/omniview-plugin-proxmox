@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -43,6 +44,9 @@ type Entry struct {
 	// It is empty when Proxmox reports nothing that does, or when that could
 	// not be read.
 	Incarnation string
+	// Derived holds the facts the plugin derived for the entry's checks; nil
+	// for none.
+	Derived *resourcev2.DerivedFacts
 }
 
 // ClusterResource is one /cluster/resources entry; Type routes it to a kind.
@@ -96,12 +100,15 @@ type Client struct {
 	ClusterID string
 	base      *url.URL
 	auth      string
+	// tokenID is the API token, user@realm!name.
+	tokenID string
 	// console holds the optional user login for console sessions, which
 	// PVE does not open for API tokens.
 	console consoleLogin
 	http    *http.Client
 	ceph    cephRoute
 	storage guestDetailCache
+	health  healthCache
 }
 
 // NewClient builds a client for cluster. The token secret lives only in the
@@ -139,6 +146,7 @@ func NewClient(c Cluster) (*Client, error) {
 		ClusterID: c.ID,
 		base:      base,
 		auth:      "PVEAPIToken=" + c.TokenID + "=" + c.TokenSecret,
+		tokenID:   c.TokenID,
 		console:   consoleLoginFor(c),
 		http:      &http.Client{Transport: transport, Timeout: requestTimeout},
 	}, nil
@@ -387,17 +395,27 @@ func (e *APIError) ownAnswer() bool {
 }
 
 // ConfigModified reports whether err is Proxmox's refusal of a configuration edit whose digest is not the one of the
-// configuration any more: it compares them before it writes anything.
+// configuration any more: it compares them before it writes anything. qemu-server says "checksum mismatch (file change
+// by other user?)", pve-container (PVE::Tools::assert_if_modified) "detected modified configuration - file changed by
+// other user? Try again.", in PVE 8 and 9.
 func ConfigModified(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Kind == ConfigWrite && apiErr.StatusCode == http.StatusInternalServerError &&
-		apiErr.ownReason() && strings.HasPrefix(apiErr.Reason, "detected modified configuration")
+		apiErr.ownReason() && (strings.HasPrefix(apiErr.Reason, "detected modified configuration") ||
+		strings.HasPrefix(apiErr.Reason, "checksum mismatch"))
 }
 
 // ownReason says that the status line holds Proxmox's own message, which it puts there with a JSON body, and not a
 // proxy's word for the status.
 func (e *APIError) ownReason() bool {
 	return e.proxmoxBody && e.Reason != "" && e.Reason != http.StatusText(e.StatusCode)
+}
+
+// ProxmoxAnswered reports whether err is the answer of Proxmox VE's own handler (ownAnswer), not of a proxy, of
+// pveproxy for a node it could not reach, a timeout or a lost connection.
+func ProxmoxAnswered(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.ownAnswer()
 }
 
 // WriteNotRun reports whether err proves that Proxmox did not run a write: NotRun of its APIError, which the kind

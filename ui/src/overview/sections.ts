@@ -1,42 +1,34 @@
 import type { StatItem } from '@omniviewdev/kit';
-import type { DetailListRow, DetailSection } from '@omniviewdev/runtime/ui/pages/v1';
+import type { DetailSection } from '@omniviewdev/runtime/ui/pages/v1';
 
 import { objectRef } from '../kinds/sections';
 import { none, RATIO_COLUMN_WIDTH, ratioCell, statusCell, USAGE_THRESHOLDS } from '../kinds/cells';
 import { RESOURCE_KEYS } from '../constants';
+import type { ConnectionFindingsV1 } from '@omniviewdev/runtime/ui/v2';
 import { type CephStatusSummary } from '../utils/cephStatus';
-import type { ClusterOverview, GuestBreakdown, GuestLoad, Issue } from '../utils/clusterOverview';
+import { attentionSection } from './attention';
+import type { ClusterOverview, GuestBreakdown, GuestLoad } from '../utils/clusterOverview';
 import type { Capacity } from '../utils/clusterSummary';
 import { formatBytes, formatDuration, formatPercent, statusRole } from '../utils/format';
 
 // The sections of a connection's overview (its `home`): what the old Summary page showed, as the host's typed sections. Everything comes from the four watched `/cluster/resources` types, plus `ceph status`
 // on clusters where connecting found Ceph.
 
-export const capacityText = ({ used, total }: Capacity): string => `${formatBytes(used)} of ${formatBytes(total)}`;
+/** `1.0 GiB of 4.0 GiB`; `— of —` for a capacity that is not known. */
+export const capacityText = (capacity: Capacity | undefined): string => (capacity === undefined ? '— of —' : `${formatBytes(capacity.used)} of ${formatBytes(capacity.total)}`);
 
 const CEPH_THRESHOLDS = [
   { at: 0.75, tone: 'warning' },
   { at: 0.85, tone: 'error' },
 ] as const;
 
-const fractionOf = ({ used, total }: Capacity): number | undefined => (total > 0 ? used / total : undefined);
+const fractionOf = (capacity: Capacity | undefined): number | undefined => (capacity !== undefined && capacity.total > 0 ? capacity.used / capacity.total : undefined);
 
 function toneOf(fraction: number | undefined, thresholds: readonly { readonly at: number; readonly tone: string }[]): StatItem['tone'] {
   if (fraction === undefined) return undefined;
   const hit = [...thresholds].reverse().find((threshold) => fraction >= threshold.at);
   return hit === undefined ? undefined : (hit.tone as StatItem['tone']);
 }
-
-/** The words under a connection's figures: what is wrong, or that nothing is. */
-export function issueRows(issues: readonly Issue[]): readonly DetailListRow[] {
-  return issues.map((issue, index) => ({
-    id: `${index}:${issue.message}`,
-    lead: { kind: 'status', label: issue.severity === 'danger' ? 'Error' : 'Warning', role: issue.severity === 'danger' ? 'error' : 'attention' },
-    title: { kind: 'text', text: issue.message },
-  }));
-}
-
-export const ALL_WELL = 'All nodes online, all storage available and under 85% full, every guest running or stopped.';
 
 function guestParts(guests: GuestBreakdown): string {
   const parts = [`${guests.stopped} stopped`];
@@ -63,7 +55,7 @@ export function capacityStats(overview: ClusterOverview, ceph: CephStatusSummary
     {
       label: 'CPU',
       value: summary.cpu === undefined ? null : formatPercent(summary.cpu),
-      note: `${summary.cores.used.toFixed(1)} of ${summary.cores.total} cores busy · ${allocated.vcpus} vCPUs on running guests${summary.cores.total > 0 ? ` (${(allocated.vcpus / summary.cores.total).toFixed(1)}× cores)` : ''}`,
+      note: `${summary.cores === undefined ? '— of —' : `${summary.cores.used.toFixed(1)} of ${summary.cores.total}`} cores busy · ${allocated.vcpus} vCPUs on running guests${summary.cores !== undefined && summary.cores.total > 0 ? ` (${(allocated.vcpus / summary.cores.total).toFixed(1)}× cores)` : ''}`,
       tone: toneOf(summary.cpu, USAGE_THRESHOLDS),
     },
     {
@@ -75,7 +67,7 @@ export function capacityStats(overview: ClusterOverview, ceph: CephStatusSummary
     {
       label: 'Storage',
       value: storageFraction === undefined ? null : formatPercent(storageFraction),
-      note: `${capacityText(storage)} · ${overview.storageEntries.filter((entry) => entry.available).length} available storages, shared ones counted once`,
+      note: `${capacityText(storage)} · ${storage === undefined ? '—' : overview.storageEntries.filter((entry) => entry.available).length} available storages, shared ones counted once`,
       tone: toneOf(storageFraction, USAGE_THRESHOLDS),
     },
   ];
@@ -132,7 +124,7 @@ function sectionsOf(overview: ClusterOverview): readonly DetailSection[] {
         { id: 'cpu', header: 'CPU', width: RATIO_COLUMN_WIDTH, cell: (node: ClusterOverview['nodes'][number]) => ratioCell(node.cpu, `${node.name} CPU`, USAGE_THRESHOLDS) },
         { id: 'memory', header: 'Memory', width: RATIO_COLUMN_WIDTH, cell: (node: ClusterOverview['nodes'][number]) => ratioCell(node.online && node.memory.total > 0 ? node.memory.used / node.memory.total : undefined, `${node.name} memory`, USAGE_THRESHOLDS) },
         { id: 'guests', header: 'Guests', width: 80, align: 'end', cell: (node: ClusterOverview['nodes'][number]) => ({ kind: 'text', text: `${node.guests.running}/${node.guests.total}` }) },
-        { id: 'uptime', header: 'Uptime', width: 96, align: 'end', cell: (node: ClusterOverview['nodes'][number]) => (node.online ? { kind: 'text', text: formatDuration(node.uptime) } : none()) },
+        { id: 'uptime', header: 'Uptime', width: 96, align: 'end', cell: (node: ClusterOverview['nodes'][number]) => (node.uptime === undefined ? none() : { kind: 'text', text: formatDuration(node.uptime) }) },
       ],
       rows: nodes,
     },
@@ -158,21 +150,9 @@ function sectionsOf(overview: ClusterOverview): readonly DetailSection[] {
 }
 
 /** The Overview of a connection: what needs attention, the capacity and workload figures, then its nodes, storage and busiest guests. */
-export function overviewSections(overview: ClusterOverview, ceph: CephStatusSummary | undefined, stale: boolean): readonly DetailSection[] {
-  const issues: Issue[] = [
-    ...(stale ? [{ severity: 'warning' as const, message: 'The last refresh failed; figures may be stale' }] : []),
-    ...overview.issues,
-    ...(ceph?.health.checks ?? []).filter((check) => !check.muted).map((check): Issue => ({ severity: check.severity === 'HEALTH_ERR' ? 'danger' : 'warning', message: `Ceph: ${check.summary}` })),
-  ];
+export function overviewSections(overview: ClusterOverview, ceph: CephStatusSummary | undefined, stale: boolean, found: ConnectionFindingsV1): readonly DetailSection[] {
   return [
-    {
-      kind: 'list',
-      id: 'attention',
-      title: issues.length === 0 ? 'Health' : 'Needs attention',
-      ...(issues.length === 0 ? {} : { count: issues.length }),
-      placement: 'main',
-      rows: issues.length === 0 ? [{ id: 'well', lead: { kind: 'status', label: 'Healthy', role: 'healthy' }, title: { kind: 'text', text: ALL_WELL } }] : issueRows(issues),
-    },
+    attentionSection(found, ceph, stale, overview.rightsMissing),
     { kind: 'stats', id: 'capacity', title: 'Capacity', placement: 'main', items: capacityStats(overview, ceph) },
     { kind: 'stats', id: 'workload', title: 'Workload', placement: 'main', items: workloadStats(overview) },
     ...sectionsOf(overview),

@@ -1,0 +1,42 @@
+# A storage that is not active reports no usage.
+types:
+- type: proxmox::v1::Storage
+  displayName: Storage
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: storageState
+    kind: stringMap
+    track: none
+  - name: usedPercent
+    kind: number
+    track: none
+  - name: thinPool
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: storage/pve1/pxc-gone
+  type: proxmox::v1::Storage
+  address:
+    id: storage/pve1/pxc-gone
+  facts:
+    storageState:
+      reports: 'true'
+      shared: 'false'
+      status: inactive
+      type: dir
+    thinPool: {}
+expect:
+- subject: storage/pve1/pxc-gone
+  check: proxmox/storage.nearly-full
+  outcome: unknown
+  reason: missing

@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,8 @@ type fakePVE struct {
 	// current answers status/current of a guest ("lxc/200") with its data; a guest without one is in the state
 	// /cluster/resources lists.
 	current map[string]string
+	// currentAfter, when it has the guest, answers its status/current once a write was sent.
+	currentAfter map[string]string
 	// writeReason, when set, is the reason phrase of the status line of a write's answer, where Proxmox puts its
 	// error message.
 	writeReason string
@@ -85,7 +88,10 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/status/current"):
 		parts := strings.Split(path, "/")
 		guest := parts[3] + "/" + parts[4]
-		data, ok := f.current[guest]
+		data, ok := f.currentAfter[guest]
+		if !ok || len(f.writes) == 0 {
+			data, ok = f.current[guest]
+		}
 		if !ok {
 			data = map[string]string{"qemu/100": `{"status":"running"}`, "lxc/200": `{"status":"stopped"}`}[guest]
 		}
@@ -232,12 +238,12 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 			actions: "ssh-state,ssh-check-host-key,ssh-trust-host-key,live,broker-retry,host-processes,host-services,host-sockets,host-drives",
 		},
 		typeVM: {
-			writes: guestWrites, watched: true, dangerous: []string{"stop", "guest-exec"},
-			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config,update-config,live,host-view,broker-retry",
+			writes: guestWrites, watched: true, dangerous: []string{"stop", "guest-exec", "delete-snapshot"},
+			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,delete-snapshot,config,update-config,live,host-view,broker-retry",
 		},
 		typeContainer: {
-			writes: guestWrites, watched: true, dangerous: []string{"stop"},
-			actions: "start,shutdown,reboot,stop,migrate,clone,config,update-config,live,host-view,broker-retry",
+			writes: guestWrites, watched: true, dangerous: []string{"stop", "delete-snapshot"},
+			actions: "start,shutdown,reboot,stop,migrate,clone,delete-snapshot,config,update-config,live,host-view,broker-retry",
 		},
 		typeSnapshot: {
 			writes:    []resourcev2.Operation{resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete},
@@ -247,7 +253,7 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 	allWrites := []resourcev2.Operation{
 		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
 	}
-	hidden := []string{"config", "pending", "update-config", "ssh-state", "ssh-check-host-key", "ssh-trust-host-key", "live", "broker-retry", "host-processes", "host-services", "host-sockets", "host-drives", "host-view"}
+	hidden := []string{"delete-snapshot", "config", "pending", "update-config", "ssh-state", "ssh-check-host-key", "ssh-trust-host-key", "live", "broker-retry", "host-processes", "host-services", "host-sockets", "host-drives", "host-view"}
 	for _, k := range append(append([]*kind{}, staticKinds...), cephKinds...) {
 		exp, ok := want[k.typ]
 		if !ok {
@@ -329,7 +335,8 @@ func TestLifecycleActionPostsAndWaitsForTask(t *testing.T) {
 	f.exitStatus = "can't lock file '/var/lock/qemu-server/lock-100.conf' - got timeout"
 	_, err = act(vms, client, "stop", "qemu/100")
 	opErr := opError(t, vms, err)
-	if opErr.Code != "PROVIDER_ERROR" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") {
+	// The task ran and ended with an error: it may have done a part, so no class of a refusal.
+	if opErr.Code != "PROVIDER_ERROR" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") || !strings.Contains(opErr.Message, "What the task did before the error stays") {
 		t.Fatalf("unexpected error %+v", opErr)
 	}
 	if f.writes[1].path != "/nodes/pve2/qemu/100/status/stop" {
@@ -455,11 +462,13 @@ func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 	snaps := snapshotKind()
 	for _, c := range []struct {
 		name, reason, raw, exit string
-		code                    int
-		write                   func(*proxmox.Client) error
-		refused                 bool
-		k                       *kind
-		message                 string
+		// current is the VM's status/current, stopped when empty.
+		current string
+		code    int
+		write   func(*proxmox.Client) error
+		refused bool
+		k       *kind
+		message string
 	}{
 		// The answers of the sandbox node (PVE 9.3) and of qemu-server's source.
 		{name: "delete of a container started meanwhile", code: 500, reason: "unable to destroy CT 200 - container is running", k: cts, refused: true,
@@ -471,8 +480,9 @@ func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 		{name: "start of a container whose configuration is gone", code: 500, reason: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist", k: cts, refused: true,
 			message: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist",
 			write:   func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
-		// Proxmox answers a write to a locked guest with a task, which fails: a task that ran is no proof.
-		{name: "start of a locked VM", exit: "VM is locked (backup)", k: vms, message: "VM is locked (backup)",
+		// Proxmox answers a write to a locked guest with a task, which fails: a task that ran is no proof, nor is a
+		// guest that holds a lock before and after it.
+		{name: "start of a locked VM", exit: "VM is locked (backup)", current: `{"status":"stopped","lock":"backup"}`, k: vms, message: "VM is locked (backup)",
 			write: func(c *proxmox.Client) error { _, err := act(vms, c, "start", "qemu/100"); return err }},
 		{name: "delete of a snapshot that is gone", exit: "snapshot 'pre' does not exist", k: snaps, message: "snapshot 'pre' does not exist",
 			write: func(c *proxmox.Client) error { _, err := mutate(snaps, c, "delete", "qemu/100/pre", nil); return err }},
@@ -503,7 +513,7 @@ func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f, client := newFakePVE(t)
-			f.current = map[string]string{"qemu/100": `{"status":"stopped"}`}
+			f.current = map[string]string{"qemu/100": cmp.Or(c.current, `{"status":"stopped"}`)}
 			if c.code != 0 {
 				f.writeCode, f.writeReason, f.writeRaw = c.code, c.reason, c.raw
 			} else {
@@ -594,7 +604,7 @@ func TestWriteErrorsAreClassified(t *testing.T) {
 	_, err = actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"cores": 0})
 	opErr = opError(t, cts, err)
 	wantFields := map[string]string{"/cores": "value must have a minimum value of 1", "/memory": "invalid format"}
-	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request)" ||
+	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request). Nothing was saved." ||
 		len(opErr.Fields) != 2 || opErr.Fields["/cores"] != wantFields["/cores"] || opErr.Fields["/memory"] != wantFields["/memory"] {
 		t.Fatalf("update 400: %+v", opErr)
 	}
@@ -886,7 +896,7 @@ func TestSnapshotListSkipsTemplatesAndUnknownGuests(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("list %+v %v", entries, err)
 	}
-	if strings.Join(paths, ",") != "/api2/json/cluster/resources,/api2/json/nodes/pve1/lxc/200/snapshot" {
+	if strings.Join(paths, ",") != "/api2/json/cluster/resources,/api2/json/nodes/pve1/lxc/200/config,/api2/json/nodes/pve1/lxc/200/snapshot" {
 		t.Fatalf("read %v", paths)
 	}
 }
@@ -1009,5 +1019,28 @@ func TestSnapshotOfMissingGuestNamesTheGuest(t *testing.T) {
 	if opErr := opError(t, snaps, err); opErr.Code != "NOT_FOUND" || !strings.Contains(opErr.Message, "guest qemu/999 ") ||
 		!strings.Contains(opErr.Message, "qemu/999/pre") {
 		t.Fatalf("create: %+v", opErr)
+	}
+}
+
+// A task that ran may have done a part of its work: its failure is never told
+// with a class that Omniview 0.37 takes for proof that nothing was written
+// (refused.go: refused, refusedRun), nor with the SDK's proof, for any write.
+func TestATaskThatRanIsNeverARefusal(t *testing.T) {
+	refusals := map[string]bool{"FORBIDDEN": true, "PERMISSION_DENIED": true, "UNAUTHORIZED": true, "INVALID_INPUT": true,
+		"CONFLICT": true, "NOT_FOUND": true, "INVALID_REQUEST": true}
+	failed := &proxmox.TaskError{UPID: "UPID:pve1:1:2:3:qmdestroy:100:root@pam:", ExitStatus: "unable to remove disk: storage 'nas' is not online"}
+	for _, err := range []error{
+		failed,
+		&writeError{privilege: "VM.Allocate", what: "delete virtual machine qemu/100", err: failed},
+		&writeError{privilege: "VM.PowerMgmt", what: "start virtual machine qemu/100", err: failed},
+		&writeError{privilege: privSnapshot, what: "roll virtual machine qemu/100 back", err: failed},
+	} {
+		classified := vms.ClassifyError(err)
+		if code := resourcev2.ErrorCode(classified); refusals[code] || resourcev2.IsWriteRefused(writeOutcome(err)) {
+			t.Errorf("%v: told as a refusal (%s)", err, code)
+		}
+		if !strings.Contains(classified.Error(), "What the task did before the error stays") {
+			t.Errorf("%v: %v", err, classified)
+		}
 	}
 }

@@ -231,3 +231,136 @@ func TestDeleteRefusesAGuestThatHAIsAskedToStart(t *testing.T) {
 		})
 	}
 }
+
+// A power task that failed and left its guest running, stopped or paused as it was is Proxmox's refusal, with its
+// reason; any other failure of the task leaves the outcome unknown. The states are Proxmox VE 9.3's status/current.
+func TestAPowerTaskThatFailedAndLeftTheGuestAsBeforeWasRefused(t *testing.T) {
+	const (
+		stoppedVM = `{"uid":"rp4fynf5oz2k5o5l3h42","ha":{"managed":0},"maxdisk":0,"vmid":100,"mem":0,"name":"web01","uptime":0,"cpu":0,"maxmem":67108864,"status":"stopped","qmpstatus":"stopped"}`
+		runningVM = `{"status":"running","qmpstatus":"running","pid":2119194,"uptime":30,"lock":null,"ha":{"managed":0}}`
+		missing   = "volume 'local:iso/pxc-missing.iso' does not exist"
+		lockWait  = "can't lock file '/var/lock/qemu-server/lock-100.conf' - got timeout"
+	)
+	for _, c := range []struct {
+		name, action, before, after, exit string
+		k                                 *kind
+		id                                string
+		refused                           string
+		// changedDigest is the digest of the configuration after the task, when the task wrote it.
+		changedDigest string
+	}{
+		{name: "a start that left the VM stopped", action: "start", before: stoppedVM, after: stoppedVM, exit: missing, k: vms, id: "qemu/100",
+			refused: "Proxmox VE did not start web01 (qemu/100): " + missing + ". The virtual machine is as before."},
+		{name: "a stop that left the VM running in the same process", action: "stop", before: runningVM,
+			after: strings.Replace(runningVM, `"uptime":30`, `"uptime":33`, 1), exit: lockWait, k: vms, id: "qemu/100",
+			refused: "Proxmox VE did not stop web01 (qemu/100): " + lockWait + ". The virtual machine is as before."},
+		{name: "a start of a container that left it stopped", action: "start", before: `{"status":"stopped","ha":{"managed":0}}`,
+			after: `{"status":"stopped","ha":{"managed":0}}`, exit: "startup for container '200' failed", k: cts, id: "lxc/200",
+			refused: "Proxmox VE did not start ct (lxc/200): startup for container '200' failed. The container is as before."},
+		{name: "a start that applied pending changes before it failed", action: "start", before: stoppedVM, after: stoppedVM,
+			exit: "start failed: QEMU exited with code 1", k: vms, id: "qemu/100", changedDigest: "d2"},
+		{name: "a suspend that QEMU did not answer in time", action: "suspend", before: runningVM, after: runningVM,
+			exit: "VM 100 qmp command 'stop' failed - got timeout", k: vms, id: "qemu/100"},
+		{name: "a start that left the VM running", action: "start", before: stoppedVM, after: runningVM, exit: "post-start hookscript failed", k: vms, id: "qemu/100"},
+		{name: "a reboot that started a new process", action: "reboot", before: runningVM,
+			after: strings.Replace(runningVM, "2119194", "2119300", 1), exit: "start failed", k: vms, id: "qemu/100"},
+		{name: "an uptime that went back", action: "stop", before: runningVM,
+			after: strings.Replace(runningVM, `"uptime":30`, `"uptime":2`, 1), exit: lockWait, k: vms, id: "qemu/100"},
+		{name: "a shutdown the guest was asked for", action: "shutdown", before: runningVM, after: runningVM,
+			exit: "VM quit/powerdown failed - got timeout", k: vms, id: "qemu/100"},
+		{name: "a container asked to shut down", action: "shutdown", before: `{"status":"running","pid":3903,"uptime":10}`,
+			after: `{"status":"running","pid":3903,"uptime":70}`, exit: "container did not stop", k: cts, id: "lxc/200"},
+		{name: "a guest that HA manages", action: "start", before: `{"status":"stopped","ha":{"managed":1,"state":"stopped"}}`,
+			after: `{"status":"stopped","ha":{"managed":1,"state":"stopped"}}`, exit: missing, k: vms, id: "qemu/100"},
+		{name: "a lock left behind", action: "start", before: stoppedVM,
+			after: strings.Replace(stoppedVM, `"status"`, `"lock":"suspended","status"`, 1), exit: missing, k: vms, id: "qemu/100"},
+		{name: "a running guest whose process is not told", action: "stop", before: `{"status":"running"}`, after: `{"status":"running"}`,
+			exit: lockWait, k: vms, id: "qemu/100"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, client := newFakePVE(t)
+			f.exitStatus = c.exit
+			f.changedDigest = c.changedDigest
+			f.current = map[string]string{c.id: c.before}
+			f.currentAfter = map[string]string{c.id: c.after}
+			_, err := act(c.k, client, c.action, c.id)
+			opErr := opError(t, c.k, err)
+			if got := resourcev2.IsWriteRefused(err); got != (c.refused != "") {
+				t.Fatalf("refused = %v: %+v", got, opErr)
+			}
+			if c.refused != "" && opErr.Message != c.refused {
+				t.Fatalf("message %q, want %q", opErr.Message, c.refused)
+			}
+			if c.refused == "" && (opErr.Code != "PROVIDER_ERROR" || !strings.Contains(opErr.Message, c.exit)) {
+				t.Fatalf("not known: %+v", opErr)
+			}
+			if len(f.writes) != 1 {
+				t.Fatalf("writes %+v", f.writes)
+			}
+		})
+	}
+}
+
+// A value Proxmox refuses before it writes anything is marked on its field and nothing was saved, also of a running
+// VM; a 400 of a hotplug or a pending change applied may have changed the VM. The answers are Proxmox VE 9.3's.
+func TestAValueProxmoxRefusedOfARunningVMSavedNothing(t *testing.T) {
+	for _, c := range []struct {
+		name, raw string
+		changed   bool
+		refused   bool
+	}{
+		{name: "a tag that is not valid", raw: `{"errors":{"tags":"invalid format - invalid characters in tag\n"},"message":"Parameter verification failed.\n","data":null}`, refused: true},
+		{name: "a failed hotplug", changed: true,
+			raw: `{"message":"Parameter verification failed.\n","errors":{"net1":"hotplug problem - VM 100 qmp command 'netdev_add' failed - network script /usr/libexec/qemu-server/pve-bridge-hotplug failed with status 512\n"},"data":null}`},
+		{name: "a failed hotplug, its configuration as before",
+			raw: `{"message":"Parameter verification failed.\n","errors":{"net1":"hotplug problem - VM 100 qmp command 'netdev_add' failed\n"},"data":null}`},
+		{name: "a pending change that could not be applied", raw: `{"message":"Parameter verification failed.\n","errors":{"scsi1":"unable to apply pending change scsi1 : storage 'x' does not exist\n"},"data":null}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, client := newFakePVE(t)
+			f.writeCode, f.writeReason, f.writeRaw = http.StatusBadRequest, "Parameter verification failed.", c.raw
+			if c.changed {
+				f.changedDigest = "d2"
+			}
+			_, err := actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"name": "pxl-vm-b", "tags": "bad!tag", "digest": "d1"})
+			opErr := opError(t, vms, err)
+			if got := resourcev2.IsWriteRefused(err); got != c.refused {
+				t.Fatalf("refused = %v: %+v", got, opErr)
+			}
+			if c.refused {
+				if opErr.Code != "INVALID_INPUT" || !strings.Contains(opErr.Message, "Nothing was saved.") || opErr.Fields["/tags"] != "invalid format - invalid characters in tag" {
+					t.Fatalf("refusal %+v", opErr)
+				}
+				return
+			}
+			if opErr.Code != "PROVIDER_ERROR" || !strings.Contains(opErr.Message, "may be saved") {
+				t.Fatalf("not known: %+v", opErr)
+			}
+		})
+	}
+}
+
+// pve-container makes the volume of a new mount point before it writes the configuration, and leaves it behind when
+// another change then fails.
+func TestAFailedPendingChangeOfAStoppedContainerIsNotKnown(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.current = map[string]string{"lxc/200": `{"status":"stopped"}`}
+	f.writeCode, f.writeReason = http.StatusBadRequest, "Parameter verification failed."
+	f.writeRaw = `{"message":"Parameter verification failed.\n","errors":{"mp1":"unable to apply pending change mp1: storage 'x' does not exist\n"},"data":null}`
+	_, err := actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"memory": 2048, "digest": "d1"})
+	if opErr := opError(t, cts, err); resourcev2.IsWriteRefused(err) || !strings.Contains(opErr.Message, "may be saved") {
+		t.Fatalf("refused %v: %+v", resourcev2.IsWriteRefused(err), opErr)
+	}
+}
+
+// qemu-server's word for a digest that is not the configuration's any more; nothing was written.
+func TestAConfigEditOfAVMSomebodyElseChangedWroteNothing(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.digest = "d9"
+	f.writeCode, f.writeReason, f.writeRaw = http.StatusInternalServerError, "checksum mismatch (file change by other user?)",
+		`{"message":"checksum mismatch (file change by other user?)\n","data":null}`
+	_, err := actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"name": "pxl-vm-b", "digest": "d1"})
+	if opErr := opError(t, vms, err); !resourcev2.IsWriteRefused(err) || opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "Somebody else changed") {
+		t.Fatalf("refused %v: %+v", resourcev2.IsWriteRefused(err), opErr)
+	}
+}

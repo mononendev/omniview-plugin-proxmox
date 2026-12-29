@@ -1,0 +1,65 @@
+# The replication state cannot be read.
+types:
+- type: proxmox::v1::VirtualMachine
+  displayName: Virtual Machines
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: guestState
+    kind: stringMap
+    track: none
+  - name: bootStart
+    kind: stringMap
+    track: none
+  - name: lockState
+    kind: stringMap
+    track: none
+  - name: notBackedUp
+    kind: bool
+    track: none
+  - name: lastBackup
+    kind: stringMap
+    track: none
+  - name: replication
+    kind: stringMap
+    track: none
+  - name: snapshots
+    kind: strings
+    track: none
+  - name: snapshotTimes
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: qemu/300
+  type: proxmox::v1::VirtualMachine
+  address:
+    id: qemu/300
+  facts:
+    bootStart:
+      result: not-asked
+    lockState:
+      locked: 'false'
+    guestState:
+      ha: ''
+      lock: ''
+      status: running
+      template: 'false'
+    lastBackup:
+      result: none
+    notBackedUp: true
+    snapshotTimes: {}
+    snapshots: []
+expect:
+- subject: qemu/300
+  check: proxmox/vm.replication-failed
+  outcome: unknown
+  reason: missing

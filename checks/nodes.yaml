@@ -1,0 +1,175 @@
+schema: omniview.checks/v1
+checks:
+  - id: proxmox/node.offline
+    version: 1.0.0
+    title: A node is offline
+    description: >-
+      The node has not been online for five minutes (a parameter). It counts from the last report of the node's HA
+      local resource manager, or, where that cannot be read, from when the plugin saw the node go offline. A node
+      that was offline already when the plugin started cannot be told until five minutes after that start. A node
+      in HA maintenance mode is left alone: it is down on purpose.
+    category: availability
+    class: nodes.offline
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Node"}
+    params:
+      minutes: {schema: {type: integer, minimum: 1, maximum: 1440}, default: 5}
+    clock: 1m
+    # A node that was offline when the plugin started has only a bound (atLeastSince): past the wait it fires, and
+    # before it the check cannot tell (since is not there), so that a start of the plugin resolves nothing.
+    when: >-
+      self.facts.nodeState.status != 'online' && self.facts.nodeState.maintenance == 'false'
+      && (has(self.facts.nodeState.since)
+        ? now - timestamp(self.facts.nodeState.since) > duration(string(params.minutes) + 'm')
+        : now - timestamp(self.facts.nodeState.atLeastSince) > duration(string(params.minutes) + 'm')
+          || timestamp(self.facts.nodeState.since) < now)
+    evidence:
+      status: self.facts.nodeState.status
+      since: "has(self.facts.nodeState.since) ? self.facts.nodeState.since : self.facts.nodeState.atLeastSince"
+      countedFrom: >-
+        {'lrm': 'its last HA report', 'cluster-boot': 'when the cluster came back up', 'plugin': 'when the plugin saw it go offline',
+        'plugin-start': 'when the plugin started and found it offline: it went offline before'}[self.facts.nodeState.sinceSource]
+    message: 'The node is {evidence.status} since {evidence.since}, counted from {evidence.countedFrom}.'
+    # What a lost node does to what is on it, and no more.
+    bind:
+      onNode: {related: {follow: [{rel: runs_on, dir: in}]}}
+    explains:
+      - {class: storage.unavailable, via: onNode, reason: The storage is attached to it.}
+      - {class: ha.resource.error, via: onNode, reason: The guest runs on it.}
+    fixes:
+      - id: investigate
+        title: Find out why the node is offline
+        steps: checks/steps/node-offline.md
+    tests:
+      fires: [checks/fixtures/node-offline.fires.yaml]
+      clears: [checks/fixtures/node-offline.clears.yaml]
+      unknown: [checks/fixtures/node-offline.unknown.yaml]
+  - id: proxmox/node.no-quorum
+    version: 1.0.0
+    title: The cluster has no quorum
+    description: >-
+      The node that answers the API is not part of a quorate cluster. Without quorum the cluster's configuration is
+      read-only, guests cannot be started or changed, and the HA manager does not act. A standalone node always has
+      quorum. A node that booted less than five minutes ago waits for the others, and the check cannot tell yet.
+    category: availability
+    class: cluster.quorum.lost
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Node"}
+    when: self.facts.quorum.local == 'true' && self.facts.quorum.quorate == 'false'
+    message: This node has no quorum. The cluster configuration is read-only and HA does not act.
+    fixes:
+      - id: investigate
+        title: Find out why the cluster has no quorum
+        steps: checks/steps/no-quorum.md
+    tests:
+      fires: [checks/fixtures/node-quorum.fires.yaml]
+      clears: [checks/fixtures/node-quorum.clears.yaml]
+      unknown: [checks/fixtures/node-quorum.unknown.yaml]
+  - id: proxmox/node.memory-overcommitted
+    version: 1.0.0
+    title: A node's memory is overcommitted and full
+    description: >-
+      The guests that run on the node were given more memory than the node has, and the node has used 90 percent (a
+      parameter) of its memory on average over 15 minutes. When the guests take what they were given, the kernel
+      kills one of them.
+    category: reliability
+    class: capacity.memory.overcommitted
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Node"}
+    params:
+      percent: {schema: {type: integer, minimum: 50, maximum: 100}, default: 90}
+    bind:
+      used: {metric: {signal: memory, aggregate: avg, window: 15m}}
+    when: >-
+      self.facts.guestMemory > self.facts.memoryTotal
+      && {"bytes": used.value}[used.unit] * 100.0 / self.facts.memoryTotal >= double(params.percent)
+    evidence:
+      guestMemory: self.facts.guestMemory
+      memory: self.facts.memoryTotal
+      usedPercent: 'int({"bytes": used.value}[used.unit] * 100.0 / self.facts.memoryTotal)'
+    message: 'Its running guests were given more memory than the node has, and it uses {evidence.usedPercent} percent of its memory.'
+    fixes:
+      - id: investigate
+        title: Free memory on the node
+        steps: checks/steps/memory-overcommitted.md
+    tests:
+      fires: [checks/fixtures/node-memory.fires.yaml]
+      clears: [checks/fixtures/node-memory.clears.yaml]
+      unknown: [checks/fixtures/node-memory.unknown.yaml]
+  - id: proxmox/node.certificate-expires
+    version: 1.0.0
+    title: A node's certificate ends soon
+    description: >-
+      A certificate of the node ends within 30 days (a parameter), or has ended. Browsers and API clients then
+      refuse the node, and so may the nodes of the cluster.
+    category: security
+    class: security.certificate.expiring
+    severity: warning
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Node"}
+    params:
+      days: {schema: {type: integer, minimum: 1, maximum: 365}, default: 30}
+    clock: 1h
+    each: {in: self.facts.certificates, as: certificate, key: certificate}
+    when: timestamp(self.facts.certificateEnds[certificate]) - now < duration(string(params.days * 24) + 'h')
+    evidence:
+      ends: self.facts.certificateEnds[certificate]
+    message: 'The certificate {certificate} ends on {evidence.ends}.'
+    fixes:
+      - id: renew
+        title: Renew the certificate
+        steps: checks/steps/certificate.md
+    tests:
+      fires: [checks/fixtures/node-certificate.fires.yaml]
+      clears: [checks/fixtures/node-certificate.clears.yaml]
+      unknown: [checks/fixtures/node-certificate.unknown.yaml]
+  - id: proxmox/zfs.pool-unhealthy
+    version: 1.0.0
+    title: A ZFS pool is not healthy
+    description: >-
+      A ZFS pool of the node is not ONLINE: a disk of it failed or is missing (DEGRADED), or the pool cannot be used
+      (FAULTED, UNAVAIL, SUSPENDED). A degraded pool has lost redundancy, and the next failed disk loses data.
+    category: reliability
+    class: storage.zfs.degraded
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Node"}
+    each: {in: self.facts.zfsPools, as: pool, key: pool}
+    when: self.facts.zfsHealth[pool] != 'ONLINE'
+    evidence:
+      health: self.facts.zfsHealth[pool]
+    message: 'The ZFS pool {pool} is {evidence.health}.'
+    fixes:
+      - id: replace
+        title: Find and replace the failed disk
+        steps: checks/steps/zfs-pool.md
+    tests:
+      fires: [checks/fixtures/node-zfs.fires.yaml]
+      clears: [checks/fixtures/node-zfs.clears.yaml]
+      unknown: [checks/fixtures/node-zfs.unknown.yaml]
+  - id: proxmox/disk.smart-failed
+    version: 1.0.0
+    title: A disk fails its SMART check
+    description: >-
+      The SMART self-assessment of a disk of the node says FAILED: the disk expects to fail. Its data is at risk.
+      The plugin reads SMART at most every six hours for a node, one node at a time, because the read can wake a
+      disk that sleeps: every node is read within about an hour of the first connect.
+    category: reliability
+    class: hardware.disk.smart-failed
+    severity: error
+    maturity: stable
+    target: {provider: proxmox, type: "proxmox::v1::Node"}
+    each: {in: self.facts.smartDisks, as: disk, key: disk}
+    when: self.facts.smartHealth[disk] == 'FAILED'
+    message: 'The disk {disk} fails its SMART check.'
+    fixes:
+      - id: replace
+        title: Move the data off the disk and replace it
+        steps: checks/steps/smart-failed.md
+    tests:
+      fires: [checks/fixtures/node-smart.fires.yaml]
+      clears: [checks/fixtures/node-smart.clears.yaml]
+      unknown: [checks/fixtures/node-smart.unknown.yaml]

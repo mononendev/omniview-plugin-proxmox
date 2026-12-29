@@ -1,4 +1,4 @@
-import { Button, DataView, KindTile, Meter, Notice, PageHeader, ResourceCard, SearchField, Stack, Status, WorkspaceToolbar, useMenu, type DataViewState, type MenuItem, type ResourceCardMetric } from '@omniviewdev/kit';
+import { Button, DataView, KindTile, Notice, PageHeader, ResourceCard, SearchField, Stack, Status, WorkspaceToolbar, useMenu, type DataViewState, type MenuItem, type ResourceCardMetric } from '@omniviewdev/kit';
 import type { ConnectionOpenOptionsV1, ConnectionV1, ConnectionVerbResultV1, ConnectionsHostV1, CustomPageContextV1, CustomPageV1 } from '@omniviewdev/runtime/ui/pages/v1';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 
@@ -10,8 +10,9 @@ import { formatPercent } from '../utils/format';
 
 import { narrowed, rowsOf, standingCounts, type ConnectionRow, type Standing } from './model';
 
-// The plugin's landing: the plugin's connections (the clusters and standalone nodes of its config files) as the host reads them and in the host's own words, a card each: the API URL and token it
-// uses, a warning where it does not verify the server's certificate, and, once connected, how many nodes, VMs and containers are up and how busy the cluster is. Each card is offered what the host can do to
+// The plugin's landing: the plugin's connections (the clusters and standalone nodes of its config files) as the host reads them and in the host's own words, a card each: the API URL it uses (under the
+// name, when nothing more urgent is to be said there), a warning where it does not verify the server's certificate, and, once connected, how many nodes and guests are up and how full the cluster's memory
+// is: the kit's ResourceCard holds three figures at most and throws on more. Each card is offered what the host can do to
 // it: Open (the host starts it first) and Check, and in its menu Connect, Disconnect and Open in a new tab. The page holds no state of a connection: the host's list is the state, and a verb's answer is a line under
 // the header.
 
@@ -20,7 +21,7 @@ export const LANDING_PAGE = 'landing';
 
 type Verb = 'connect' | 'check' | 'disconnect';
 const VERB_LABELS: Readonly<Record<Verb, string>> = { connect: 'Connect', check: 'Check', disconnect: 'Disconnect' };
-const STANDING_LABELS: Readonly<Record<Standing, string>> = { connected: 'Connected', disconnected: 'Disconnected' };
+const STANDING_LABELS: Readonly<Record<Standing, string>> = { connected: 'Connected', attention: 'Needs attention', disconnected: 'Disconnected' };
 
 /** What the page says of the answer a verb got: nothing when the person said no, the connection healthy after a check, or the host's own sentence. */
 type Answer = { readonly tone: 'success' | 'warning'; readonly text: string; readonly title?: string | undefined; readonly retry?: (() => void) | undefined };
@@ -63,17 +64,10 @@ const itemsOf =
     ];
   };
 
-/** The muted line under a card's name: the host's reason when its last start failed, else the connection's description. */
-const metaOf = ({ connection, cluster }: ConnectionRow): string | undefined => connection.reason ?? connection.description ?? (cluster.insecure ? 'TLS verification disabled' : undefined);
+/** The muted line under a card's name: the host's reason when its last start failed, else the connection's description, else the API URL. */
+const metaOf = ({ connection, cluster }: ConnectionRow): string | undefined => connection.reason ?? connection.description ?? (cluster.insecure ? 'TLS verification disabled' : cluster.url);
 
-const USAGE_TONES = (fraction: number) => (fraction >= 0.85 ? 'error' : fraction >= 0.6 ? 'warning' : 'success');
-
-/** A usage meter with its percentage. */
-function Usage({ label, fraction }: { readonly label: string; readonly fraction: number }) {
-  return <Meter label={label} max={1} size="micro" parts={[{ value: Math.min(fraction, 1), label, tone: USAGE_TONES(fraction) }]} valueText={formatPercent(fraction)} />;
-}
-
-/** The figures of a connected cluster: what the cards of the old Omniview Home showed. Read only while the connection is connected; it starts nothing. */
+/** The figures of a connected cluster, three at most: nodes online, guests running, memory used. Read only while the connection is connected; it starts nothing. */
 function useClusterFigures(connection: ConnectionV1): readonly ResourceCardMetric[] {
   const reading = connection.state === 'connected' ? connection.key : undefined;
   const nodes = useKindRows(RESOURCE_KEYS.node, reading, { startOnce: false });
@@ -84,25 +78,21 @@ function useClusterFigures(connection: ConnectionV1): readonly ResourceCardMetri
     [nodes.entries, vms.entries, containers.entries],
   );
   if (reading === undefined || !nodes.complete || !vms.complete || !containers.complete) return [];
+  const { virtualMachines: vm, containers: ct } = summary;
   return [
     { label: 'Nodes', value: `${summary.nodes.up}/${summary.nodes.total} online` },
-    { label: 'VMs', value: `${summary.virtualMachines.up}/${summary.virtualMachines.total} running` },
-    { label: 'Containers', value: `${summary.containers.up}/${summary.containers.total} running` },
-    ...(summary.cpu === undefined ? [] : [{ label: 'CPU', value: <Usage label="CPU" fraction={summary.cpu} /> }]),
-    ...(summary.memory === undefined ? [] : [{ label: 'Memory', value: <Usage label="Memory" fraction={summary.memory} /> }]),
+    { label: 'Guests', value: `${vm.up + ct.up}/${vm.total + ct.total} running` },
+    // The percentage alone: a card's three columns leave a meter beside it too little room at 1280 px.
+    ...(summary.memory === undefined ? [] : [{ label: 'Memory', value: formatPercent(summary.memory) }]),
   ];
 }
 
 type CardProps = { readonly row: ConnectionRow; readonly connections: ConnectionsHostV1; readonly menu: string; readonly say: (answer: Answer | undefined) => void };
 
-function Card({ row, connections, menu, say }: CardProps) {
+export function Card({ row, connections, menu, say }: CardProps) {
   const { connection, cluster } = row;
   const figures = useClusterFigures(connection);
   const busy = connection.busy === undefined ? undefined : connection.word;
-  const identity: ResourceCardMetric[] = [
-    ...(cluster.url === undefined ? [] : [{ label: 'API URL', value: cluster.url }]),
-    ...(cluster.tokenId === undefined ? [] : [{ label: 'Token', value: cluster.tokenId }]),
-  ];
   const connected = connection.state === 'connected';
   return (
     <ResourceCard
@@ -110,7 +100,7 @@ function Card({ row, connections, menu, say }: CardProps) {
       lead={<KindTile icon={TILE.icon} tone={TILE.tone} size={20} />}
       status={<Status role={connection.busy === undefined ? connection.role : 'progress'}>{busy ?? connection.word}</Status>}
       meta={metaOf(row)}
-      metrics={[...identity, ...figures]}
+      metrics={figures}
       tone={connection.role === 'error' ? 'error' : connection.role === 'attention' || cluster.insecure ? 'warning' : undefined}
       menu={{ id: menu, key: connection.key }}
       actions={
@@ -141,7 +131,7 @@ function bodyState(loaded: boolean, failed: boolean, total: number, shown: numbe
       ? { kind: 'error', title: "Couldn't read connections", onRetry: refresh }
       : { kind: 'empty', title: 'No Proxmox VE clusters configured', hint: "Clusters are read from the config files listed in this plugin's settings.", ...(settings === undefined ? {} : { action: { label: 'Open settings', onSelect: () => settings.open() } }) };
   }
-  return shown === 0 ? { kind: 'no-match' } : { kind: 'ready' };
+  return shown === 0 ? { kind: 'no-match', title: 'No connections match' } : { kind: 'ready' };
 }
 
 function Landing({ context }: { readonly context: CustomPageContextV1 }) {

@@ -41,7 +41,12 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 		return resourcev2.Value{}, resourcev2.NewError("UNSUPPORTED", "Guest actions act on one guest, not on a type.")
 	}
 	ref := request.Reference
+	if request.ExpectedRevision != nil && !pinnedActions[request.Action] {
+		return resourcev2.Value{}, resourcev2.WriteRefused(resourcev2.NewError("UNSUPPORTED", "The action "+request.Action+" cannot be held to a revision."))
+	}
 	switch request.Action {
+	case actionDeleteSnapshot:
+		return k.deleteGuestSnapshot(ctx, client, request)
 	case actionLive:
 		return k.guestLive(ctx, client, request)
 	case actionHostView:
@@ -74,6 +79,9 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 	}
 	for _, a := range k.actions() {
 		if a.id == request.Action {
+			if err := k.holdToRevision(ctx, client, request); err != nil {
+				return resourcev2.Value{}, err
+			}
 			return k.lifecycle(ctx, client, ref, a)
 		}
 	}
@@ -91,12 +99,19 @@ func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, ref resour
 	if err != nil {
 		return resourcev2.Value{}, err
 	}
+	// What a task that fails is compared with; a token that may not read it gets no proof.
+	before, digest, beforeErr := stateAndDigest(ctx, client, g)
 	upid, err := client.GuestStatusAction(ctx, g, a.id)
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privPowerMgmt, what: what, err: err}
 	}
 	done, err := waitTask(ctx, client, g.Node, upid)
 	if err != nil {
+		if beforeErr == nil {
+			if refused := k.leftAsBefore(ctx, client, g, a, before, digest, err); refused != nil {
+				return resourcev2.Value{}, refused
+			}
+		}
 		return resourcev2.Value{}, &writeError{privilege: privPowerMgmt, what: what, err: err}
 	}
 	message := a.label + " of " + g.Label() + " is still running."
@@ -104,6 +119,46 @@ func (k *kind) lifecycle(ctx context.Context, client *proxmox.Client, ref resour
 		message = a.done + " " + g.Label() + "."
 	}
 	return resourcev2.ValueFromNative(map[string]any{"message": message, "upid": upid})
+}
+
+// stateAndDigest reads how the guest runs and which version its configuration is.
+func stateAndDigest(ctx context.Context, client *proxmox.Client, g proxmox.GuestRef) (proxmox.GuestState, string, error) {
+	state, err := client.GuestState(ctx, g)
+	if err != nil {
+		return state, "", err
+	}
+	_, digest, err := client.GuestConfig(ctx, g)
+	return state, digest, err
+}
+
+// leftAsBefore is the refusal of a power action whose task failed and left the guest as it was before: it runs, is
+// stopped or is paused as it was (proxmox.GuestState.SameRun), and its configuration has the same digest, because a
+// start writes pending changes and a cloud-init drive to it before it runs the guest. Proxmox's own reason says why.
+// A task that failed once the guest was asked proves nothing (guestWasAsked), nor does any failure other than the
+// task's own, nor a state that cannot be read.
+func (k *kind) leftAsBefore(ctx context.Context, client *proxmox.Client, g proxmox.GuestRef, a guestAction, before proxmox.GuestState, digest string, err error) error {
+	var failed *proxmox.TaskError
+	if !errors.As(err, &failed) || guestWasAsked(failed.ExitStatus) {
+		return nil
+	}
+	after, digestAfter, readErr := stateAndDigest(ctx, client, g)
+	if readErr != nil || !before.SameRun(after) || digest == "" || digestAfter != digest {
+		return nil
+	}
+	reason := strings.TrimSuffix(strings.TrimSpace(failed.ExitStatus), ".")
+	return resourcev2.WriteRefused(&resourcev2.ResourceOperationError{
+		Err: err, Code: "CONFLICT", Title: "Refused by Proxmox",
+		Message: "Proxmox VE did not " + strings.ToLower(a.label) + " " + g.Label() + ": " + reason + ". The " + k.noun + " is as before.",
+	})
+}
+
+// guestWasAsked says that a power task failed after the guest or its QEMU was asked: QEMU's "VM quit/powerdown
+// failed", which also follows a timeout of the guest agent, pve-container's "container did not stop", and a QMP
+// command (stop, cont) that got no answer in time (PVE 8 and 9). The request may still be carried out. A timeout of
+// the guest's lock file is none of these: Proxmox had not begun.
+func guestWasAsked(exitStatus string) bool {
+	return strings.Contains(exitStatus, "powerdown failed") || strings.Contains(exitStatus, "did not stop") ||
+		strings.Contains(exitStatus, "qmp command") && strings.Contains(exitStatus, "got timeout")
 }
 
 // readConfig is the read-only config action.

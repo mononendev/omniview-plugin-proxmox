@@ -1,0 +1,43 @@
+# A storage used to 93 percent.
+types:
+- type: proxmox::v1::Storage
+  displayName: Storage
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: storageState
+    kind: stringMap
+    track: none
+  - name: usedPercent
+    kind: number
+    track: none
+  - name: thinPool
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: storage/pve1/local
+  type: proxmox::v1::Storage
+  address:
+    id: storage/pve1/local
+  facts:
+    storageState:
+      reports: 'true'
+      shared: 'false'
+      status: active
+      type: dir
+    thinPool: {}
+    usedPercent: 93.4
+expect:
+- subject: storage/pve1/local
+  check: proxmox/storage.nearly-full
+  outcome: fire
+  message: It is 93.4 percent full.

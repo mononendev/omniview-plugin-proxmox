@@ -1,0 +1,70 @@
+# The backup tasks cannot all be read: a token without Sys.Audit on a node, or logs not read yet.
+types:
+- type: proxmox::v1::Container
+  displayName: Containers
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: guestState
+    kind: stringMap
+    track: none
+  - name: bootStart
+    kind: stringMap
+    track: none
+  - name: lockState
+    kind: stringMap
+    track: none
+  - name: notBackedUp
+    kind: bool
+    track: none
+  - name: lastBackup
+    kind: stringMap
+    track: none
+  - name: replication
+    kind: stringMap
+    track: none
+  - name: snapshots
+    kind: strings
+    track: none
+  - name: snapshotTimes
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: lxc/290
+  type: proxmox::v1::Container
+  address:
+    id: lxc/290
+  facts:
+    bootStart:
+      result: none
+      since: '2026-12-27T16:44:17Z'
+    guestState:
+      ha: ''
+      lock: backup
+      status: stopped
+      template: 'false'
+    lockState:
+      lastEnd: '2026-12-28T19:52:09Z'
+      locked: 'true'
+      running: 'false'
+    notBackedUp: true
+    replication:
+      failing: 'false'
+    snapshotTimes:
+      pxcsnap: '2026-12-28T19:52:09Z'
+    snapshots:
+    - pxcsnap
+expect:
+- subject: lxc/290
+  check: proxmox/container.backup-failed
+  outcome: unknown
+  reason: missing

@@ -7,6 +7,7 @@ import { connectionFace, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { useKindRows } from '../data/useKindRows';
+import { newest as newestOf } from '../data/newest';
 import { useObject } from '../data/useObject';
 import { ConfigSheet } from '../guest/configSheet';
 import { entriesOfAnswer, onConfigChanged } from '../guest/pending';
@@ -119,6 +120,9 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
   const [failed, setFailed] = useState(false);
   const [hostKey, setHostKey] = useState(false);
   const shellSettings = useMemo(() => shellSettingsOf(connection.chosen), [connection.chosen]);
+  // The newest entry, for a Shell press whose record is replaced while the shell starts.
+  const [newest] = useState(() => newestOf<Entry | undefined>(undefined));
+  useEffect(() => newest.set(entry), [newest, entry]);
 
   const overview = useMemo<readonly DetailSection[]>(() => {
     if (entry === undefined) return NO_SECTIONS;
@@ -138,7 +142,8 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
   if (entry !== undefined && (status.kind === 'ready' || status.kind === 'failed')) {
     const name = kind.name(entry);
     const state = kind.state?.(entry);
-    const shell = SHELL_TYPES.has(entry.type) ? shellCommand(panel?.terminal, entry, shellSettings, () => setFailed(true)) : undefined;
+    const shellOptions = { onFailed: () => setFailed(true), latest: newest.get };
+    const shell = SHELL_TYPES.has(entry.type) ? shellCommand(panel?.terminal, entry, shellSettings, shellOptions) : undefined;
     const logs = LOG_TYPES.has(entry.type) ? logsCommand(panel, entry, scope) : undefined;
     const commands: PageHeaderCommand[] = [
       ...(GUEST_TYPES.has(entry.type) ? [{ id: 'edit-config', label: 'Edit configuration', icon: 'settings-2', onSelect: () => setEditing(true) } as const] : []),
@@ -147,7 +152,7 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
     ];
     // The Shell button opens the cluster's default mode; the menu offers every mode, each with the reason it cannot be used, and the node's SSH host key.
     const menu: PageHeaderMenuItem[] = [
-      ...(modesOf(entry.type).length > 1 ? [{ id: 'shell-modes', label: 'Open shell with', icon: 'square-terminal', items: shellModeItems(panel?.terminal, entry, shellSettings, () => setFailed(true)) } as const] : []),
+      ...(modesOf(entry.type).length > 1 ? [{ id: 'shell-modes', label: 'Open shell with', icon: 'square-terminal', items: shellModeItems(panel?.terminal, entry, shellSettings, shellOptions) } as const] : []),
       ...(isNode
         ? [{ id: 'ssh-host-key', label: 'SSH host key…', icon: 'key-round', onSelect: () => setHostKey(true), ...(shellSettings.ssh ? {} : { disabled: NO_SSH }) } as const]
         : []),

@@ -1,0 +1,90 @@
+# An offline node whose status the plugin could not read whole.
+types:
+- type: proxmox::v1::Node
+  displayName: Nodes
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: nodeState
+    kind: stringMap
+    track: none
+  - name: quorum
+    kind: stringMap
+    track: none
+  - name: memoryTotal
+    kind: number
+    track: none
+  - name: guestMemory
+    kind: number
+    track: none
+  - name: certificates
+    kind: strings
+    track: none
+  - name: certificateEnds
+    kind: stringMap
+    track: none
+  - name: zfsPools
+    kind: strings
+    track: none
+  - name: zfsHealth
+    kind: stringMap
+    track: none
+  - name: smartDisks
+    kind: strings
+    track: none
+  - name: smartHealth
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: node/pve2
+  type: proxmox::v1::Node
+  address:
+    id: node/pve2
+  facts:
+    nodeState:
+      status: offline
+      maintenance: 'false'
+    quorum:
+      local: 'true'
+      quorate: 'true'
+    memoryTotal: 8324440064
+    guestMemory: 805306368
+    certificates:
+    - pve-root-ca.pem
+    - pve-ssl.pem
+    certificateEnds:
+      pve-root-ca.pem: '2036-12-23T08:06:58Z'
+      pve-ssl.pem: '2028-12-25T08:06:58Z'
+    zfsPools:
+    - tank
+    zfsHealth:
+      tank: ONLINE
+# The plugin started at 19:58 and found the node offline: before the wait is over it cannot tell.
+- id: node/pve4
+  type: proxmox::v1::Node
+  address:
+    id: node/pve4
+  facts:
+    nodeState:
+      status: offline
+      maintenance: 'false'
+      atLeastSince: '2026-12-28T19:58:00Z'
+      sinceSource: plugin-start
+expect:
+- subject: node/pve2
+  check: proxmox/node.offline
+  outcome: unknown
+  reason: missing
+- subject: node/pve4
+  check: proxmox/node.offline
+  outcome: unknown
+  reason: missing

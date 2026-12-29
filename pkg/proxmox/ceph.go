@@ -39,10 +39,12 @@ func (e *CephUnavailableError) Error() string {
 
 func (e *CephUnavailableError) Unwrap() []error { return e.Errs }
 
-// cephRoute remembers the node that last answered a Ceph request.
+// cephRoute remembers the node that last answered a Ceph request, and the fsid
+// of the cluster's Ceph that `ceph status` last gave.
 type cephRoute struct {
 	mu   sync.Mutex
 	node string
+	fsid string
 }
 
 func (r *cephRoute) get() string {
@@ -68,7 +70,18 @@ func (c *Client) CephStatus(ctx context.Context) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.ceph.mu.Lock()
+	c.ceph.fsid = id
+	c.ceph.mu.Unlock()
 	return []Entry{{ID: id, Raw: raw}}, nil
+}
+
+// CephFSID is the fsid of the cluster's Ceph as the last `ceph status` the
+// client read gave it, "" before one was read. It reads nothing.
+func (c *Client) CephFSID() string {
+	c.ceph.mu.Lock()
+	defer c.ceph.mu.Unlock()
+	return c.ceph.fsid
 }
 
 // CephPools lists pools, identified by pool_name.

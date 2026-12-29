@@ -27,6 +27,13 @@ capabilities:
     - signals
     - log.v2
     - ui
+    - checks
+checks:
+    packs:
+        - checks/nodes.yaml
+        - checks/storage.yaml
+        - checks/guests.yaml
+        - checks/tasks.yaml
 accent:
     colors:
         primary: '#E57000'

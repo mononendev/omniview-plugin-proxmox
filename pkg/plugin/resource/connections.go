@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,7 +123,10 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			}
 			managers.Store(client, m)
 			nodeaccess.Register(conn.ID, m)
-			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph})
+			// The cluster's identifier needs Sys.Audit on /: a token without it
+			// connects all the same, and its findings are the connection's own.
+			quorum, _ := client.ClusterQuorum(ctx)
+			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph, clusterID: quorum.ClusterID})
 			return finish(nil, hasCeph)
 		},
 		OnStop: func(_ context.Context, conn types.Connection, client *proxmox.Client) error {
@@ -136,16 +140,43 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 	}
 }
 
-// probeCeph reports whether an online node answers `ceph status`. A cluster
-// without Ceph is not an error: it has no Ceph kinds.
+// cephAbsent is how Proxmox VE says that a node has no Ceph: its packages are
+// not installed (`binary not installed: /usr/bin/ceph-mon`), `pveceph init`
+// never ran (`pveceph configuration not initialized`, `… not enabled`), or
+// there is no ceph.conf to connect with (`Supplied ceph config doesn't exist`,
+// `rados_connect failed - No such file or directory`). A ceph.conf that is
+// there and broken is a Ceph that is lost.
+var cephAbsent = regexp.MustCompile(`binary not installed|pveceph configuration not (?:initialized|enabled)|ceph config doesn't exist|rados_connect failed - No such file or directory`)
+
+// probeCeph reports whether the connection offers the Ceph kinds: an online
+// node answers `ceph status`. A cluster without Ceph is not an error: it has
+// no Ceph kinds. A token that may not read Ceph cannot tell whether the
+// cluster runs it: it connects, and its Ceph kinds say that they cannot be
+// read. Only Proxmox VE's own answers decide: a node that could not be asked
+// (pveproxy's 595, a timeout, a lost connection) says nothing, and with no
+// answer at all the Ceph kinds are offered: their later reads say what is
+// there.
 func probeCeph(ctx context.Context, client *proxmox.Client) (bool, error) {
 	_, err := client.CephStatus(ctx)
 	var unavailable *proxmox.CephUnavailableError
 	switch {
-	case err == nil:
+	case err == nil, proxmox.IsStatus(err, http.StatusForbidden):
 		return true, nil
 	case errors.As(err, &unavailable):
-		return false, nil
+		// Only a node that says Ceph is not installed or not set up says that
+		// the cluster has none. Any other answer (monitors down, a timeout of
+		// rados) is a Ceph that is lost: its kinds say so.
+		absent := false
+		for _, nodeErr := range unavailable.Errs {
+			switch {
+			case !proxmox.ProxmoxAnswered(nodeErr):
+			case cephAbsent.MatchString(nodeErr.Error()):
+				absent = true
+			default:
+				return true, nil
+			}
+		}
+		return !absent, nil
 	default:
 		return false, err
 	}

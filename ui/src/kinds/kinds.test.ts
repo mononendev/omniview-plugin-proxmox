@@ -6,6 +6,7 @@ import { CEPH_STATUS } from '../utils/fixtures';
 import { relatedSections } from './related';
 import { KINDS, kindOf } from './index';
 import { cephOverview } from './cephSections';
+import { summarySection } from './sections';
 import { entryOf } from './testing';
 
 // What each type's table draws, as the kit's cells: the golden of a row of each type, and the check that the host admits every cell of every column.
@@ -115,5 +116,19 @@ describe('the Overview of a Ceph cluster', () => {
     const sections = cephOverview(entryOf(RESOURCE_KEYS.cephCluster, CEPH_STATUS.fsid, CEPH_STATUS));
     expect(sections.map((section) => section.id)).toEqual(['health', 'capacity-bar', 'capacity', 'services', 'pgs', 'pg-objects', 'io', 'progress', 'cluster']);
     expect(sections[0]).toMatchObject({ kind: 'list', count: 3 });
+  });
+});
+
+describe('the Summary of a task', () => {
+  it('names the error of a task that failed, and nothing for one that ended well', () => {
+    const task = kindOf(RESOURCE_KEYS.task)!;
+    const failed = entryOf(RESOURCE_KEYS.task, 'UPID:pve1:2', {
+      upid: 'UPID:pve1:2', node: 'pve1', type: 'qmstart', status: 'stopped', exitstatus: "volume 'local:iso/pxc-missing.iso' does not exist", starttime: 1_700_000_000, endtime: 1_700_000_001,
+    });
+    const rows = summarySection(task, failed).rows;
+    expect(rows.find((row) => row.id === 'status')?.cell).toMatchObject({ kind: 'status', label: 'Failed' });
+    expect(rows.find((row) => row.id === 'error')).toMatchObject({ label: 'Error', cell: { kind: 'text', text: "volume 'local:iso/pxc-missing.iso' does not exist" } });
+    const ok = entryOf(RESOURCE_KEYS.task, 'UPID:pve1:3', { upid: 'UPID:pve1:3', node: 'pve1', type: 'qmstart', status: 'stopped', exitstatus: 'OK', starttime: 1, endtime: 2 });
+    expect(summarySection(task, ok).rows.some((row) => row.id === 'error')).toBe(false);
   });
 });
