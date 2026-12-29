@@ -3,7 +3,8 @@ import type { CustomPageContextV1, CustomPageV1 } from '@omniviewdev/runtime/ui/
 import { parseAppError, type GraphNeighbourhood } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { CLUSTER_GONE_TEXT, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
+import { CLUSTERS_PAGE } from '../clusters/page';
+import { CLUSTER_GONE_TEXT, NO_CLUSTER_TITLE, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import { useClusterObjects } from '../data/useClusterObjects';
 
@@ -61,7 +62,7 @@ function Topology({ context }: { readonly context: CustomPageContextV1 }) {
   const label = 'Topology of the cluster: guests by node, linked to the storage holding their disks';
   // With no connection to read, the reads below stay loading.
   if (connectionID === undefined && !connection.pending) {
-    return route.connection === undefined ? <GraphCanvas label={label} state="empty" icon="network" title={NO_CONNECTIONS_TEXT} /> : <GraphCanvas label={label} state="empty" icon="network" title="Cluster not found" hint={CLUSTER_GONE_TEXT} />;
+    return route.connection === undefined ? <GraphCanvas label={label} state="empty" icon="network" title={NO_CLUSTER_TITLE} hint="The Clusters page says why." {...(context.openPage === undefined ? {} : { action: { label: 'Open the Clusters page', onSelect: () => context.openPage?.({ page: CLUSTERS_PAGE }) } })} /> : <GraphCanvas label={label} state="empty" icon="network" title="Cluster not found" hint={CLUSTER_GONE_TEXT} />;
   }
   if (cluster.error !== undefined) return <GraphCanvas label={label} state="failed" title="Failed to load the cluster" message={cluster.error} onRetry={() => void cluster.refresh()} />;
   if (cluster.loading) return <GraphCanvas label={label} state="loading" />;

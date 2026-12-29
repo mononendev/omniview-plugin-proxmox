@@ -3,7 +3,7 @@ import { useConnections } from '@omniviewdev/runtime/ui/v2';
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CLUSTER_GONE_TEXT, NO_CONNECTIONS_TEXT } from '../connection/chosen';
+import { CLUSTER_GONE_TEXT, NO_CLUSTER_TEXT } from '../connection/chosen';
 import { useKindRows } from '../data/useKindRows';
 
 import { KINDS } from './index';
@@ -46,6 +46,6 @@ describe('the cluster a list reads', () => {
 
   it('is said to be missing only when the clusters are known', () => {
     expect(listOf('west', { data: undefined, isPending: true }).source.state).toEqual({ kind: 'loading' });
-    expect(listOf(undefined, { data: [], isPending: false }).source.state).toEqual({ kind: 'failed', message: NO_CONNECTIONS_TEXT });
+    expect(listOf(undefined, { data: [], isPending: false }).source.state).toEqual({ kind: 'failed', message: NO_CLUSTER_TEXT });
   });
 });

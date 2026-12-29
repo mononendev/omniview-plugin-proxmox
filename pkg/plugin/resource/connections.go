@@ -198,7 +198,7 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 		}
 		for _, c := range clusters {
 			if prev, dup := owner[c.ID]; dup {
-				return nil, fmt.Errorf("cluster id %q is defined in both %s and %s", c.ID, prev, file)
+				return nil, duplicateCluster(c.ID, prev, file)
 			}
 			owner[c.ID] = file
 			conn, err := types.NewConnection(types.ConnectionOpts{
@@ -229,6 +229,10 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 	resLog().Debugw(ctx, "proxmox connections loaded", "files", len(files), "connections", len(connections))
 	sort.Slice(connections, func(i, j int) bool { return connections[i].Name < connections[j].Name })
 	return connections, nil
+}
+
+func duplicateCluster(id, first, second string) error {
+	return fmt.Errorf("cluster id %q is defined in both %s and %s", id, first, second)
 }
 
 // shellDefault is the mode a cluster's Shell button opens: its ssh
