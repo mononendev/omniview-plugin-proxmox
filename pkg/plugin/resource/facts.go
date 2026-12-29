@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -531,9 +532,10 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 	switch {
 	case !nodeOnline:
 	case h.Lock == "":
+		client.LockSeen(e.ID, "")
 		d.text(factLockState, map[string]string{"locked": "false"})
 	default:
-		if state, ok := r.lockState(ctx, h, vmid); ok {
+		if state, ok := r.lockState(ctx, h, vmid, client.LockSeen(e.ID, h.Lock)); ok {
 			d.text(factLockState, state)
 		}
 	}
@@ -552,7 +554,7 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 			d.text(factLastBackup, map[string]string{
 				"result": outcome, "end": unixText(run.End), "reason": result.Reason, "storage": run.Storage, "task": run.UPID,
 			})
-			if !result.OK && run.Storage != "" {
+			if !result.OK && run.Storage != "" && blamesStorage(result.Reason) {
 				backupStorage = "storage/" + run.Node + "/" + run.Storage
 			}
 		}
@@ -565,55 +567,72 @@ func (r *guestReads) derive(ctx context.Context, guestType string, e *proxmox.En
 }
 
 // lockWork is the work that holds a lock of a kind while it runs, where the
-// guest's own tasks do not show it: the types of the tasks, and whether such a
-// task runs on the guest's node. A task of the guest's own VMID that runs on
-// its node holds any lock.
+// guest's own task list does not show it: the types of the tasks, on which
+// nodes they run and with which VMID. A task of the guest's own VMID on its
+// node holds any lock.
 type lockWork struct {
 	types []string
-	// ownNode: the task runs on the guest's node, with the guest's VMID or none
-	// (a backup job of several guests). Else it runs on any node, with any
-	// VMID: a clone carries the source's, and runs on the source's node.
-	ownNode bool
+	// anyNode: the task can run on another node than the guest's: a clone runs
+	// on the node of the guest it copies, and a migration moves the guest's
+	// configuration to the target before its task ends on the source.
+	anyNode bool
+	// ids: own, the guest's VMID; ownOrNone, also none (a backup job of several
+	// guests is one task without a VMID); any, another guest's (a clone carries
+	// the VMID of the guest it copies, not of the new one).
+	ids string
 }
 
 // lockWorks is the work behind each kind of lock that the guest's own task
 // list does not show.
 var lockWorks = map[string]lockWork{
-	"backup":  {types: []string{"vzdump"}, ownNode: true},
-	"clone":   {types: []string{"qmclone", "vzclone"}},
-	"create":  {types: []string{"qmcreate", "vzcreate", "qmrestore", "vzrestore", "qmclone", "vzclone"}},
-	"migrate": {types: []string{"qmigrate", "vzmigrate"}},
+	"backup":  {types: []string{"vzdump"}, ids: "ownOrNone"},
+	"clone":   {types: []string{"qmclone", "vzclone"}, anyNode: true, ids: "any"},
+	"create":  {types: []string{"qmcreate", "vzcreate", "qmrestore", "vzrestore", "qmclone", "vzclone"}, anyNode: true, ids: "any"},
+	"migrate": {types: []string{"qmigrate", "vzmigrate"}, anyNode: true, ids: "own"},
 }
 
-// lockState is what holds the lock of a guest of an online node: running
-// when a task that holds such a lock runs, else when the guest's last task
-// ended. ok is false when a task list that could hold it cannot be read whole.
-func (r *guestReads) lockState(ctx context.Context, h guestHead, vmid string) (map[string]string, bool) {
+// holds says whether a running task is work of this kind for the guest vmid.
+func (w lockWork) holds(t proxmox.ActiveTask, vmid string) bool {
+	if !slices.Contains(w.types, t.Type) {
+		return false
+	}
+	switch w.ids {
+	case "own":
+		return t.ID == vmid
+	case "ownOrNone":
+		return t.ID == vmid || t.ID == ""
+	}
+	return true
+}
+
+// lockState is what holds the lock of a guest of an online node, which the
+// client first saw at seen: running when a task that holds such a lock runs,
+// else when the guest's last task ended. ok is false when a task list that
+// could hold it cannot be read whole. A list read before seen is read again.
+func (r *guestReads) lockState(ctx context.Context, h guestHead, vmid string, seen time.Time) (map[string]string, bool) {
 	client := r.c.client
 	if !r.c.nodeTasks(ctx, h.Node) {
 		return nil, false
 	}
-	last, err := client.GuestLastTask(ctx, h.Node, vmid)
+	last, err := client.GuestLastTask(ctx, h.Node, vmid, seen)
 	if err != nil {
 		return nil, false
 	}
 	running := last.Running
 	if work, ok := lockWorks[h.Lock]; ok && !running {
 		nodes := []string{h.Node}
-		if !work.ownNode {
+		if work.anyNode {
 			nodes = r.c.onlineNodes()
 		}
 		for _, node := range nodes {
 			if !r.c.nodeTasks(ctx, node) {
 				return nil, false
 			}
-			active, err := client.NodeActiveTasks(ctx, node)
+			active, err := client.NodeActiveTasks(ctx, node, seen)
 			if err != nil {
 				return nil, false
 			}
-			running = running || slices.ContainsFunc(active, func(t proxmox.ActiveTask) bool {
-				return slices.Contains(work.types, t.Type) && (!work.ownNode || t.ID == vmid || t.ID == "")
-			})
+			running = running || slices.ContainsFunc(active, func(t proxmox.ActiveTask) bool { return work.holds(t, vmid) })
 		}
 	}
 	state := map[string]string{"locked": "true", "running": boolText(running)}
@@ -676,6 +695,15 @@ func replicationState(jobs []proxmox.ReplicationState) map[string]string {
 	return map[string]string{"failing": "false"}
 }
 
+// storageFailure is how Proxmox VE and the tools it runs say that a backup
+// failed for its storage: full, not active, not writable.
+var storageFailure = regexp.MustCompile(`(?i)no space left|not enough space|disk quota|quota exceeded|ENOSPC|storage '[^']*'|is not online|read-only file system|input/output error|write error`)
+
+// blamesStorage says whether a backup's error is of its storage. Only then is
+// the storage a cause of the failure: a backup that a person stopped, or one
+// that the guest failed, is not explained by a storage that is full now.
+func blamesStorage(reason string) bool { return storageFailure.MatchString(reason) }
+
 // withBackupRef adds the storage of the guest's last, failed backup to its references.
 func withBackupRef(raw json.RawMessage, storage string) (json.RawMessage, error) {
 	var fields map[string]json.RawMessage
@@ -737,7 +765,7 @@ func deriveTasks(ctx context.Context, client *proxmox.Client, entries []proxmox.
 				"state": map[bool]string{true: "ok", false: "failed"}[run.OK], "attributed": boolText(failedGuests),
 				"superseded": boolText(superseded), "end": unixText(run.End), "reason": run.Status, "storage": run.Storage,
 			})
-			if run.Storage != "" {
+			if run.Storage != "" && (run.OK || blamesStorage(run.Status)) {
 				raw, err := withTaskStorage(entries[i].Raw, "storage/"+run.Node+"/"+run.Storage)
 				if err != nil {
 					return err

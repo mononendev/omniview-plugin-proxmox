@@ -51,7 +51,9 @@ type sceneStorage struct {
 
 // scene is a cluster: its answers, keyed as recordedPVE keys them.
 type scene struct {
-	served  *recordedPVE
+	served *recordedPVE
+	// at is the time of the scene's client; sceneNow when zero.
+	at      time.Time
 	answers map[string]any
 	nodes   []sceneNode
 	guests  []sceneGuest
@@ -214,8 +216,46 @@ func (s *scene) client(t *testing.T) *proxmox.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.SetClock(func() time.Time { return sceneNow })
+	client.SetClock(func() time.Time {
+		s.served.mu.Lock()
+		defer s.served.mu.Unlock()
+		if s.at.IsZero() {
+			return sceneNow
+		}
+		return s.at
+	})
 	return client
+}
+
+// set changes an answer of a scene whose client is made.
+func (s *scene) set(key string, value any) {
+	data, _ := json.Marshal(value)
+	s.served.mu.Lock()
+	s.served.answers[key] = data
+	s.served.mu.Unlock()
+}
+
+// advance moves the time of the scene's client.
+func (s *scene) advance(d time.Duration) {
+	s.served.mu.Lock()
+	if s.at.IsZero() {
+		s.at = sceneNow
+	}
+	s.at = s.at.Add(d)
+	s.served.mu.Unlock()
+}
+
+// reads counts the requests of the scene's client whose key has prefix.
+func (s *scene) reads(prefix string) int {
+	s.served.mu.Lock()
+	defer s.served.mu.Unlock()
+	n := 0
+	for _, key := range s.served.asked {
+		if strings.HasPrefix(key, prefix) {
+			n++
+		}
+	}
+	return n
 }
 
 // streamed is the facts of each object of a kind as the host gets them: the
@@ -764,4 +804,223 @@ func (s *endingSource) Snapshot(ctx context.Context, observations []resourcev2.S
 func (s *endingSource) EndSnapshot(ctx context.Context, coverage resourcev2.SourceCoverage, continuity string) error {
 	s.cancel()
 	return s.recordingSource.EndSnapshot(ctx, coverage, continuity)
+}
+
+// pollAll polls the source of each kind once, as the sources do at the same
+// moment, and gives the facts of the guests of type typ.
+func pollAll(t *testing.T, client *proxmox.Client, kinds ...string) map[string]map[string]resourcev2.FactValue {
+	t.Helper()
+	out := map[string]map[string]resourcev2.FactValue{}
+	for _, typ := range kinds {
+		for id, f := range streamed(t, client, kindOf(typ)) {
+			out[id] = f
+		}
+	}
+	return out
+}
+
+// The sources of every kind poll at the same moments, and share one read of
+// each /cluster/resources type: what the facts of one kind read of another
+// is that same read.
+func TestPolledSourcesShareOneReadOfEachType(t *testing.T) {
+	s := newScene([]sceneNode{onlineNode("pve1"), onlineNode("pve2")},
+		[]sceneStorage{{node: "pve1", name: "local", status: "available"}},
+		[]sceneGuest{vm(100, "pve1", "running"), ct(200, "pve2", "running")})
+	client := s.client(t)
+	pollAll(t, client, typeNode, typeStorage, typeVM, typeContainer)
+	for _, typ := range []string{"node", "storage", "vm"} {
+		if got := s.reads("/cluster/resources?type=" + typ); got != 1 {
+			t.Errorf("/cluster/resources?type=%s read %d times", typ, got)
+		}
+	}
+	// The polls of every kind fall on the same moments.
+	a, b := time.Date(2026, 12, 28, 20, 0, 1, 0, time.UTC), time.Date(2026, 12, 28, 20, 0, 9, 500e6, time.UTC)
+	if !a.Add(nextPoll(a)).Equal(b.Add(nextPoll(b))) || nextPoll(a) <= 0 || nextPoll(a) > pollInterval {
+		t.Errorf("polls at %v and %v", a.Add(nextPoll(a)), b.Add(nextPoll(b)))
+	}
+}
+
+// The Snapshot type reads a guest's snapshot list again only when the guest's
+// configuration changed (its digest), as the checks do.
+func TestTheSnapshotTypeReadsAListOnlyWhenTheConfigChanged(t *testing.T) {
+	s := newScene([]sceneNode{onlineNode("pve1")}, nil, []sceneGuest{vm(100, "pve1", "running"), vm(101, "pve1", "running"), ct(200, "pve1", "running")})
+	client := s.client(t)
+	for range 2 {
+		if _, err := snapshotKind().list(context.Background(), client); err != nil {
+			t.Fatal(err)
+		}
+		s.advance(2 * time.Minute)
+	}
+	if got := s.reads("/nodes/pve1/qemu/100/snapshot") + s.reads("/nodes/pve1/qemu/101/snapshot") + s.reads("/nodes/pve1/lxc/200/snapshot"); got != 3 {
+		t.Fatalf("two lists read %d snapshot lists", got)
+	}
+	s.set("/nodes/pve1/qemu/101/config", map[string]any{"onboot": 1, "digest": "changed"})
+	// Its configuration is read again (each minute, or after a write).
+	client.ExpireGuest("qemu/101")
+	if _, err := snapshotKind().list(context.Background(), client); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.reads("/nodes/pve1/qemu/101/snapshot"); got != 2 {
+		t.Fatalf("a changed configuration read its snapshots %d times", got)
+	}
+}
+
+// A migration holds the lock of its own guest only: another guest's
+// migration does not hide a migrate lock that stays.
+func TestAMigrateLockIsHeldOnlyByItsOwnMigration(t *testing.T) {
+	stuck := vm(101, "pve2", "running")
+	stuck.lock = "migrate"
+	s := newScene([]sceneNode{onlineNode("pve1"), onlineNode("pve2")}, nil, []sceneGuest{stuck, vm(102, "pve1", "running")})
+	s.active("pve1", [2]string{"qmigrate", "102"})
+	judgeScene(t, s).is(t, "qemu/101", "proxmox/vm.locked", check.OutcomeFire, "locked (migrate)")
+}
+
+// The running tasks of a node are read once a minute while a guest is locked,
+// and again at once when a lock appears that the last read cannot have seen:
+// a clone that begins, or a snapshot of a guest whose last task was read
+// before it.
+func TestALockIsJudgedOnAReadOfTheTasksAfterIt(t *testing.T) {
+	target := vm(200, "pve1", "stopped")
+	target.lock = "clone"
+	other := vm(202, "pve1", "stopped")
+	other.lock = "backup"
+	s := newScene([]sceneNode{onlineNode("pve1"), onlineNode("pve2")}, nil, []sceneGuest{vm(100, "pve2", "running"), target, other})
+	s.active("pve2", [2]string{"qmclone", "100"})
+	s.answers["/nodes/pve1/tasks?vmid=202"] = []map[string]any{{"upid": "u", "type": "qmstart", "id": "202", "status": "OK", "starttime": unix(48 * time.Hour), "endtime": unix(48 * time.Hour)}}
+	client := s.client(t)
+	lock := func(id string) map[string]string {
+		facts := pollAll(t, client, typeVM)
+		return facts[id][factLockState].StringMap
+	}
+	if got := lock("qemu/200"); got["running"] != "true" {
+		t.Fatalf("clone: %v", got)
+	}
+	if got := lock("qemu/202"); got["running"] != "false" {
+		t.Fatalf("stuck backup lock: %v", got)
+	}
+	for range 5 {
+		s.advance(10 * time.Second)
+		lock("qemu/200")
+	}
+	if got := s.reads("/nodes/pve1/tasks?source=active") + s.reads("/nodes/pve2/tasks?source=active"); got > 2 {
+		t.Fatalf("a minute with a lock read %d running task lists", got)
+	}
+
+	// A new clone begins: its target is locked, and the list of a minute ago
+	// does not have its task.
+	s.set("/nodes/pve1/tasks?source=active", []map[string]any{{"upid": "c", "type": "qmclone", "id": "300", "status": "RUNNING", "starttime": unix(0)}})
+	s.set("/nodes/pve1/tasks?vmid=202", []map[string]any{{"upid": "s", "type": "qmsnapshot", "id": "202", "status": "RUNNING", "starttime": unix(0)}})
+	guests := s.answers["/cluster/resources?type=vm"].([]map[string]any)
+	newTarget := map[string]any{"id": "qemu/301", "type": "qemu", "vmid": 301, "node": "pve1", "status": "stopped", "lock": "clone", "maxmem": 1 << 30, "template": 0}
+	guests[2]["lock"] = "snapshot"
+	s.set("/cluster/resources?type=vm", append(guests, newTarget))
+	s.set("/nodes/pve1/qemu/301/config", map[string]any{"digest": "d301"})
+	s.set("/nodes/pve1/tasks?vmid=301", []any{})
+	s.advance(10 * time.Second)
+	if got := lock("qemu/301"); got["running"] != "true" {
+		t.Fatalf("a clone that began after the last read: %v", got)
+	}
+	if got := lock("qemu/202"); got["running"] != "true" {
+		t.Fatalf("a snapshot that began after the last read of the guest's tasks: %v", got)
+	}
+}
+
+// A backup failure is explained by its storage only when its error is of the
+// storage: a backup that a person stopped is not, even if the storage is
+// full now.
+func TestABackupIsExplainedByItsStorageOnlyWhenItsErrorSaysSo(t *testing.T) {
+	s := newScene([]sceneNode{onlineNode("pve1")}, []sceneStorage{{node: "pve1", name: "nas", status: "available"}},
+		[]sceneGuest{vm(100, "pve1", "running"), vm(101, "pve1", "running")})
+	s.answers["/cluster/resources?type=storage"].([]map[string]any)[0]["disk"] = 95
+	run := func(vmid, status, why string, end time.Duration) map[string]any {
+		task := map[string]any{"upid": fmt.Sprintf("UPID:pve1:%08X:00000000:6B300000:vzdump:%s:root@pam:", end/time.Second, vmid), "type": "vzdump",
+			"id": vmid, "node": "pve1", "status": status, "starttime": unix(end + time.Minute), "endtime": unix(end)}
+		s.answers["/nodes/pve1/tasks/"+task["upid"].(string)+"/log"] = logLines("INFO: starting new backup job: vzdump "+vmid+" --storage nas",
+			"INFO: Starting Backup of VM "+vmid+" (qemu)", "ERROR: Backup of VM "+vmid+" failed - "+why)
+		return task
+	}
+	stopped := run("100", "interrupted by signal", "interrupted by signal", time.Hour)
+	full := run("101", "job errors", "vma_queue_write: write error - No space left on device", 2*time.Hour)
+	s.answers["/nodes/pve1/tasks?typefilter=vzdump"] = []any{stopped, full}
+	s.answers["/cluster/tasks"] = []any{stopped, full}
+	client := s.client(t)
+	refsOf := func(typ string) map[string]refs {
+		entries, err := kindOf(typ).list(context.Background(), client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]refs{}
+		for _, e := range entries {
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(e.Raw, &fields)
+			var r refs
+			_ = json.Unmarshal(fields[refsField], &r)
+			out[e.ID] = r
+		}
+		return out
+	}
+	guests := refsOf(typeVM)
+	if guests["qemu/100"].Backup != "" || guests["qemu/101"].Backup != "storage/pve1/nas" {
+		t.Fatalf("backup storages: 100 %q, 101 %q", guests["qemu/100"].Backup, guests["qemu/101"].Backup)
+	}
+	if r := refsOf(typeTask)[stopped["upid"].(string)]; r.Storage != nil {
+		t.Fatalf("the stopped backup's task uses %v", *r.Storage)
+	}
+}
+
+// The previews say what holds now: a resume of a guest whose storage is still
+// full says so, and a start says that the boot's reason is of the boot.
+func TestThePreviewsSayWhatHoldsNow(t *testing.T) {
+	paused := vm(294, "pve1", "running")
+	failed := vm(291, "pve1", "stopped")
+	s := newScene([]sceneNode{onlineNode("pve1")}, []sceneStorage{{node: "pve1", name: "thin", status: "available"}}, []sceneGuest{paused, failed})
+	s.answers["/cluster/resources?type=storage"].([]map[string]any)[0]["disk"] = 100
+	s.answers["/nodes/pve1/qemu/294/config"] = map[string]any{"digest": "d", "scsi0": "thin:vm-294-disk-0,size=1G"}
+	s.answers["/nodes/pve1/qemu/294/status/current"] = map[string]any{"status": "running", "qmpstatus": "io-error"}
+	s.answers["/nodes/pve1/qemu/291/status/current"] = map[string]any{"status": "stopped"}
+	s.booted("pve1", "OK", "Starting VM 291", "Starting VM 291 failed: volume 'local:iso/gone.iso' does not exist", "TASK OK")
+	client := s.client(t)
+	k := kindOf(typeVM)
+	preview := func(id, action string) string {
+		incarnation := id
+		ref := reference(providerID, "a", typeVM, id)
+		ref.Incarnation = &incarnation
+		p, err := k.previewAction(context.Background(), client, resourcev2.ActionRequest{Reference: ref, Action: action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(p.Warnings, " | ")
+	}
+	if got := preview("qemu/294", "resume"); !strings.Contains(got, "The storage thin of its disks is still 100 percent full") {
+		t.Errorf("resume: %s", got)
+	}
+	if got := preview("qemu/291", "start"); !strings.Contains(got, "At the node's last boot its start failed: volume 'local:iso/gone.iso' does not exist. Unless that has been repaired since") {
+		t.Errorf("start: %s", got)
+	}
+}
+
+// A token that may not read Ceph connects: its Ceph kinds say that they
+// cannot be read.
+func TestATokenThatMayNotReadCephConnects(t *testing.T) {
+	p, err := startedProvider(t, noCephPVE(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/ceph/") {
+			http.Error(w, "Permission check failed (/, Sys.Audit)", http.StatusForbidden)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	if err != nil {
+		t.Fatalf("the connection does not start: %v", err)
+	}
+	catalog, types := catalogTypes(t, p)
+	if !types[typeCephCluster] {
+		t.Fatal("the Ceph kinds are not offered")
+	}
+	pinned := resourcev2.WithCatalogRevisionForRoute(ctx, providerID, lab, catalog.Revision)
+	_, err = p.Enumerate(pinned, resourcev2.EnumerateRequest{Target: resourcev2.ReadTarget{
+		Route: lab, Provider: providerID, Authority: "a", Type: typeCephCluster, Scope: resourcev2.QueryScope{}, Representation: representationID,
+	}, PageSize: 10})
+	if resourcev2.ErrorCode(err) != "FORBIDDEN" {
+		t.Fatalf("listing Ceph: %v", err)
+	}
 }

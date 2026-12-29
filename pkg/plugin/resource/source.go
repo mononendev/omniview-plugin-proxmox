@@ -25,21 +25,45 @@ func (k *kind) source(ctx context.Context, client *proxmox.Client, request resou
 	if p.terminal {
 		return nil
 	}
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(nextPoll(time.Now()))
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 			if err := p.poll(ctx, false); err != nil {
 				return err
 			}
 			if p.terminal {
 				return nil
 			}
+			timer.Reset(nextPoll(time.Now()))
 		}
 	}
+}
+
+// nextPoll is the time until the next poll: the sources of every kind poll at
+// the same moments, the multiples of pollInterval, so that what they read of
+// /cluster/resources is read once for all of them (polled).
+func nextPoll(now time.Time) time.Duration {
+	return now.Truncate(pollInterval).Add(pollInterval).Sub(now)
+}
+
+type polledKey struct{}
+
+// polled marks the reads of a source's poll: they share one read of each
+// /cluster/resources type (RecentClusterResources). A Get or a list that a
+// person asked for reads it again.
+func polled(ctx context.Context) context.Context { return context.WithValue(ctx, polledKey{}, true) }
+
+// clusterResources is ClusterResources, shared by the sources that poll at
+// once.
+func clusterResources(ctx context.Context, client *proxmox.Client, typ proxmox.ResourceType) ([]proxmox.ClusterResource, error) {
+	if shared, _ := ctx.Value(polledKey{}).(bool); shared {
+		return client.RecentClusterResources(ctx, typ)
+	}
+	return client.ClusterResources(ctx, typ)
 }
 
 type seenEntry struct {
@@ -107,7 +131,7 @@ func (p *pollSource) poll(ctx context.Context, initial bool) error {
 }
 
 func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
-	entries, err := p.kind.fetch(ctx, p.client)
+	entries, err := p.kind.fetch(polled(ctx), p.client)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

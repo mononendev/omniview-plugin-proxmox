@@ -139,13 +139,16 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 	}
 }
 
-// probeCeph reports whether an online node answers `ceph status`. A cluster
-// without Ceph is not an error: it has no Ceph kinds.
+// probeCeph reports whether the connection offers the Ceph kinds: an online
+// node answers `ceph status`. A cluster without Ceph is not an error: it has
+// no Ceph kinds. A token that may not read Ceph cannot tell whether the
+// cluster runs it: it connects, and its Ceph kinds say that they cannot be
+// read.
 func probeCeph(ctx context.Context, client *proxmox.Client) (bool, error) {
 	_, err := client.CephStatus(ctx)
 	var unavailable *proxmox.CephUnavailableError
 	switch {
-	case err == nil:
+	case err == nil, proxmox.IsStatus(err, http.StatusForbidden):
 		return true, nil
 	case errors.As(err, &unavailable):
 		return false, nil

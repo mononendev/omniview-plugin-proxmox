@@ -100,6 +100,8 @@ type Client struct {
 	ClusterID string
 	base      *url.URL
 	auth      string
+	// tokenID is the API token, user@realm!name.
+	tokenID string
 	// console holds the optional user login for console sessions, which
 	// PVE does not open for API tokens.
 	console consoleLogin
@@ -144,6 +146,7 @@ func NewClient(c Cluster) (*Client, error) {
 		ClusterID: c.ID,
 		base:      base,
 		auth:      "PVEAPIToken=" + c.TokenID + "=" + c.TokenSecret,
+		tokenID:   c.TokenID,
 		console:   consoleLoginFor(c),
 		http:      &http.Client{Transport: transport, Timeout: requestTimeout},
 	}, nil

@@ -37,7 +37,36 @@ type healthCache struct {
 	backupRuns map[string]BackupRun
 	// buckets bound the reads that a new client makes of everything once.
 	buckets map[string]*bucket
-	now     func() time.Time
+	// locks is when the client first saw the lock of each guest.
+	locks map[string]lockSight
+	now   func() time.Time
+}
+
+type lockSight struct {
+	lock string
+	at   time.Time
+}
+
+// LockSeen is when the client first saw the guest hold lock, as it is now:
+// a read of its tasks from before that cannot have seen the task that took it.
+// The zero time for a guest without a lock.
+func (c *Client) LockSeen(id, lock string) time.Time {
+	now := c.health.clock()
+	c.health.mu.Lock()
+	defer c.health.mu.Unlock()
+	if lock == "" {
+		delete(c.health.locks, id)
+		return time.Time{}
+	}
+	if c.health.locks == nil {
+		c.health.locks = map[string]lockSight{}
+	}
+	sight, ok := c.health.locks[id]
+	if !ok || sight.lock != lock {
+		sight = lockSight{lock: lock, at: now}
+		c.health.locks[id] = sight
+	}
+	return sight.at
 }
 
 type offlineSight struct {
@@ -129,11 +158,17 @@ func (h *healthCache) entry(key string) *cacheEntry {
 // cached returns the value of key, reading it when it is older than ttl. One
 // read of a key runs at a time: sources that poll at once share it.
 func cached[T any](ctx context.Context, c *Client, key string, ttl time.Duration, read func(context.Context) (T, error)) (T, error) {
+	return cachedAfter(ctx, c, key, ttl, time.Time{}, read)
+}
+
+// cachedAfter is cached, and reads again a value that was read before after:
+// a read that cannot have seen what began then.
+func cachedAfter[T any](ctx context.Context, c *Client, key string, ttl time.Duration, after time.Time, read func(context.Context) (T, error)) (T, error) {
 	e := c.health.entry(key)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := c.health.clock()
-	if !e.at.IsZero() && now.Sub(e.at) < e.ttl {
+	if !e.at.IsZero() && now.Sub(e.at) < e.ttl && !e.at.Before(after) {
 		if e.err != nil {
 			var zero T
 			return zero, e.err
@@ -201,8 +236,8 @@ func (c *Client) SeesNodeTasks(ctx context.Context, node string) (bool, error) {
 // cannot show a guest path that takes the right away (it leaves such a path
 // out), so the token must also read the whole ACL (Sys.Audit on /access) and
 // no ACL of a guest path or a pool (whose ACL holds for its guests) may give
-// a role without VM.Audit, to anybody: then VM.Audit that propagates from /vms
-// holds on every guest.
+// the token, its user or a group a role without VM.Audit: then VM.Audit that
+// propagates from /vms holds on every guest.
 func (c *Client) SeesAllGuests(ctx context.Context) (bool, error) {
 	return cached(ctx, c, "all-guests", 10*time.Minute, func(ctx context.Context) (bool, error) {
 		var p Permissions
@@ -215,6 +250,8 @@ func (c *Client) SeesAllGuests(ctx context.Context) (bool, error) {
 		var acl []struct {
 			Path   string `json:"path"`
 			RoleID string `json:"roleid"`
+			Type   string `json:"type"`
+			UGID   string `json:"ugid"`
 		}
 		if err := c.get(ctx, "/access/acl", nil, &acl); err != nil {
 			return false, err
@@ -230,8 +267,12 @@ func (c *Client) SeesAllGuests(ctx context.Context) (bool, error) {
 		for _, r := range roles {
 			audits[r.RoleID] = slices.Contains(strings.Split(r.Privs, ","), "VM.Audit")
 		}
+		user, _, _ := strings.Cut(c.tokenID, "!")
 		for _, a := range acl {
-			if (strings.HasPrefix(a.Path, "/vms/") || strings.HasPrefix(a.Path, "/pool/")) && !audits[a.RoleID] {
+			// Only an ACL of the token, of its user or of a group (any may be
+			// one of the user's) can take the right away.
+			applies := a.Type == "group" || a.Type == "token" && a.UGID == c.tokenID || a.Type == "user" && a.UGID == user
+			if applies && (strings.HasPrefix(a.Path, "/vms/") || strings.HasPrefix(a.Path, "/pool/")) && !audits[a.RoleID] {
 				return false, nil
 			}
 		}
@@ -635,22 +676,42 @@ func (c *Client) BootStartOf(ctx context.Context, node string, boot int64) (Boot
 	return value, err
 }
 
+// The start at boot is a startall task that began between bootStartBefore
+// seconds before the boot time (the uptime is rounded) and bootStartWithin
+// seconds after it: pve-guests runs it as the node boots, before it waits
+// for quorum.
+const (
+	bootStartBefore = 120
+	bootStartWithin = 600
+)
+
 func (c *Client) readBootStart(ctx context.Context, node string, boot int64) (BootStart, error) {
-	// The boot time comes from the uptime, which is rounded.
+	// The boot time comes from the uptime, which is rounded. Proxmox VE gives
+	// the newest tasks first: the list is bounded to the minutes after the
+	// boot, so that a person's later Start all does not push the boot's own
+	// task out of it.
 	tasks, err := c.nodeTasks(ctx, node, url.Values{
-		"typefilter": {"startall"}, "since": {strconv.FormatInt(boot-120, 10)}, "limit": {"5"}, "source": {"all"},
+		"typefilter": {"startall"}, "since": {strconv.FormatInt(boot-bootStartBefore, 10)},
+		"until": {strconv.FormatInt(boot+bootStartWithin, 10)}, "limit": {"50"}, "source": {"all"},
 	})
 	if err != nil {
 		return BootStart{}, err
 	}
-	// The first startall of this boot: one that a person ran later starts no
-	// guest that the boot did not.
+	// The startall that pve-guests runs as the node boots: the first one that
+	// began within minutes of the boot. One that a person ran later is not the
+	// start at boot.
 	var task *nodeTask
 	for i := range tasks {
 		t := &tasks[i]
-		if t.EndTime > 0 && t.StartTime >= boot-120 && (task == nil || t.StartTime < task.StartTime) {
+		if t.StartTime < boot-bootStartBefore || t.StartTime > boot+bootStartWithin {
+			continue
+		}
+		if task == nil || t.StartTime < task.StartTime {
 			task = t
 		}
+	}
+	if task != nil && task.running() {
+		return BootStart{}, nil
 	}
 	if task == nil {
 		return BootStart{}, nil
@@ -713,10 +774,10 @@ func (t nodeTask) running() bool { return t.EndTime == 0 || t.Status == "" || t.
 
 // NodeActiveTasks reads the tasks that run on a node (GET /nodes/{node}/tasks with
 // source=active; Sys.Audit on the node to see those of others). It is read
-// again after nine seconds, as the guests are: a task that began with a lock
-// is seen with it.
-func (c *Client) NodeActiveTasks(ctx context.Context, node string) ([]ActiveTask, error) {
-	return cached(ctx, c, "active/"+node, 9*time.Second, func(ctx context.Context) ([]ActiveTask, error) {
+// again after a minute, or when it was read before after: the time a lock was
+// first seen, so that the task that took the lock is seen with it.
+func (c *Client) NodeActiveTasks(ctx context.Context, node string, after time.Time) ([]ActiveTask, error) {
+	return cachedAfter(ctx, c, "active/"+node, time.Minute, after, func(ctx context.Context) ([]ActiveTask, error) {
 		tasks, err := c.nodeTasks(ctx, node, url.Values{"source": {"active"}, "limit": {"1000"}})
 		if err != nil {
 			return nil, err
@@ -743,9 +804,10 @@ type LastTask struct {
 }
 
 // GuestLastTask reads the newest task of a guest on its node (Sys.Audit on the
-// node to see the tasks of others).
-func (c *Client) GuestLastTask(ctx context.Context, node, vmid string) (LastTask, error) {
-	return cached(ctx, c, "last-task/"+node+"/"+vmid, 2*time.Minute, func(ctx context.Context) (LastTask, error) {
+// node to see the tasks of others), again after two minutes or when it was read
+// before after.
+func (c *Client) GuestLastTask(ctx context.Context, node, vmid string, after time.Time) (LastTask, error) {
+	return cachedAfter(ctx, c, "last-task/"+node+"/"+vmid, 2*time.Minute, after, func(ctx context.Context) (LastTask, error) {
 		tasks, err := c.nodeTasks(ctx, node, url.Values{"vmid": {vmid}, "limit": {"1"}, "source": {"all"}})
 		if err != nil {
 			return LastTask{}, err
@@ -816,7 +878,7 @@ type Snapshot struct {
 type snapshotRead struct {
 	digest string
 	at     time.Time
-	list   []Snapshot
+	raws   []json.RawMessage
 }
 
 // snapshotReadEvery is how often the snapshots of a guest whose configuration
@@ -824,22 +886,55 @@ type snapshotRead struct {
 // whose digest the guest's configuration read gives.
 const snapshotReadEvery = 6 * time.Hour
 
-// GuestSnapshotList gives the snapshots of a guest, read again when the digest
-// of its configuration is not the one of the last read, or six hours later,
-// while the client has reads left (SnapshotReadsPerMinute). ok is false when
-// they were never read.
-func (c *Client) GuestSnapshotList(ctx context.Context, g GuestRef, digest string) ([]Snapshot, bool) {
+// knownSnapshots is the last read of a guest's snapshots: same says that it
+// was made at the configuration of digest, fresh that it was less than
+// snapshotReadEvery ago as well.
+func (c *Client) knownSnapshots(id, digest string) (raws []json.RawMessage, same, fresh bool) {
 	c.health.mu.Lock()
-	read, known := c.health.snapshots[g.ID]
+	read, known := c.health.snapshots[id]
 	c.health.mu.Unlock()
+	same = known && digest != "" && read.digest == digest
+	return read.raws, same, same && c.health.clock().Sub(read.at) < snapshotReadEvery
+}
+
+// readSnapshots reads a guest's snapshots and keeps them for its digest.
+func (c *Client) readSnapshots(ctx context.Context, g GuestRef, digest string) ([]json.RawMessage, error) {
 	now := c.health.clock()
-	fresh := known && read.digest == digest && now.Sub(read.at) < snapshotReadEvery
-	if fresh || !c.health.take("snapshots", SnapshotReadsPerMinute) {
-		return read.list, known && read.digest == digest
-	}
 	raws, err := c.GuestSnapshots(ctx, g)
-	if err != nil {
-		return read.list, known && read.digest == digest
+	if err != nil || digest == "" {
+		return raws, err
+	}
+	c.health.mu.Lock()
+	if c.health.snapshots == nil {
+		c.health.snapshots = map[string]snapshotRead{}
+	}
+	c.health.snapshots[g.ID] = snapshotRead{digest: digest, at: now, raws: raws}
+	c.health.mu.Unlock()
+	return raws, nil
+}
+
+// SnapshotsAt gives the snapshots of a guest (GET .../snapshot) as Proxmox VE
+// answers them, read again only when the digest of its configuration changed
+// or six hours later. With no digest it reads them.
+func (c *Client) SnapshotsAt(ctx context.Context, g GuestRef, digest string) ([]json.RawMessage, error) {
+	if raws, _, fresh := c.knownSnapshots(g.ID, digest); fresh {
+		return raws, nil
+	}
+	return c.readSnapshots(ctx, g, digest)
+}
+
+// GuestSnapshotList gives the snapshots of a guest as SnapshotsAt does, while
+// the client has reads left (SnapshotReadsPerMinute). ok is false when they
+// were not read at that digest.
+func (c *Client) GuestSnapshotList(ctx context.Context, g GuestRef, digest string) ([]Snapshot, bool) {
+	raws, same, fresh := c.knownSnapshots(g.ID, digest)
+	if !fresh && c.health.take("snapshots", SnapshotReadsPerMinute) {
+		if read, err := c.readSnapshots(ctx, g, digest); err == nil {
+			raws, same = read, true
+		}
+	}
+	if !same {
+		return nil, false
 	}
 	list := make([]Snapshot, 0, len(raws))
 	for _, raw := range raws {
@@ -852,12 +947,6 @@ func (c *Client) GuestSnapshotList(ctx context.Context, g GuestRef, digest strin
 		}
 		list = append(list, Snapshot{Name: head.Name, Time: head.SnapTime})
 	}
-	c.health.mu.Lock()
-	if c.health.snapshots == nil {
-		c.health.snapshots = map[string]snapshotRead{}
-	}
-	c.health.snapshots[g.ID] = snapshotRead{digest: digest, at: now, list: list}
-	c.health.mu.Unlock()
 	return list, true
 }
 

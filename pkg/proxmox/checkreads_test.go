@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,7 +42,43 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Permission check failed", http.StatusForbidden)
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/tasks") {
+		answer = taskList(answer, q)
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": answer})
+}
+
+// taskList answers a node's task list as Proxmox VE does: the tasks that
+// began between since and until, newest first, at most limit.
+func taskList(answer any, q url.Values) any {
+	tasks, ok := answer.([]map[string]any)
+	if !ok {
+		return answer
+	}
+	start := func(t map[string]any) int64 {
+		switch v := t["starttime"].(type) {
+		case int64:
+			return v
+		case int:
+			return int64(v)
+		}
+		return 0
+	}
+	out := []map[string]any{}
+	for _, t := range tasks {
+		if since, err := strconv.ParseInt(q.Get("since"), 10, 64); err == nil && start(t) < since {
+			continue
+		}
+		if until, err := strconv.ParseInt(q.Get("until"), 10, 64); err == nil && start(t) > until {
+			continue
+		}
+		out = append(out, t)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return start(out[i]) > start(out[j]) })
+	if limit, err := strconv.Atoi(q.Get("limit")); err == nil && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func (f *fakePVE) count(key string) int {
@@ -130,11 +169,16 @@ func TestSeesAllGuestsReadsTheACL(t *testing.T) {
 		want  bool
 	}{
 		{"auditor everywhere", map[string]map[string]int{"/vms": {"VM.Audit": 1}, "/access": {"Sys.Audit": 1}},
-			[]map[string]any{{"path": "/", "roleid": "PVEAuditor"}}, true},
-		{"NoAccess on a guest", map[string]map[string]int{"/vms": {"VM.Audit": 1}, "/access": {"Sys.Audit": 1}},
-			[]map[string]any{{"path": "/", "roleid": "PVEAuditor"}, {"path": "/vms/105", "roleid": "NoAccess"}}, false},
-		{"NoAccess on a pool", map[string]map[string]int{"/vms": {"VM.Audit": 1}, "/access": {"Sys.Audit": 1}},
-			[]map[string]any{{"path": "/", "roleid": "PVEAuditor"}, {"path": "/pool/web", "roleid": "NoAccess"}}, false},
+			[]map[string]any{{"path": "/", "roleid": "PVEAuditor", "type": "token", "ugid": "root@pam!t"}}, true},
+		{"NoAccess of the token on a guest", map[string]map[string]int{"/vms": {"VM.Audit": 1}, "/access": {"Sys.Audit": 1}},
+			[]map[string]any{{"path": "/", "roleid": "PVEAuditor", "type": "token", "ugid": "root@pam!t"}, {"path": "/vms/105", "roleid": "NoAccess", "type": "token", "ugid": "root@pam!t"}}, false},
+		{"NoAccess of its user on a guest", map[string]map[string]int{"/vms": {"VM.Audit": 1}, "/access": {"Sys.Audit": 1}},
+			[]map[string]any{{"path": "/vms/105", "roleid": "NoAccess", "type": "user", "ugid": "root@pam"}}, false},
+		{"NoAccess of a group on a pool", map[string]map[string]int{"/vms": {"VM.Audit": 1}, "/access": {"Sys.Audit": 1}},
+			[]map[string]any{{"path": "/pool/web", "roleid": "NoAccess", "type": "group", "ugid": "tenants"}}, false},
+		// A tenant's role on its pool takes nothing from this token.
+		{"a role of another user on a pool", map[string]map[string]int{"/vms": {"VM.Audit": 1}, "/access": {"Sys.Audit": 1}},
+			[]map[string]any{{"path": "/pool/web", "roleid": "NoAccess", "type": "user", "ugid": "tenant@pve"}, {"path": "/vms/105", "roleid": "NoAccess", "type": "token", "ugid": "tenant@pve!x"}}, true},
 		{"VM.Audit on /vms without propagate", map[string]map[string]int{"/vms": {"VM.Audit": 0}, "/access": {"Sys.Audit": 1}},
 			[]map[string]any{}, false},
 		{"the ACL cannot be read", map[string]map[string]int{"/vms": {"VM.Audit": 1}}, nil, false},
@@ -498,5 +542,41 @@ func TestSnapshotsAreReadAtABoundedRate(t *testing.T) {
 	}
 	if known < SnapshotReadsPerMinute {
 		t.Fatalf("a minute knows %d guests", known)
+	}
+}
+
+// The start at boot is the startall that began as the node booted. A person's
+// later Start all runs are newer, and Proxmox VE gives the newest first: they
+// must not push the boot's own task out, nor count as the start at boot.
+func TestBootStartIsTheTaskOfTheBoot(t *testing.T) {
+	const boot = int64(1_000_000)
+	task := func(n int, start int64, status string) map[string]any {
+		return map[string]any{"upid": fmt.Sprintf("UPID:n1:%08X:00000000:%08X:startall::root@pam:", n, start), "type": "startall",
+			"status": status, "starttime": start, "endtime": start + 30}
+	}
+	bootTask := task(0, boot+40, "OK")
+	answers := map[string]any{
+		"/nodes/n1/tasks/" + bootTask["upid"].(string) + "/log": logOf("Starting VM 100", "TASK OK"),
+	}
+	tasks := []map[string]any{bootTask}
+	for i := 1; i <= 5; i++ {
+		later := task(i, boot+86400+int64(i)*60, "OK")
+		tasks = append(tasks, later)
+		answers["/nodes/n1/tasks/"+later["upid"].(string)+"/log"] = logOf("Starting VM 291", "Starting VM 291 failed: volume 'local:iso/gone.iso' does not exist", "TASK OK")
+	}
+	answers["/nodes/n1/tasks?typefilter=startall"] = tasks
+	_, c, _ := fakeClient(t, answers)
+	got, err := c.BootStartOf(context.Background(), "n1", boot)
+	if err != nil || !got.Done || !got.Started["100"] || len(got.Failed) != 0 {
+		t.Fatalf("start at boot: %+v, %v", got, err)
+	}
+
+	// The boot's task is gone from the node's index (weeks of tasks later):
+	// a later Start all is not the start at boot, so it cannot be told.
+	answers["/nodes/n1/tasks?typefilter=startall"] = tasks[1:]
+	_, c, _ = fakeClient(t, answers)
+	got, err = c.BootStartOf(context.Background(), "n1", boot)
+	if err != nil || got.Done {
+		t.Fatalf("a later Start all is taken for the start at boot: %+v, %v", got, err)
 	}
 }

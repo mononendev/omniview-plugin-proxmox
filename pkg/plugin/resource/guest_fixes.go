@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -117,7 +119,7 @@ func (k *kind) previewAction(ctx context.Context, client *proxmox.Client, reques
 		default:
 			preview.Changes = append(preview.Changes, sdkaction.Change{Path: "/status", Op: sdkaction.ChangeReplace, Before: quoted(state), After: quoted("running")})
 			if reason := bootFailure(ctx, client, p.g); reason != "" {
-				preview.Warnings = append(preview.Warnings, cutUTF8("The start at the node's boot failed: "+reason+". It can fail again for the same reason.", sdkaction.MaxPreviewTextBytes))
+				preview.Warnings = append(preview.Warnings, cutUTF8("At the node's last boot its start failed: "+reason+". Unless that has been repaired since, it fails again.", sdkaction.MaxPreviewTextBytes))
 			}
 			if p.state.HA.Managed == 1 {
 				preview.Warnings = append(preview.Warnings, "HA manages the "+k.noun+": the start asks HA to start it.")
@@ -131,6 +133,9 @@ func (k *kind) previewAction(ctx context.Context, client *proxmox.Client, reques
 			preview.Changes = append(preview.Changes, sdkaction.Change{Path: "/status", Op: sdkaction.ChangeReplace, Before: quoted(state), After: quoted("running")})
 			if state == "io-error" {
 				preview.Warnings = append(preview.Warnings, "It was paused by an I/O error. Unless the cause is gone, such as a full storage, it pauses again.")
+				for _, said := range fullStorages(ctx, client, p.g) {
+					preview.Warnings = append(preview.Warnings, cutUTF8(said, sdkaction.MaxPreviewTextBytes))
+				}
 			}
 		}
 	}
@@ -139,6 +144,37 @@ func (k *kind) previewAction(ctx context.Context, client *proxmox.Client, reques
 	}
 	return preview, nil
 }
+
+// fullStorages says of each storage with a disk of the guest that is full or
+// not active on its node now: a resume then pauses it again at once.
+func fullStorages(ctx context.Context, client *proxmox.Client, g proxmox.GuestRef) []string {
+	detail, ok := client.GuestDetails(ctx, []proxmox.Guest{{ID: g.ID, Node: g.Node}})[g.ID]
+	if !ok {
+		return nil
+	}
+	all, err := client.RecentClusterResources(ctx, proxmox.ResourceTypeStorage)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range all {
+		var st storageHead
+		if json.Unmarshal(e.Raw, &st) != nil || st.Node != g.Node || !slices.Contains(detail.Storage, st.Storage) {
+			continue
+		}
+		switch {
+		case st.Status != "available":
+			out = append(out, "The storage "+st.Storage+" of its disks is not active on its node.")
+		case st.MaxDisk > 0 && percent(st.Disk, st.MaxDisk) >= storageFullPercent:
+			out = append(out, fmt.Sprintf("The storage %s of its disks is still %g percent full: free space first.", st.Storage, percent(st.Disk, st.MaxDisk)))
+		}
+	}
+	return out
+}
+
+// storageFullPercent is the use from which a resume preview calls a storage
+// full: what is left cannot take a guest's writes for long.
+const storageFullPercent = 99
 
 // bootFailure is why the start of the guest failed at its node's last boot, or
 // "" when it did not or that cannot be read.

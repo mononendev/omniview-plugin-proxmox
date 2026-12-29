@@ -329,7 +329,8 @@ func TestLifecycleActionPostsAndWaitsForTask(t *testing.T) {
 	f.exitStatus = "can't lock file '/var/lock/qemu-server/lock-100.conf' - got timeout"
 	_, err = act(vms, client, "stop", "qemu/100")
 	opErr := opError(t, vms, err)
-	if opErr.Code != "PROVIDER_ERROR" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") {
+	// The task ended with an error: Omniview takes CONFLICT for a known failure, PROVIDER_ERROR for an unknown outcome.
+	if opErr.Code != "CONFLICT" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") || !strings.Contains(opErr.Message, "What the task did before the error stays") {
 		t.Fatalf("unexpected error %+v", opErr)
 	}
 	if f.writes[1].path != "/nodes/pve2/qemu/100/status/stop" {
@@ -886,7 +887,7 @@ func TestSnapshotListSkipsTemplatesAndUnknownGuests(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("list %+v %v", entries, err)
 	}
-	if strings.Join(paths, ",") != "/api2/json/cluster/resources,/api2/json/nodes/pve1/lxc/200/snapshot" {
+	if strings.Join(paths, ",") != "/api2/json/cluster/resources,/api2/json/nodes/pve1/lxc/200/config,/api2/json/nodes/pve1/lxc/200/snapshot" {
 		t.Fatalf("read %v", paths)
 	}
 }

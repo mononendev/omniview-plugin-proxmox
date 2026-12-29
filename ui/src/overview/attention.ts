@@ -1,6 +1,7 @@
 import type { DetailListRow, DetailListSection } from '@omniviewdev/runtime/ui/pages/v1';
 import type { ConnectionFindingsV1, ConnectionFindingV1 } from '@omniviewdev/runtime/ui/v2';
 
+import { RESOURCE_KEYS } from '../constants';
 import { objectRef } from '../kinds/sections';
 import type { CephStatusSummary } from '../utils/cephStatus';
 
@@ -24,6 +25,25 @@ function findingRow(finding: ConnectionFindingV1): DetailListRow {
     detail: finding.stale ? `${finding.sentence} (not confirmed since; it may be old)` : finding.sentence,
   };
 }
+
+/** The words of a type in "Not all checked": the type ids are the catalog's, not a person's. */
+const TYPE_WORDS: Readonly<Record<string, string>> = {
+  [RESOURCE_KEYS.node]: 'Nodes',
+  [RESOURCE_KEYS.storage]: 'Storage',
+  [RESOURCE_KEYS.virtualMachine]: 'Virtual machines',
+  [RESOURCE_KEYS.container]: 'Containers',
+  [RESOURCE_KEYS.task]: 'Tasks',
+  [RESOURCE_KEYS.snapshot]: 'Snapshots',
+};
+
+/** Why the checks could not judge a type, in a person's words. */
+const WHY_WORDS: Readonly<Record<string, string>> = {
+  undecided: 'some checks cannot tell yet',
+  unavailable: 'what the checks read is not available',
+  denied: 'the token may not read what the checks need',
+};
+
+const gapWords = (type: string, why: string): string => `${TYPE_WORDS[type] ?? type}: ${WHY_WORDS[why] ?? why}`;
 
 const note = (id: string, label: string, role: 'healthy' | 'attention' | 'error' | 'progress' | 'stopped', text: string, detail?: string): DetailListRow => ({
   id,
@@ -51,7 +71,7 @@ export function attentionSection(found: ConnectionFindingsV1, ceph: CephStatusSu
     if (left > 0) rows.push(note('more', 'More', 'attention', `${String(left)} more ${left === 1 ? 'finding' : 'findings'} in Problems`));
     if (found.muted > 0) rows.push(note('muted', 'Muted', 'stopped', `${String(found.muted)} ${found.muted === 1 ? 'finding is' : 'findings are'} snoozed or suppressed`));
     if (!found.checked) {
-      rows.push(note('unchecked', 'Not all checked', 'attention', 'The checks could not judge everything', found.notChecked.length === 0 ? found.why : found.notChecked.map((gap) => `${gap.type}: ${gap.why}`).join(', ')));
+      rows.push(note('unchecked', 'Not all checked', 'attention', 'The checks could not judge everything', found.notChecked.length === 0 ? (found.why === undefined ? undefined : (WHY_WORDS[found.why] ?? found.why)) : found.notChecked.map((gap) => gapWords(gap.type, gap.why)).join('; ')));
     } else if (found.total === 0 && found.muted === 0 && problems === 0) {
       rows.push(note('well', 'Healthy', 'healthy', 'The checks found nothing wrong'));
     }

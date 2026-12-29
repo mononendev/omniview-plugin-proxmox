@@ -16,6 +16,10 @@ describe('attentionSection', () => {
     const unchecked = attentionSection({ state: 'ready', checked: false, why: 'denied', notChecked: [{ type: 'proxmox::v1::Node', why: 'denied' }], total: 0, muted: 0, findings: [] }, undefined, false);
     expect(unchecked.rows.map((row) => row.id)).toEqual(['unchecked']);
     expect(unchecked.title).toBe('Needs attention');
+    expect(unchecked.rows[0]?.detail).toBe('Nodes: the token may not read what the checks need');
+    const mixed = attentionSection({ state: 'ready', checked: false, why: 'undecided', notChecked: [{ type: 'proxmox::v1::Container', why: 'undecided' }, { type: 'proxmox::v1::Storage', why: 'unavailable' }], total: 0, muted: 0, findings: [] }, undefined, false);
+    expect(mixed.rows[0]?.detail).toBe('Containers: some checks cannot tell yet; Storage: what the checks read is not available');
+    expect(mixed.rows[0]?.detail).not.toContain('proxmox::');
 
     const unknown = attentionSection({ state: 'unavailable' }, undefined, false);
     expect(unknown.rows.map((row) => row.id)).toEqual(['checks']);

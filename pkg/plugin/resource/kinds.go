@@ -73,7 +73,7 @@ func clusterKind(typ, label, noun string, apiType proxmox.ResourceType, entryTyp
 		sourceEnabled:    true,
 		relationships:    relationshipsOf(entryType),
 		list: func(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry, error) {
-			all, err := client.ClusterResources(ctx, apiType)
+			all, err := clusterResources(ctx, client, apiType)
 			if err != nil {
 				return nil, err
 			}
@@ -435,13 +435,18 @@ func (k *kind) ClassifyError(err error) error {
 			Message: invalidMessage(apiErr), Fields: invalidFields(apiErr),
 		}
 	case errors.As(err, &taskErr):
+		// Proxmox VE ran the task and says how it ended: the outcome is known.
+		// CONFLICT is a class that Omniview takes for an answer to the request
+		// (failed), where PROVIDER_ERROR would leave it unknown. What the task
+		// did before its error is not undone, and the words say so.
 		what := "The Proxmox task"
 		if isWrite {
 			what = "The task to " + writeErr.what
 		}
 		return &resourcev2.ResourceOperationError{
-			Err: err, Code: "PROVIDER_ERROR", Title: "Task failed",
-			Message: what + " failed: " + taskErr.ExitStatus,
+			Err: err, Code: "CONFLICT", Title: "Task failed",
+			Message: what + " ended with an error: " + strings.TrimSuffix(strings.TrimSpace(taskErr.ExitStatus), ".") +
+				". What the task did before the error stays; read the object again before another try.",
 		}
 	case proxmox.IsStatus(err, http.StatusUnauthorized):
 		return &resourcev2.ResourceOperationError{
