@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -43,6 +44,9 @@ type Entry struct {
 	// It is empty when Proxmox reports nothing that does, or when that could
 	// not be read.
 	Incarnation string
+	// Derived holds the facts the plugin derived for the entry's checks; nil
+	// for none.
+	Derived *resourcev2.DerivedFacts
 }
 
 // ClusterResource is one /cluster/resources entry; Type routes it to a kind.
@@ -60,12 +64,18 @@ type Version struct {
 
 // APIError is a non-2xx response from the Proxmox API.
 type APIError struct {
+	// Kind is what the request was: a read, or the kind of write.
+	Kind       WriteKind
 	StatusCode int
 	// Reason is the HTTP reason phrase; Proxmox puts its error message there.
 	Reason string
 	// Errors holds Proxmox's per-parameter messages from a rejected request
 	// (400 parameter verification failed), keyed by parameter name.
 	Errors map[string]string
+	// NotRun is the proof that Proxmox did not run the write (WriteNotRun).
+	NotRun bool
+	// proxmoxBody says that the body was Proxmox's JSON, not a proxy's page.
+	proxmoxBody bool
 }
 
 func (e *APIError) Error() string {
@@ -90,12 +100,15 @@ type Client struct {
 	ClusterID string
 	base      *url.URL
 	auth      string
+	// tokenID is the API token, user@realm!name.
+	tokenID string
 	// console holds the optional user login for console sessions, which
 	// PVE does not open for API tokens.
 	console consoleLogin
 	http    *http.Client
 	ceph    cephRoute
 	storage guestDetailCache
+	health  healthCache
 }
 
 // NewClient builds a client for cluster. The token secret lives only in the
@@ -133,6 +146,7 @@ func NewClient(c Cluster) (*Client, error) {
 		ClusterID: c.ID,
 		base:      base,
 		auth:      "PVEAPIToken=" + c.TokenID + "=" + c.TokenSecret,
+		tokenID:   c.TokenID,
 		console:   consoleLoginFor(c),
 		http:      &http.Client{Transport: transport, Timeout: requestTimeout},
 	}, nil
@@ -171,30 +185,30 @@ func (c *Client) ClusterResources(ctx context.Context, typ ResourceType) ([]Clus
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) error {
-	return c.do(ctx, http.MethodGet, path, query, nil, into)
+	return c.do(ctx, notAWrite, http.MethodGet, path, query, nil, into)
 }
 
-// post sends a form-encoded POST; into, if not nil, receives the data.
-func (c *Client) post(ctx context.Context, path string, form url.Values, into any) error {
-	return c.do(ctx, http.MethodPost, path, nil, form, into)
+// post sends a form-encoded POST of kind; into, if not nil, receives the data.
+func (c *Client) post(ctx context.Context, kind WriteKind, path string, form url.Values, into any) error {
+	return c.do(ctx, kind, http.MethodPost, path, nil, form, into)
 }
 
-// put sends a form-encoded PUT; into, if not nil, receives the data.
-func (c *Client) put(ctx context.Context, path string, form url.Values, into any) error {
-	return c.do(ctx, http.MethodPut, path, nil, form, into)
+// put sends a form-encoded PUT of kind; into, if not nil, receives the data.
+func (c *Client) put(ctx context.Context, kind WriteKind, path string, form url.Values, into any) error {
+	return c.do(ctx, kind, http.MethodPut, path, nil, form, into)
 }
 
-// del sends a DELETE with query parameters; into, if not nil, receives the data.
-func (c *Client) del(ctx context.Context, path string, query url.Values, into any) error {
-	return c.do(ctx, http.MethodDelete, path, query, nil, into)
+// del sends a DELETE of kind with query parameters; into, if not nil, receives the data.
+func (c *Client) del(ctx context.Context, kind WriteKind, path string, query url.Values, into any) error {
+	return c.do(ctx, kind, http.MethodDelete, path, query, nil, into)
 }
 
 // do sends one API request with the token. form, when not nil, is the
 // urlencoded body. into, when not nil, receives the response's data, which
 // must be present; with a nil into the data is ignored (writes often answer
 // null).
-func (c *Client) do(ctx context.Context, method, path string, query, form url.Values, into any) error {
-	return c.send(ctx, c.authorizeToken, method, path, query, form, into)
+func (c *Client) do(ctx context.Context, kind WriteKind, method, path string, query, form url.Values, into any) error {
+	return c.send(ctx, c.authorizeToken, kind, method, path, query, form, into)
 }
 
 // endpoint returns the URL of an API path. Callers build paths from
@@ -219,7 +233,7 @@ func (c *Client) authorizeToken(req *http.Request) {
 // send is do with the request's credentials set by authorize. It records a
 // span, a log line and metrics per call; none carries a body, header, query
 // or provider error text.
-func (c *Client) send(ctx context.Context, authorize func(*http.Request), method, path string, query, form url.Values, into any) error {
+func (c *Client) send(ctx context.Context, authorize func(*http.Request), kind WriteKind, method, path string, query, form url.Values, into any) error {
 	route := apiRoute(path)
 	attrs := []attribute.KeyValue{
 		attribute.String("http.request.method", method),
@@ -230,7 +244,7 @@ func (c *Client) send(ctx context.Context, authorize func(*http.Request), method
 	}
 	ctx, span := Tracer().Start(ctx, "proxmox.api.request", trace.WithAttributes(attrs...))
 	start := time.Now()
-	status, respBytes, err := c.exchange(ctx, authorize, method, path, query, form, into)
+	status, respBytes, err := c.exchange(ctx, authorize, kind, method, path, query, form, into)
 	elapsed := time.Since(start)
 
 	if status > 0 {
@@ -265,7 +279,7 @@ func (c *Client) send(ctx context.Context, authorize func(*http.Request), method
 
 // exchange performs the request and returns the HTTP status (0 when no
 // response arrived) and the bytes read from the response body.
-func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), method, path string, query, form url.Values, into any) (status int, respBytes int64, err error) {
+func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), kind WriteKind, method, path string, query, form url.Values, into any) (status int, respBytes int64, err error) {
 	u, err := c.endpoint(path)
 	if err != nil {
 		return 0, 0, err
@@ -297,13 +311,14 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), me
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		reason := strings.TrimSpace(strings.TrimPrefix(resp.Status, fmt.Sprint(resp.StatusCode)))
-		apiErr := &APIError{StatusCode: resp.StatusCode, Reason: reason}
+		apiErr := &APIError{Kind: kind, StatusCode: resp.StatusCode, Reason: reason}
 		var failure struct {
 			Errors map[string]string `json:"errors"`
 		}
 		if json.NewDecoder(io.LimitReader(counted, maxResponseBytes)).Decode(&failure) == nil {
-			apiErr.Errors = failure.Errors
+			apiErr.Errors, apiErr.proxmoxBody = failure.Errors, true
 		}
+		apiErr.NotRun = kind == TaskWrite && apiErr.refusedTask()
 		_, _ = io.Copy(io.Discard, io.LimitReader(counted, maxResponseBytes))
 		return status, 0, apiErr
 	}
@@ -329,6 +344,85 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), me
 		return status, 0, fmt.Errorf("decode %s data: %w", path, err)
 	}
 	return status, 0, nil
+}
+
+// WriteKind is what a write request does in Proxmox VE, which decides what an error answer to it proves. Every write
+// says its kind: post, put and del take one.
+type WriteKind int
+
+const (
+	// notAWrite is a read, a login or a console, whose outcome nobody judges.
+	notAWrite WriteKind = iota
+	// TaskWrite starts a worker: power actions, create, clone, migrate, snapshot create, rollback and delete, and
+	// delete. Proxmox checks the request before it forks the worker, and the worker waits for the parent's go, so
+	// Proxmox's own refusal (a 4xx other than 408, or a 500 with its reason in the status line) and pveproxy's
+	// refusals before it forwards the request (501, 595) prove that nothing was done. The exception is a 500 about
+	// the node's task list under /var/log/pve/tasks/, which the parent writes after it let the worker go. Every other
+	// 5xx (a proxy's 502, 503, 504, 520, 524, pveproxy's 596 and above) is an answer that was lost.
+	TaskWrite
+	// ConfigWrite edits a configuration synchronously, key after key (PUT …/config): an error can come after some
+	// keys were written, so its status proves nothing. The client reads the configuration again (UpdateGuestConfig).
+	ConfigWrite
+	// AgentWrite hands a command to the guest agent, which can run it after Proxmox gave up waiting: Proxmox's
+	// answer never proves that it did not run.
+	AgentWrite
+)
+
+// refusedTask reports whether the answer to a TaskWrite is a refusal before any work.
+func (e *APIError) refusedTask() bool {
+	switch code := e.StatusCode; {
+	case code == http.StatusRequestTimeout:
+		return false
+	case code >= 400 && code < 500, code == http.StatusNotImplemented, code == 595:
+		return true
+	case code == http.StatusInternalServerError:
+		// The only error after the worker was let go is the parent's record of it among the node's active tasks.
+		return e.ownReason() && !strings.Contains(e.Reason, "/var/log/pve/tasks/")
+	}
+	return false
+}
+
+// ownAnswer says that Proxmox's handler answered, and so has ended: a 4xx other than 408, or a 500 with its own
+// reason, with its JSON body. A proxy's answer, a timeout and pveproxy's own codes leave the handler working.
+func (e *APIError) ownAnswer() bool {
+	switch code := e.StatusCode; {
+	case !e.proxmoxBody, code == http.StatusRequestTimeout:
+		return false
+	case code >= 400 && code < 500:
+		return true
+	}
+	return e.StatusCode == http.StatusInternalServerError && e.ownReason()
+}
+
+// ConfigModified reports whether err is Proxmox's refusal of a configuration edit whose digest is not the one of the
+// configuration any more: it compares them before it writes anything. qemu-server says "checksum mismatch (file change
+// by other user?)", pve-container (PVE::Tools::assert_if_modified) "detected modified configuration - file changed by
+// other user? Try again.", in PVE 8 and 9.
+func ConfigModified(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Kind == ConfigWrite && apiErr.StatusCode == http.StatusInternalServerError &&
+		apiErr.ownReason() && (strings.HasPrefix(apiErr.Reason, "detected modified configuration") ||
+		strings.HasPrefix(apiErr.Reason, "checksum mismatch"))
+}
+
+// ownReason says that the status line holds Proxmox's own message, which it puts there with a JSON body, and not a
+// proxy's word for the status.
+func (e *APIError) ownReason() bool {
+	return e.proxmoxBody && e.Reason != "" && e.Reason != http.StatusText(e.StatusCode)
+}
+
+// ProxmoxAnswered reports whether err is the answer of Proxmox VE's own handler (ownAnswer), not of a proxy, of
+// pveproxy for a node it could not reach, a timeout or a lost connection.
+func ProxmoxAnswered(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.ownAnswer()
+}
+
+// WriteNotRun reports whether err proves that Proxmox did not run a write: NotRun of its APIError, which the kind
+// of the write decides.
+func WriteNotRun(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.NotRun
 }
 
 // IsStatus reports whether err is an APIError with the given HTTP status.

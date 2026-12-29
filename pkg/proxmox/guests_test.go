@@ -150,7 +150,7 @@ func TestUpdateGuestConfigEncodesForm(t *testing.T) {
 
 	err := client.UpdateGuestConfig(context.Background(), GuestRef{ID: "qemu/100", Node: "pve2"},
 		map[string]string{"cores": "4", "onboot": "1", "description": "a b&c"},
-		[]string{"tags", "balloon"}, "abc123")
+		[]string{"tags", "balloon"}, "abc123", "abc123")
 	if err != nil {
 		t.Fatal(err)
 	}

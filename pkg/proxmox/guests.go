@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -77,11 +79,115 @@ func (c *Client) FindGuest(ctx context.Context, id string) (GuestRef, error) {
 	return GuestRef{}, &GuestNotFoundError{ID: id}
 }
 
+// GuestState is what Proxmox says of a guest now (status/current): its
+// status (running, stopped) and its lock (backup, migrate…), empty when it
+// has none.
+type GuestState struct {
+	Status string `json:"status"`
+	// QMPStatus is QEMU's own status of a VM that runs: running, paused,
+	// io-error, suspended…; empty for a container.
+	QMPStatus string `json:"qmpstatus"`
+	Lock      string `json:"lock"`
+	// PID is the process of a guest that runs (QEMU's, or the container's init), and Uptime how long it has run,
+	// in seconds; both are left out or 0 for a guest that does not run. They are kept as Proxmox wrote them.
+	PID    json.RawMessage `json:"pid"`
+	Uptime json.RawMessage `json:"uptime"`
+	// HA is whether HA manages the guest, and the state of HA's manager for it (not the requested state).
+	HA struct {
+		Managed int    `json:"managed"`
+		State   string `json:"state"`
+	} `json:"ha"`
+}
+
+// SameRun reports whether after is the same run of the guest as s, read before: the same status, QEMU status and
+// process, an uptime that went on, and neither a lock nor HA, which can act on the guest later. A power action that
+// failed and left its guest so changed nothing of how it runs.
+func (s GuestState) SameRun(after GuestState) bool {
+	if s.Lock != "" || after.Lock != "" || s.HA.Managed != 0 || after.HA.Managed != 0 ||
+		s.Status == "" || s.Status != after.Status || s.QMPStatus != after.QMPStatus {
+		return false
+	}
+	pid, ok1 := rawNumber(s.PID)
+	afterPID, ok2 := rawNumber(after.PID)
+	up, ok3 := rawNumber(s.Uptime)
+	afterUp, ok4 := rawNumber(after.Uptime)
+	// A guest that is not stopped has a process; one whose process is not told cannot be compared.
+	return ok1 && ok2 && ok3 && ok4 && pid == afterPID && (pid == 0) == (s.Status == "stopped") && (pid == 0 || afterUp >= up)
+}
+
+// rawNumber reads a number Proxmox wrote as a number or a string, 0 when absent; ok is false for anything else.
+func rawNumber(raw json.RawMessage) (n float64, ok bool) {
+	text := strings.Trim(string(raw), `"`)
+	if text == "" || text == "null" {
+		return 0, true
+	}
+	n, err := strconv.ParseFloat(text, 64)
+	return n, err == nil
+}
+
+// Task is a task of a node's list.
+type Task struct {
+	UPID    string `json:"upid"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	EndTime int64  `json:"endtime"`
+}
+
+// HARequestedState is the state that HA is asked to keep the guest in
+// (started, stopped, disabled, ignored), from its HA resource; started when
+// the resource names none, HA's default. ok is false when HA does not manage
+// the guest (Proxmox answers "no such resource").
+func (c *Client) HARequestedState(ctx context.Context, g GuestRef) (state string, ok bool, err error) {
+	typ, vmid, _ := strings.Cut(g.ID, "/")
+	sid := map[string]string{"qemu": "vm:", "lxc": "ct:"}[typ] + vmid
+	var resource struct {
+		State string `json:"state"`
+	}
+	err = c.get(ctx, "/cluster/ha/resources/"+url.PathEscape(sid), nil, &resource)
+	var apiErr *APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusInternalServerError && strings.HasPrefix(apiErr.Reason, "no such resource"):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
+	case resource.State == "":
+		return "started", true, nil
+	}
+	return resource.State, true, nil
+}
+
+// ActiveTasks lists the tasks of the guest that run now. Proxmox gives each
+// task of the node's active list the status RUNNING until it ends; the list
+// can still hold one that ended, with its status and end time, until the node
+// archives it: such a task is left out.
+func (c *Client) ActiveTasks(ctx context.Context, g GuestRef) ([]Task, error) {
+	_, vmid, _ := strings.Cut(g.ID, "/")
+	var listed []Task
+	if err := c.get(ctx, "/nodes/"+url.PathEscape(g.Node)+"/tasks", url.Values{"vmid": {vmid}, "source": {"active"}}, &listed); err != nil {
+		return nil, err
+	}
+	running := listed[:0]
+	for _, t := range listed {
+		if t.EndTime == 0 && (t.Status == "" || t.Status == "RUNNING") {
+			running = append(running, t)
+		}
+	}
+	return running, nil
+}
+
+// GuestState reads the guest's state from its node, not from
+// /cluster/resources, which can be some seconds old.
+func (c *Client) GuestState(ctx context.Context, g GuestRef) (GuestState, error) {
+	var state GuestState
+	err := c.get(ctx, g.path("/status/current"), nil, &state)
+	return state, err
+}
+
 // GuestStatusAction runs POST .../status/{action} (start, shutdown, reboot,
 // stop, suspend, resume) and returns the task's UPID.
 func (c *Client) GuestStatusAction(ctx context.Context, g GuestRef, action string) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/status/"+url.PathEscape(action)), url.Values{}, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/status/"+url.PathEscape(action)), url.Values{}, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -94,7 +200,7 @@ func (c *Client) GuestStatusAction(ctx context.Context, g GuestRef, action strin
 func (c *Client) DeleteGuest(ctx context.Context, g GuestRef) (string, error) {
 	var upid string
 	query := url.Values{"purge": {"1"}, "destroy-unreferenced-disks": {"1"}}
-	if err := c.del(ctx, g.path(""), query, &upid); err != nil {
+	if err := c.del(ctx, TaskWrite, g.path(""), query, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -135,9 +241,16 @@ func (c *Client) VMPending(ctx context.Context, g GuestRef) ([]any, error) {
 }
 
 // UpdateGuestConfig sets the keys of set and deletes the keys in del with
-// PUT .../config. A non-empty digest makes Proxmox reject the change when
-// the config was modified since the digest was read.
-func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[string]string, del []string, digest string) error {
+// one PUT .../config. A non-empty digest makes Proxmox reject the change when
+// the config was modified since the digest was read. base is the digest of
+// the configuration the edit started from: digest, when one is sent.
+//
+// Proxmox writes the keys one after the other, so an error answer proves
+// nothing by itself. The configuration is read again: when its digest is still
+// base, and the guest is not a container that may be running (whose resources
+// Proxmox changes before it writes its configuration), nothing was changed,
+// and the APIError says so (NotRun).
+func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[string]string, del []string, digest, base string) error {
 	form := url.Values{}
 	for k, v := range set {
 		form.Set(k, v)
@@ -150,7 +263,63 @@ func (c *Client) UpdateGuestConfig(ctx context.Context, g GuestRef, set map[stri
 	if digest != "" {
 		form.Set("digest", digest)
 	}
-	return c.put(ctx, g.path("/config"), form, nil)
+	err := c.put(ctx, ConfigWrite, g.path("/config"), form, nil)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case digest != "" && ConfigModified(err):
+			// Compared before anything is written.
+			apiErr.NotRun = true
+		case apiErr.ownAnswer() && base != "":
+			apiErr.NotRun = c.configUnchanged(ctx, g, base, apiErr)
+		}
+	}
+	return err
+}
+
+// configUnchanged reports whether the guest's configuration is the one of
+// digest after Proxmox's handler ended with answer, and nothing else of the
+// guest changed: a container that may run has its resources changed before
+// its configuration is written, one that is stopped gets the volume of a new
+// mount point before it, and a VM's hotplug or pending change, which fails
+// with a 400 too, can unplug a device without writing it (and still unplug
+// it later). A read that fails proves nothing.
+func (c *Client) configUnchanged(ctx context.Context, g GuestRef, digest string, answer *APIError) bool {
+	if _, current, err := c.GuestConfig(ctx, g); err != nil || current != digest {
+		return false
+	}
+	container := strings.HasPrefix(g.ID, "lxc/")
+	if container && changeFailed(answer) {
+		return false
+	}
+	if container || answer.StatusCode == http.StatusBadRequest && !valueRefused(answer) {
+		state, err := c.GuestState(ctx, g)
+		return err == nil && state.Status == "stopped"
+	}
+	return true
+}
+
+// appliedErrors are the words of qemu-server (PVE 8 and 9) for a change it applied to a VM, in a 400 "Parameter
+// verification failed" too: "hotplug problem - …" and "error unplugging cpuN" of a running VM, "unable to apply
+// pending change …" of a stopped one, and pve-container's "unable to hotplug …".
+var appliedErrors = []string{"hotplug problem", "unable to apply pending change", "error unplugging", "unable to hotplug"}
+
+// valueRefused says that a 400 is Proxmox's refusal of a value before it wrote anything: "Parameter verification
+// failed", with no word of a change it applied.
+func valueRefused(answer *APIError) bool {
+	return strings.HasPrefix(answer.Reason, "Parameter verification failed") && len(answer.Errors) > 0 && !changeFailed(answer)
+}
+
+// changeFailed says that a change failed while Proxmox applied it, after others of the same request may have been.
+func changeFailed(answer *APIError) bool {
+	for _, msg := range answer.Errors {
+		for _, applied := range appliedErrors {
+			if strings.Contains(msg, applied) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // CreateGuest creates guest vmid of guestType (qemu or lxc) on node with
@@ -163,7 +332,7 @@ func (c *Client) CreateGuest(ctx context.Context, node, guestType string, vmid i
 	}
 	values.Set("vmid", strconv.Itoa(vmid))
 	var upid string
-	if err := c.post(ctx, "/nodes/"+url.PathEscape(node)+"/"+url.PathEscape(guestType), values, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, "/nodes/"+url.PathEscape(node)+"/"+url.PathEscape(guestType), values, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -172,7 +341,7 @@ func (c *Client) CreateGuest(ctx context.Context, node, guestType string, vmid i
 // CloneGuest clones the guest with POST .../clone and returns the task's UPID.
 func (c *Client) CloneGuest(ctx context.Context, g GuestRef, form url.Values) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/clone"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/clone"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -182,7 +351,7 @@ func (c *Client) CloneGuest(ctx context.Context, g GuestRef, form url.Values) (s
 // returns the task's UPID.
 func (c *Client) MigrateGuest(ctx context.Context, g GuestRef, form url.Values) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/migrate"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/migrate"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -210,7 +379,7 @@ func (c *Client) AgentExec(ctx context.Context, g GuestRef, command []string, in
 	var out struct {
 		PID int64 `json:"pid"`
 	}
-	if err := c.post(ctx, g.path("/agent/exec"), form, &out); err != nil {
+	if err := c.post(ctx, AgentWrite, g.path("/agent/exec"), form, &out); err != nil {
 		return 0, err
 	}
 	return out.PID, nil
@@ -248,7 +417,7 @@ func (c *Client) CreateSnapshot(ctx context.Context, g GuestRef, name, descripti
 		form.Set("vmstate", "1")
 	}
 	var upid string
-	if err := c.post(ctx, g.path("/snapshot"), form, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/snapshot"), form, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -258,7 +427,7 @@ func (c *Client) CreateSnapshot(ctx context.Context, g GuestRef, name, descripti
 // returns the task's UPID.
 func (c *Client) DeleteSnapshot(ctx context.Context, g GuestRef, name string) (string, error) {
 	var upid string
-	if err := c.del(ctx, g.path("/snapshot/"+url.PathEscape(name)), nil, &upid); err != nil {
+	if err := c.del(ctx, TaskWrite, g.path("/snapshot/"+url.PathEscape(name)), nil, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil
@@ -268,7 +437,7 @@ func (c *Client) DeleteSnapshot(ctx context.Context, g GuestRef, name string) (s
 // POST .../snapshot/{name}/rollback and returns the task's UPID.
 func (c *Client) RollbackSnapshot(ctx context.Context, g GuestRef, name string) (string, error) {
 	var upid string
-	if err := c.post(ctx, g.path("/snapshot/"+url.PathEscape(name)+"/rollback"), url.Values{}, &upid); err != nil {
+	if err := c.post(ctx, TaskWrite, g.path("/snapshot/"+url.PathEscape(name)+"/rollback"), url.Values{}, &upid); err != nil {
 		return "", err
 	}
 	return upid, nil

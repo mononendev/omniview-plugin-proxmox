@@ -26,9 +26,12 @@ export function bytesCell(data: NativeObject, field: string): Cell {
 /** The width of a table column of ratio cells: the bar at its least width, the percentage beside it and the cell's padding. A fixed column does not clip, so a narrower one draws over the next. */
 export const RATIO_COLUMN_WIDTH = 128;
 
-/** A fraction 0–1, drawn as a ratio bar and a percentage; zones colour it (`thresholds`). The kit writes the percentage: a `text` of ours would reserve 18 characters beside the bar. */
+/**
+ * A fraction 0–1, drawn as a ratio bar and a percentage; zones colour it (`thresholds`). The kit writes the percentage: a `text` of ours would reserve 18 characters beside the bar. A usage below zero
+ * is no value: Proxmox VE answers a negative CPU for the first sample after a container starts again.
+ */
 export function ratioCell(value: number | undefined, label: string, thresholds?: readonly { readonly at: number; readonly tone: 'success' | 'warning' | 'error' }[]): Cell {
-  if (value === undefined) return none();
+  if (value === undefined || value < 0) return none();
   return { kind: 'ratio', value, label, ...(thresholds === undefined ? {} : { thresholds }) };
 }
 

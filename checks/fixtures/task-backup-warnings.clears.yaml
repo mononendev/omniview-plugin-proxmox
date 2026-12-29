@@ -1,0 +1,95 @@
+# A run that ended well without warnings, one with warnings that a later run superseded, a failed run, one that runs, another task.
+types:
+- type: proxmox::v1::Task
+  displayName: Tasks
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: taskType
+    kind: string
+    track: none
+  - name: backupRun
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: 'UPID:pve1:00193C00:00941B00:6B32C000:vzdump::root@pam:'
+  type: proxmox::v1::Task
+  address:
+    id: 'UPID:pve1:00193C00:00941B00:6B32C000:vzdump::root@pam:'
+  facts:
+    taskType: vzdump
+    backupRun:
+      attributed: 'false'
+      end: '2026-12-28T19:45:00Z'
+      reason: OK
+      state: ok
+      storage: nas
+      superseded: 'false'
+- id: 'UPID:pve1:00193A00:00941900:6B32BE00:vzdump::root@pam:'
+  type: proxmox::v1::Task
+  address:
+    id: 'UPID:pve1:00193A00:00941900:6B32BE00:vzdump::root@pam:'
+  facts:
+    taskType: vzdump
+    backupRun:
+      attributed: 'false'
+      end: '2026-12-27T19:45:00Z'
+      reason: 'WARNINGS: 2'
+      state: ok
+      storage: nas
+      superseded: 'true'
+      warning: 'fs-freeze failed - guest agent not running'
+      warnings: '2'
+- id: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  type: proxmox::v1::Task
+  address:
+    id: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  facts:
+    taskType: vzdump
+    backupRun:
+      attributed: 'true'
+      end: '2026-12-28T19:40:42Z'
+      reason: job errors
+      state: failed
+      storage: nas
+      superseded: 'false'
+- id: 'UPID:pve1:00193900:00941800:6B32BD00:vzdump::root@pam:'
+  type: proxmox::v1::Task
+  address:
+    id: 'UPID:pve1:00193900:00941800:6B32BD00:vzdump::root@pam:'
+  facts:
+    taskType: vzdump
+    backupRun:
+      state: running
+- id: 'UPID:pve1:001944BB:009521FF:6B32BDE9:qmsnapshot:290:root@pam:'
+  type: proxmox::v1::Task
+  address:
+    id: 'UPID:pve1:001944BB:009521FF:6B32BDE9:qmsnapshot:290:root@pam:'
+  facts:
+    taskType: qmsnapshot
+    backupRun: {}
+expect:
+- subject: 'UPID:pve1:00193C00:00941B00:6B32C000:vzdump::root@pam:'
+  check: proxmox/task.backup-warnings
+  outcome: clear
+- subject: 'UPID:pve1:00193A00:00941900:6B32BE00:vzdump::root@pam:'
+  check: proxmox/task.backup-warnings
+  outcome: clear
+- subject: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  check: proxmox/task.backup-warnings
+  outcome: clear
+- subject: 'UPID:pve1:00193900:00941800:6B32BD00:vzdump::root@pam:'
+  check: proxmox/task.backup-warnings
+  outcome: clear
+- subject: 'UPID:pve1:001944BB:009521FF:6B32BDE9:qmsnapshot:290:root@pam:'
+  check: proxmox/task.backup-warnings
+  outcome: clear

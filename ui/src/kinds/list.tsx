@@ -1,18 +1,20 @@
-import { CellView, type Cell, type DataTableColumn } from '@omniviewdev/kit';
+import { CellView, ConfirmDialog, type Cell, type DataTableColumn } from '@omniviewdev/kit';
 import type { ContextV1, FrameV1, ListPageDefinition, ListPageV1, ListPageViewV1, ListSource } from '@omniviewdev/runtime/ui/pages/v1';
 import { typeVisualKey, type VisualKey } from '@omniviewdev/runtime/ui/v2';
-import { useLayoutEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 
 import { connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
-import { PROVIDER, RESOURCE_KEYS } from '../constants';
+import { PROVIDER } from '../constants';
 import type { Entry } from '../data/entries';
+import { newest as newestOf } from '../data/newest';
 import { useKindRows } from '../data/useKindRows';
 import { logsMenuItem } from '../logs';
 import { PLUGIN_NAME } from '../plugin';
-import { shellMenuItem } from '../shell';
+import { NO_SSH_SETTINGS, shellMenuItems, shellSettingsOf } from '../shell';
 import { formatPercent } from '../utils/format';
 
 import type { KindColumn, KindDefinition } from './definition';
+import { listDeletes } from './delete';
 import { holdWindow, windowOf } from './host';
 
 // The ONE list page of the plugin: any type, drawn from its definition. The host's list page draws the definition (the columns, the words) and the source the page's hook answers; nothing
@@ -49,13 +51,6 @@ export const tableColumns = (kind: KindDefinition): ReadonlyArray<DataTableColum
 /** The visual key of a type: what the tile, the sidebar and the tab draw it as. */
 export const typeKeyOf = (kind: Pick<KindDefinition, 'type'>): VisualKey => typeVisualKey(PROVIDER, kind.type);
 
-/** What the page lets be deleted: Proxmox refuses to destroy a running guest, so only a stopped one is offered it; a snapshot goes whatever state its guest is in. */
-function deletable(kind: KindDefinition): true | ((entry: Entry) => boolean) | undefined {
-  if (kind.type === RESOURCE_KEYS.virtualMachine || kind.type === RESOURCE_KEYS.container) return (entry) => entry.data.status === 'stopped';
-  if (kind.type === RESOURCE_KEYS.snapshot) return true;
-  return undefined;
-}
-
 export function listDefinition(kind: KindDefinition): ListPageDefinition<Entry> {
   return {
     title: kind.nouns.other,
@@ -69,9 +64,10 @@ export function listDefinition(kind: KindDefinition): ListPageDefinition<Entry> 
     rowDetail: (entry) => ({ page: kind.detailPage, params: { id: entry.id } }),
     rowLabel: kind.name,
     rowMenu: (entry) => {
-      const held = windowOf(entry.record.route.connection);
-      const items = [shellMenuItem(held?.panel?.terminal, entry), logsMenuItem(held?.panel, entry, held?.scope ?? '')];
-      return items.flatMap((item) => (item === undefined ? [] : [item]));
+      const held = windowOf(entry.record.route.connection, kind.type);
+      const logs = logsMenuItem(held?.panel, entry, held?.scope ?? '');
+      const shellOptions = held === undefined ? {} : { latest: () => held.latest(entry.id), onFailed: () => held.shellFailed(entry) };
+      return [...shellMenuItems(held?.panel?.terminal, entry, held?.shell ?? NO_SSH_SETTINGS, shellOptions), ...(logs === undefined ? [] : [logs])];
     },
   };
 }
@@ -108,18 +104,44 @@ export function useKindPage(kind: KindDefinition, { plugin, route, panel }: Cont
   const rows = useKindRows(kind.type, chosen?.id);
   const scope = connection.named ?? '';
   const connectionID = chosen?.id;
+  const shell = useMemo(() => shellSettingsOf(chosen), [chosen]);
+  // The rows shown now, for a shell whose record is replaced while it starts.
+  const [newest] = useState(() => newestOf<readonly Entry[]>([]));
+  useEffect(() => newest.set(rows.entries), [newest, rows.entries]);
+  // The shell of a row that could not be opened, which the list says.
+  const [failedShell, setFailedShell] = useState<Entry | undefined>(undefined);
   // The row's menu is built when it opens, from what the page was given.
-  useLayoutEffect(() => (connectionID === undefined ? undefined : holdWindow(connectionID, { panel, scope })), [connectionID, panel, scope]);
+  useLayoutEffect(
+    () =>
+      connectionID === undefined
+        ? undefined
+        : holdWindow(connectionID, kind.type, { panel, scope, shell, latest: (id) => newest.get().find((entry) => entry.id === id), shellFailed: setFailedShell }),
+    [connectionID, kind.type, panel, scope, shell, newest],
+  );
   const source = useMemo<ListSource<Entry>>(
     () => ({ state: rows.state, rows: rows.entries, complete: rows.complete, refreshing: rows.refreshing, refresh: rows.refresh }),
     [rows.state, rows.entries, rows.complete, rows.refreshing, rows.refresh],
   );
   const frame = kindFrame(kind, connection);
   if (chosen === undefined) return { frame, source: pending ? WAITING : NO_CONNECTIONS };
-  const remove = deletable(kind);
+  const remove = listDeletes(kind);
+  const layer =
+    failedShell === undefined ? undefined : (
+      <ConfirmDialog
+        title="Couldn't open a shell"
+        icon="square-terminal"
+        subject={{ name: kind.name(failedShell), kind: kind.nouns.one, meta: failedShell.id }}
+        message="The host could not open a shell for this object. Open it again, or from the object's page; the terminal tab, if one opened, says why."
+        confirmLabel="Close"
+        phase="result"
+        onConfirm={() => setFailedShell(undefined)}
+        onCancel={() => setFailedShell(undefined)}
+      />
+    );
   return {
     frame,
     source,
+    ...(layer === undefined ? {} : { layer }),
     record: recordOf,
     typeTarget: rows.typeTarget,
     ...(remove === undefined ? {} : { delete: remove }),

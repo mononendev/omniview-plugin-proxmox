@@ -1,8 +1,6 @@
 package resource
 
 import (
-	"encoding/json"
-
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 )
 
@@ -34,6 +32,8 @@ type guestAction struct {
 	done string
 	// qemuOnly actions are not offered for containers.
 	qemuOnly bool
+	// preview says the action answers a dry run (guest_fixes.go).
+	preview bool
 	// when are the availability conditions; reason says why they fail.
 	when   []sdkaction.Condition
 	reason string
@@ -73,7 +73,7 @@ var notTemplate = sdkaction.Condition{
 
 var guestActions = []guestAction{
 	{
-		id: "start", label: "Start", icon: "play", order: 10, effect: sdkaction.EffectWrite, done: "Started",
+		id: "start", label: "Start", icon: "play", order: 10, effect: sdkaction.EffectWrite, done: "Started", preview: true,
 		description: withNoun("Start the ", "."),
 		confirm:     withNoun("Starts the ", "."),
 		when:        []sdkaction.Condition{fieldEquals("status", "stopped"), notTemplate},
@@ -109,7 +109,7 @@ var guestActions = []guestAction{
 		reason:      "Only a running virtual machine can be suspended.",
 	},
 	{
-		id: "resume", label: "Resume", icon: "play", order: 60, effect: sdkaction.EffectWrite, done: "Resumed", qemuOnly: true,
+		id: "resume", label: "Resume", icon: "play", order: 60, effect: sdkaction.EffectWrite, done: "Resumed", qemuOnly: true, preview: true,
 		description: text("Resume a paused virtual machine."),
 		confirm:     text("Resumes the paused virtual machine."),
 		when: []sdkaction.Condition{
@@ -131,7 +131,7 @@ func availability(reason string, when ...sdkaction.Condition) *sdkaction.Availab
 
 // descriptor builds the lifecycle descriptor for a guest kind with this noun.
 func (a guestAction) descriptor(noun string) sdkaction.Descriptor {
-	return sdkaction.Descriptor{
+	d := sdkaction.Descriptor{
 		ID: a.id, Label: a.label, Icon: a.icon, Description: a.description(noun),
 		Scope: sdkaction.ScopeInstance, Effect: a.effect,
 		Group: groupPower, Order: a.order,
@@ -139,6 +139,10 @@ func (a guestAction) descriptor(noun string) sdkaction.Descriptor {
 		Confirmation: &sdkaction.Confirmation{Title: a.label + " {name}?", Message: a.confirm(noun), Label: a.label},
 		Availability: availability(a.reason, a.when...),
 	}
+	if a.preview {
+		d.Preview = sdkaction.PreviewDryRun
+	}
+	return d
 }
 
 var configAction = sdkaction.Descriptor{
@@ -255,7 +259,7 @@ func (k *kind) actionDescriptors() []sdkaction.Descriptor {
 	if k.guestType == "qemu" {
 		out = append(out, guestExecAction, pendingAction)
 	}
-	out = append(out, configAction, updateConfigAction)
+	out = append(out, deleteSnapshotAction, configAction, updateConfigAction, liveAction, hostViewAction, brokerRetryAction)
 	return out
 }
 
@@ -271,13 +275,4 @@ var rollbackAction = sdkaction.Descriptor{
 		Message: "Resets the guest to this snapshot. Changes made since the snapshot are lost.",
 	},
 	ParamsSchema: noParams(),
-}
-
-// guestStatus reads the status of a guest body.
-func guestStatus(raw json.RawMessage) (status string) {
-	var head struct {
-		Status string `json:"status"`
-	}
-	_ = json.Unmarshal(raw, &head)
-	return head.Status
 }

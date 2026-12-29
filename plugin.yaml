@@ -1,5 +1,5 @@
 id: proxmox
-version: 0.4.0
+version: 0.5.0
 min_ide_version: 0.37.0
 name: Proxmox VE
 icon: SiProxmox
@@ -27,6 +27,13 @@ capabilities:
     - signals
     - log.v2
     - ui
+    - checks
+checks:
+    packs:
+        - checks/nodes.yaml
+        - checks/storage.yaml
+        - checks/guests.yaml
+        - checks/tasks.yaml
 accent:
     colors:
         primary: '#E57000'

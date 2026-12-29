@@ -1,0 +1,104 @@
+# Offline for longer than five minutes, counted from the LRM, and from the plugin where HA status cannot be read.
+types:
+- type: proxmox::v1::Node
+  displayName: Nodes
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: nodeState
+    kind: stringMap
+    track: none
+  - name: quorum
+    kind: stringMap
+    track: none
+  - name: memoryTotal
+    kind: number
+    track: none
+  - name: guestMemory
+    kind: number
+    track: none
+  - name: certificates
+    kind: strings
+    track: none
+  - name: certificateEnds
+    kind: stringMap
+    track: none
+  - name: zfsPools
+    kind: strings
+    track: none
+  - name: zfsHealth
+    kind: stringMap
+    track: none
+  - name: smartDisks
+    kind: strings
+    track: none
+  - name: smartHealth
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: node/pve2
+  type: proxmox::v1::Node
+  address:
+    id: node/pve2
+  facts:
+    nodeState:
+      status: offline
+      maintenance: 'false'
+      since: '2026-12-28T19:40:00Z'
+      sinceSource: lrm
+    quorum:
+      local: 'false'
+      quorate: 'true'
+    memoryTotal: 8324440064
+    guestMemory: 805306368
+- id: node/pve3
+  type: proxmox::v1::Node
+  address:
+    id: node/pve3
+  facts:
+    nodeState:
+      status: unknown
+      maintenance: 'false'
+      since: '2026-12-28T19:50:00Z'
+      sinceSource: plugin
+    quorum:
+      local: 'false'
+      quorate: 'true'
+    memoryTotal: 8324440064
+    guestMemory: 805306368
+- id: node/pve4
+  type: proxmox::v1::Node
+  address:
+    id: node/pve4
+  facts:
+    nodeState:
+      status: unknown
+      maintenance: 'false'
+      atLeastSince: '2026-12-28T19:50:00Z'
+      sinceSource: plugin-start
+    quorum:
+      local: 'false'
+      quorate: 'true'
+    memoryTotal: 8324440064
+expect:
+- subject: node/pve2
+  check: proxmox/node.offline
+  outcome: fire
+  message: The node is offline since 2026-12-28T19:40:00Z, counted from its last HA report.
+- subject: node/pve3
+  check: proxmox/node.offline
+  outcome: fire
+  message: The node is unknown since 2026-12-28T19:50:00Z, counted from when the plugin saw it go offline.
+- subject: node/pve4
+  check: proxmox/node.offline
+  outcome: fire
+  message: 'The node is unknown since 2026-12-28T19:50:00Z, counted from when the plugin started and found it offline: it went offline before.'

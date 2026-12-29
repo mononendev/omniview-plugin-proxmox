@@ -19,7 +19,7 @@ func managerSession(t *testing.T, ws func(ctx context.Context, conn *websocket.C
 	t.Helper()
 	f := &fakePVE{t: t, ws: ws}
 	byKey := map[string]sdkexec.Handler{}
-	for _, h := range handlers(f.clients()) {
+	for _, h := range handlers(f.clients(), noManagers) {
 		byKey[h.ID()] = h
 	}
 	out := exectest.NewRecordingOutput()
@@ -28,7 +28,7 @@ func managerSession(t *testing.T, ws func(ctx context.Context, conn *websocket.C
 
 	pctx := &types.PluginContext{Context: context.Background()}
 	sess, err := mgr.CreateResourceSession(pctx, sdkexec.SessionOptions{
-		ResourcePlugin: pluginID, ResourceKey: keyNode,
+		ResourcePlugin: pluginID, ResourceKey: keyNode, Params: map[string]string{ParamMode: "termproxy"},
 		ResourceData: body(map[string]any{"id": "node/ares", "node": "ares"}), TTY: true,
 	})
 	if err != nil {
@@ -96,14 +96,14 @@ func TestManagerCloseSessionWhileConnecting(t *testing.T) {
 		<-r.Context().Done() // never answers
 	}}
 	byKey := map[string]sdkexec.Handler{}
-	for _, h := range handlers(f.clients()) {
+	for _, h := range handlers(f.clients(), noManagers) {
 		byKey[h.ID()] = h
 	}
 	mgr := sdkexec.NewManager(sdkexec.ManagerConfig{Handlers: byKey, Sink: exectest.NewRecordingOutput()})
 	t.Cleanup(mgr.Close)
 	pctx := &types.PluginContext{Context: context.Background()}
 	sess, err := mgr.CreateResourceSession(pctx, sdkexec.SessionOptions{
-		ResourcePlugin: pluginID, ResourceKey: keyNode,
+		ResourcePlugin: pluginID, ResourceKey: keyNode, Params: map[string]string{ParamMode: "termproxy"},
 		ResourceData: body(map[string]any{"id": "node/ares"}), TTY: true,
 	})
 	if err != nil {

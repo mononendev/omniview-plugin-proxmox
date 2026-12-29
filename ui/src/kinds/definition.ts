@@ -44,4 +44,6 @@ export type KindDefinition = {
   readonly defaultSort: { readonly column: string; readonly direction: 'ascending' | 'descending' };
   /** The state the object is in, in words and as a role, for the page's header. */
   readonly state?: (entry: Entry) => { readonly label: string; readonly role: StatusRole } | undefined;
+  /** Rows the Summary of an object's page adds after its columns. */
+  readonly summaryRows?: (entry: Entry) => readonly { readonly id: string; readonly label: string; readonly cell: Cell }[];
 };

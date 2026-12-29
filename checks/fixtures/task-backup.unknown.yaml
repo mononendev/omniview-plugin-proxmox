@@ -1,0 +1,34 @@
+# A backup task whose log is not read yet.
+types:
+- type: proxmox::v1::Task
+  displayName: Tasks
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: taskType
+    kind: string
+    track: none
+  - name: backupRun
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  type: proxmox::v1::Task
+  address:
+    id: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  facts:
+    taskType: vzdump
+expect:
+- subject: 'UPID:pve1:00193800:00941700:6B32BC00:vzdump::root@pam:'
+  check: proxmox/task.backup-failed
+  outcome: unknown
+  reason: missing

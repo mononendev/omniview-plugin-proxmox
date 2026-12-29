@@ -55,6 +55,9 @@ type kindWrites struct {
 	descriptors func() []sdkaction.Descriptor
 	action      func(context.Context, *proxmox.Client, resourcev2.ActionRequest) (resourcev2.Value, error)
 	mutate      func(context.Context, *proxmox.Client, resourcev2.MutationRequest) (resourcev2.Record, error)
+	// preview answers the dry runs of the actions that declare one, and holds
+	// their runs to its revision; nil for a kind without.
+	preview func(context.Context, *proxmox.Client, resourcev2.ActionRequest) (sdkaction.Preview, error)
 }
 
 var _ resourcev2.ErrorClassifier = (*kind)(nil)
@@ -70,7 +73,7 @@ func clusterKind(typ, label, noun string, apiType proxmox.ResourceType, entryTyp
 		sourceEnabled:    true,
 		relationships:    relationshipsOf(entryType),
 		list: func(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry, error) {
-			all, err := client.ClusterResources(ctx, apiType)
+			all, err := clusterResources(ctx, client, apiType)
 			if err != nil {
 				return nil, err
 			}
@@ -80,7 +83,14 @@ func clusterKind(typ, label, noun string, apiType proxmox.ResourceType, entryTyp
 					out = append(out, e.Entry)
 				}
 			}
-			if err := addRefs(ctx, client, entryType, out); err != nil {
+			details, err := addRefs(ctx, client, entryType, out)
+			if err != nil {
+				return nil, err
+			}
+			if err := addKeys(ctx, client, entryType, out); err != nil {
+				return nil, err
+			}
+			if err := deriveFacts(ctx, client, entryType, out, details); err != nil {
 				return nil, err
 			}
 			return out, nil
@@ -100,6 +110,7 @@ func guestKind(typ, label, noun, guestType string) *kind {
 		descriptors: k.actionDescriptors,
 		action:      k.observeAction(k.action),
 		mutate:      k.observeMutate(k.mutate),
+		preview:     k.previewAction,
 	}
 	return k
 }
@@ -148,6 +159,8 @@ func (k *kind) resourceType() resourcev2.ResourceType {
 		DefaultRepresentation: representationID,
 		Capabilities:          capabilities,
 		AcquireOnConnect:      k.acquireOnConnect,
+		Facts:                 factsOf(k.typ),
+		Keys:                  keysOf(k.typ),
 	}
 }
 
@@ -163,13 +176,36 @@ func (k *kind) registration() resourcev2.Registration[proxmox.Client] {
 		r.Source = k.source
 	}
 	if k.writes != nil {
-		r.Mutate = k.writes.mutate
+		mutate, action := k.writes.mutate, k.writes.action
+		if mutate != nil {
+			r.Mutate = func(ctx context.Context, client *proxmox.Client, request resourcev2.MutationRequest) (resourcev2.Record, error) {
+				record, err := mutate(ctx, client, request)
+				return record, writeOutcome(err)
+			}
+		}
 		if k.writes.descriptors != nil {
-			r.Action = k.writes.action
+			r.Action = func(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+				value, err := action(ctx, client, request)
+				return value, writeOutcome(err)
+			}
 			r.Actions = k.writes.descriptors()
+		}
+		if k.writes.preview != nil {
+			r.PreviewAction, r.PinsRevision = k.writes.preview, true
 		}
 	}
 	return r
+}
+
+// writeOutcome tells the host that a write which Proxmox did not run was not made. Each handler sends at most one write
+// request, and its kind decides what proves that Proxmox did not run it (proxmox.WriteNotRun): Proxmox's own refusal
+// of a task write, an unchanged configuration after a config edit, never a command of the guest agent. Any other
+// failure is judged by its class, which the handler chose so that a write that may have happened is not called refused.
+func writeOutcome(err error) error {
+	if proxmox.WriteNotRun(err) {
+		return resourcev2.WriteRefused(err)
+	}
+	return err
 }
 
 func (k *kind) get(ctx context.Context, client *proxmox.Client, request resourcev2.GetRequest) (resourcev2.Record, error) {
@@ -277,7 +313,7 @@ func sameIncarnation(requested, got *string) bool {
 }
 
 // revision names the state of a native entry. Proxmox has none of its own, so
-// it is a digest of the entry without refsField, which the plugin adds. The
+// it is a digest of the entry without refsField and keysField, which the plugin adds. The
 // usage of a running guest changes it at each poll; that of a stopped one, the
 // only kind that can be deleted, is constant.
 func revision(raw json.RawMessage) (string, error) {
@@ -286,6 +322,7 @@ func revision(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	delete(fields, refsField)
+	delete(fields, keysField)
 	native, err := json.Marshal(fields)
 	if err != nil {
 		return "", err
@@ -334,6 +371,7 @@ func (k *kind) record(ref resourcev2.ResourceReference, e proxmox.Entry) (resour
 		Body:           body,
 		Representation: nativeRepresentation(),
 		Coverage:       resourcev2.Coverage{Kind: "complete"},
+		Derived:        e.Derived,
 	}
 	if k.writes != nil {
 		current, err := revision(e.Raw)
@@ -397,23 +435,48 @@ func (k *kind) ClassifyError(err error) error {
 			Suggestions: []string{suggestion},
 		}
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:
+		message := invalidMessage(apiErr)
+		if apiErr.NotRun {
+			message += ". Nothing was saved."
+		}
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "INVALID_INPUT", Title: "Rejected by Proxmox",
-			Message: invalidMessage(apiErr), Fields: invalidFields(apiErr),
+			Message: message, Fields: invalidFields(apiErr),
 		}
 	case errors.As(err, &taskErr):
+		// Proxmox VE ran the task, and it ended with an error. A task that ran
+		// may have done a part of its work (a destroy, a migration, a clone, a
+		// rollback), and nothing tells how much: no class of a refusal, which
+		// Omniview takes for proof that nothing was written, ever stands for it.
+		// Omniview 0.37 has no class for "failed, may have done a part" of an
+		// action (PARTIAL_RESULT is read so only in a stream of events), so it
+		// says that the outcome is not known; the words say what Proxmox VE
+		// said and that what the task did stays.
 		what := "The Proxmox task"
 		if isWrite {
 			what = "The task to " + writeErr.what
 		}
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "PROVIDER_ERROR", Title: "Task failed",
-			Message: what + " failed: " + taskErr.ExitStatus,
+			Message: what + " ended with an error: " + strings.TrimSuffix(strings.TrimSpace(taskErr.ExitStatus), ".") +
+				". What the task did before the error stays; read the object again before another try.",
 		}
 	case proxmox.IsStatus(err, http.StatusUnauthorized):
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "UNAUTHORIZED", Title: "Unauthorized",
 			Message: "The Proxmox API token was rejected.",
+		}
+	case isWrite && proxmox.WriteNotRun(err) && errors.As(err, &apiErr):
+		reason, _, _ := strings.Cut(strings.TrimSpace(apiErr.Reason), "\n")
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "CONFLICT", Title: "Refused by Proxmox",
+			Message: "Proxmox VE did not " + writeErr.what + ": " + strings.TrimSuffix(reason, ".") + ". Nothing was changed.",
+		}
+	case isWrite && errors.As(err, &apiErr) && apiErr.Kind == proxmox.TaskWrite:
+		// No answer of Proxmox's own came: the task may have started.
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "PROVIDER_ERROR", Title: "Result not known",
+			Message: "Whether Proxmox VE did " + writeErr.what + " is not known: " + proxmoxSaid(err) + " Read the object again before another try.",
 		}
 	case proxmox.IsStatus(err, http.StatusForbidden):
 		return &resourcev2.ResourceOperationError{

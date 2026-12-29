@@ -37,13 +37,11 @@ export function MetricsTab({ entry }: { readonly entry: Entry }) {
       {specs.map((spec) => {
         const series = chartSeries(spec, past);
         return (
-          <SectionCard key={spec.id} title={spec.title} meta={`last ${range.label}`}>
+          <SectionCard key={spec.id} title={spec.title} meta={`last ${range.label}`} pad>
             {series.length === 0 ? (
               <Notice tone="info">{history.off ? 'Not read while live metrics are off.' : history.phase === 'loading' ? 'Reading the history…' : 'No history for this metric.'}</Notice>
             ) : (
-              <Stack pad={12}>
-                <LineChart label={`${spec.title}, last ${range.label}`} series={series} format={spec.format} {...(spec.min === undefined ? {} : { min: spec.min })} {...(span === undefined ? {} : { range: span })} />
-              </Stack>
+              <LineChart label={`${spec.title}, last ${range.label}`} series={series} format={spec.format} {...(spec.min === undefined ? {} : { min: spec.min })} {...(span === undefined ? {} : { range: span })} />
             )}
           </SectionCard>
         );

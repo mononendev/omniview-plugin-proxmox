@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,6 +56,56 @@ clusters:
 
 	if _, err := loadConnections(context.Background(), []string{file, file}); err == nil {
 		t.Fatal("expected duplicate cluster id across files to be rejected")
+	}
+}
+
+// The UI learns only whether SSH is on and which shell the button opens;
+// no SSH account, path or key reaches Connection.Data or the labels.
+func TestConnectionDataTellsSSHWithoutPaths(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "clusters.yaml")
+	body := `
+clusters:
+  - id: plain
+    url: https://pve.lan:8006
+    token_id: root@pam!omni
+    token_secret: s
+  - id: ssh
+    url: https://pve2.lan:8006
+    token_id: root@pam!omni
+    token_secret: s
+    ssh:
+      user: sshaccount
+      identity_files: [/keys/secret-key-path]
+      known_hosts_files: [/trust/known-hosts-path]
+      ssh_config: /cfg/ssh-config-path
+      nodes:
+        pve1: {address: 10.9.9.9}
+`
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conns, err := loadConnections(context.Background(), []string{file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]any{"plain": {false, "termproxy"}, "ssh": {true, "ssh"}}
+	for _, c := range conns {
+		if got := [2]any{c.Data[dataSSH], c.Data[dataShell]}; got != want[c.ID] {
+			t.Errorf("%s: ssh data = %v, want %v", c.ID, got, want[c.ID])
+		}
+		if c.Data[dataBroker] != false {
+			t.Errorf("%s: broker enabled without ssh.broker", c.ID)
+		}
+		for k, v := range c.Data {
+			if s, _ := v.(string); strings.Contains(s, "-path") || strings.Contains(s, "sshaccount") || strings.Contains(s, "10.9.9.9") {
+				t.Errorf("%s: Connection.Data[%q] = %q", c.ID, k, s)
+			}
+		}
+		for k, v := range c.Labels {
+			if s, _ := v.(string); strings.Contains(s, "-path") || strings.Contains(s, "sshaccount") {
+				t.Errorf("%s: label %q = %q", c.ID, k, s)
+			}
+		}
 	}
 }
 
@@ -129,19 +180,43 @@ func noCephPVE(extra http.HandlerFunc) http.HandlerFunc {
 		case strings.HasSuffix(r.URL.Path, "/config"):
 			_, _ = w.Write([]byte(`{"data":{}}`))
 		default:
-			http.Error(w, "binary not installed: /usr/bin/ceph-mon", http.StatusInternalServerError)
+			proxmoxError(w, http.StatusInternalServerError, "binary not installed: /usr/bin/ceph-mon")
 		}
 	}
+}
+
+// proxmoxError answers as Proxmox VE does: its message in the status line,
+// beside a JSON body.
+func proxmoxError(w http.ResponseWriter, status int, message string) {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, message, status)
+		return
+	}
+	conn, buf, err := hijacker.Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(buf, "HTTP/1.1 %d %s\r\nContent-Type: application/json;charset=UTF-8\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"data\":null}", status, message)
+	_ = buf.Flush()
 }
 
 // startedProvider runs the provider against a fake cluster: one connection,
 // "lab", loaded and started.
 func startedProvider(t *testing.T, handler http.HandlerFunc) (*provider, error) {
 	t.Helper()
+	return startedProviderWith(t, handler, "")
+}
+
+// startedProviderWith is startedProvider with more lines of the cluster's
+// entry, such as its ssh section.
+func startedProviderWith(t *testing.T, handler http.HandlerFunc, entry string) (*provider, error) {
+	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	file := filepath.Join(t.TempDir(), "clusters.yaml")
-	config := "clusters:\n  - id: lab\n    url: " + srv.URL + "\n    token_id: root@pam!t\n    token_secret: s\n"
+	config := "clusters:\n  - id: lab\n    url: " + srv.URL + "\n    token_id: root@pam!t\n    token_secret: s\n" + entry
 	if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

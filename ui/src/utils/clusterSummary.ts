@@ -11,13 +11,13 @@ export type ClusterSummary = {
   virtualMachines: Count;
   /** Running LXC guests out of all non-template LXC guests. */
   containers: Count;
-  /** Busy and total CPU cores of online nodes. */
-  cores: Capacity;
-  /** Used and total memory of online nodes, in bytes. */
-  memoryBytes: Capacity;
-  /** Share of online nodes' CPUs in use, 0–1; undefined without online nodes. */
+  /** Busy and total CPU cores of online nodes; undefined without online nodes, or when one of them is listed without its figures (a token without Sys.Audit on it). */
+  cores?: Capacity;
+  /** Used and total memory of online nodes, in bytes; undefined as `cores` is. */
+  memoryBytes?: Capacity;
+  /** Share of online nodes' CPUs in use, 0–1; undefined as `cores` is. */
   cpu?: number;
-  /** Share of online nodes' memory in use, 0–1; undefined without online nodes. */
+  /** Share of online nodes' memory in use, 0–1; undefined as `memoryBytes` is. */
   memory?: number;
 };
 
@@ -46,18 +46,18 @@ export function summarizeCluster(
   containers: ProxmoxObject[],
 ): ClusterSummary {
   const online = nodes.filter((n) => n.status === 'online');
-  const cores = online.reduce((sum, n) => sum + num(n.maxcpu), 0);
-  const busy = online.reduce((sum, n) => sum + num(n.cpu) * num(n.maxcpu), 0);
-  const maxMemory = online.reduce((sum, n) => sum + num(n.maxmem), 0);
-  const usedMemory = online.reduce((sum, n) => sum + num(n.mem), 0);
+  // A sum of the nodes whose figures are listed is no figure of the cluster.
+  const told = (field: string) => online.length > 0 && online.every((n) => typeof n[field] === 'number' && Number.isFinite(n[field]));
+  const cores = told('maxcpu') ? { used: online.reduce((sum, n) => sum + num(n.cpu) * num(n.maxcpu), 0), total: online.reduce((sum, n) => sum + num(n.maxcpu), 0) } : undefined;
+  const memoryBytes = told('maxmem') ? { used: online.reduce((sum, n) => sum + num(n.mem), 0), total: online.reduce((sum, n) => sum + num(n.maxmem), 0) } : undefined;
 
   return {
     nodes: { up: online.length, total: nodes.length },
     virtualMachines: countGuests(virtualMachines),
     containers: countGuests(containers),
-    cores: { used: busy, total: cores },
-    memoryBytes: { used: usedMemory, total: maxMemory },
-    cpu: cores > 0 ? busy / cores : undefined,
-    memory: maxMemory > 0 ? usedMemory / maxMemory : undefined,
+    ...(cores === undefined ? {} : { cores }),
+    ...(memoryBytes === undefined ? {} : { memoryBytes }),
+    ...(cores !== undefined && cores.total > 0 ? { cpu: cores.used / cores.total } : {}),
+    ...(memoryBytes !== undefined && memoryBytes.total > 0 ? { memory: memoryBytes.used / memoryBytes.total } : {}),
   };
 }

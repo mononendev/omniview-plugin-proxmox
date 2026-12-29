@@ -1,8 +1,10 @@
 package resource
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +35,27 @@ type fakePVE struct {
 	// execStatus answers successive agent exec-status reads; the last repeats.
 	execStatus []string
 	execReads  int
+	// current answers status/current of a guest ("lxc/200") with its data; a guest without one is in the state
+	// /cluster/resources lists.
+	current map[string]string
+	// currentAfter, when it has the guest, answers its status/current once a write was sent.
+	currentAfter map[string]string
+	// writeReason, when set, is the reason phrase of the status line of a write's answer, where Proxmox puts its
+	// error message.
+	writeReason string
+	// writeRaw, when set with writeReason, is the body of that answer in place of Proxmox's JSON.
+	writeRaw string
+	// digest is the config's digest, "d1" until a write sets changedDigest.
+	digest        string
+	changedDigest string
+	// execStatusCode, when set, answers the agent's exec-status reads.
+	execStatusCode int
+	// active is the node's list of the active tasks of a guest, as JSON items.
+	active []string
+	// haResource answers the read of the guest's HA resource, haCode a refused read; none is Proxmox's 500 for a
+	// guest that HA does not manage.
+	haResource string
+	haCode     int
 }
 
 type recorded struct {
@@ -62,10 +85,38 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/cluster/resources":
 		_, _ = w.Write([]byte(`{"data":[{"id":"qemu/100","type":"qemu","vmid":100,"node":"pve2","name":"web01","status":"running"},` +
 			`{"id":"lxc/200","type":"lxc","vmid":200,"node":"pve1","name":"ct","status":"stopped"}]}`))
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/status/current"):
+		parts := strings.Split(path, "/")
+		guest := parts[3] + "/" + parts[4]
+		data, ok := f.currentAfter[guest]
+		if !ok || len(f.writes) == 0 {
+			data, ok = f.current[guest]
+		}
+		if !ok {
+			data = map[string]string{"qemu/100": `{"status":"running"}`, "lxc/200": `{"status":"stopped"}`}[guest]
+		}
+		_, _ = w.Write([]byte(`{"data":` + data + `}`))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/config"):
-		_, _ = w.Write([]byte(`{"data":{"cores":2,"scsi0":"local-lvm:vm-100-disk-0,size=8G","digest":"d1"}}`))
+		digest := f.digest
+		if digest == "" {
+			digest = "d1"
+		}
+		_, _ = w.Write([]byte(`{"data":{"cores":2,"scsi0":"local-lvm:vm-100-disk-0,size=8G","digest":"` + digest + `"}}`))
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/cluster/ha/resources/"):
+		switch sid := strings.TrimPrefix(path, "/cluster/ha/resources/"); {
+		case f.haCode == http.StatusForbidden:
+			answerWithReason(w, f.haCode, "Permission check failed (/, Sys.Audit)", `{"data":null}`)
+		case f.haResource == "":
+			answerWithReason(w, http.StatusInternalServerError, "no such resource '"+sid+"'", `{"data":null}`)
+		default:
+			_, _ = w.Write([]byte(`{"data":` + f.haResource + `}`))
+		}
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/tasks") && r.URL.Query().Get("source") == "active":
+		_, _ = w.Write([]byte(`{"data":[` + strings.Join(f.active, ",") + `]}`))
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/snapshot"):
 		_, _ = w.Write([]byte(`{"data":[{"name":"pre","description":"before","snaptime":1700000000},{"name":"current","running":1}]}`))
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/agent/exec-status") && f.execStatusCode != 0:
+		answerWithReason(w, f.execStatusCode, "Permission check failed", `{"data":null}`)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/agent/exec-status"):
 		f.execReads++
 		_, _ = w.Write([]byte(`{"data":` + f.execStatus[min(f.execReads, len(f.execStatus))-1] + `}`))
@@ -84,9 +135,31 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		form, _ := url.ParseQuery(string(body))
 		f.writes = append(f.writes, recorded{method: r.Method, path: path, query: r.URL.Query(), form: form})
+		if f.changedDigest != "" {
+			f.digest = f.changedDigest
+		}
+		if f.writeReason != "" {
+			body := f.writeRaw
+			if body == "" {
+				body = `{"data":null}`
+			}
+			answerWithReason(w, f.writeCode, f.writeReason, body)
+			return
+		}
 		w.WriteHeader(f.writeCode)
 		_, _ = w.Write([]byte(f.writeBody))
 	}
+}
+
+// answerWithReason writes the status line itself, as Proxmox does: its error message is the reason phrase.
+func answerWithReason(w http.ResponseWriter, code int, reason, body string) {
+	conn, buf, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(buf, "HTTP/1.1 %d %s\r\nContent-Type: application/json;charset=UTF-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", code, reason, len(body), body)
+	_ = buf.Flush()
 }
 
 var ctx = context.Background()
@@ -124,7 +197,7 @@ func actWith(k *kind, client *proxmox.Client, action, id string, params map[stri
 			return nil, err
 		}
 	}
-	v, err := k.writes.action(ctx, client, resourcev2.ActionRequest{
+	v, err := k.registration().Action(ctx, client, resourcev2.ActionRequest{
 		Route: resourcev2.AccessRoute{Connection: "c"}, Reference: ref(k.typ, id), Action: action, Input: input,
 	})
 	if err != nil {
@@ -142,7 +215,7 @@ func mutate(k *kind, client *proxmox.Client, op, id string, input map[string]any
 	if err != nil {
 		return resourcev2.Record{}, err
 	}
-	return k.writes.mutate(ctx, client, resourcev2.MutationRequest{
+	return k.registration().Mutate(ctx, client, resourcev2.MutationRequest{
 		Route: resourcev2.AccessRoute{Connection: "c"}, Reference: ref(k.typ, id), Operation: op, Input: in,
 	})
 }
@@ -160,13 +233,17 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete,
 	}
 	want := map[string]kindExpectation{
+		typeNode: {
+			writes: []resourcev2.Operation{resourcev2.OperationAction}, watched: true,
+			actions: "ssh-state,ssh-check-host-key,ssh-trust-host-key,live,broker-retry,host-processes,host-services,host-sockets,host-drives",
+		},
 		typeVM: {
-			writes: guestWrites, watched: true, dangerous: []string{"stop", "guest-exec"},
-			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,config,update-config",
+			writes: guestWrites, watched: true, dangerous: []string{"stop", "guest-exec", "delete-snapshot"},
+			actions: "start,shutdown,reboot,stop,suspend,resume,migrate,clone,guest-exec,pending,delete-snapshot,config,update-config,live,host-view,broker-retry",
 		},
 		typeContainer: {
-			writes: guestWrites, watched: true, dangerous: []string{"stop"},
-			actions: "start,shutdown,reboot,stop,migrate,clone,config,update-config",
+			writes: guestWrites, watched: true, dangerous: []string{"stop", "delete-snapshot"},
+			actions: "start,shutdown,reboot,stop,migrate,clone,delete-snapshot,config,update-config,live,host-view,broker-retry",
 		},
 		typeSnapshot: {
 			writes:    []resourcev2.Operation{resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationDelete},
@@ -176,7 +253,7 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 	allWrites := []resourcev2.Operation{
 		resourcev2.OperationAction, resourcev2.OperationCreate, resourcev2.OperationMutationUpdate, resourcev2.OperationDelete,
 	}
-	hidden := []string{"config", "pending", "update-config"}
+	hidden := []string{"delete-snapshot", "config", "pending", "update-config", "ssh-state", "ssh-check-host-key", "ssh-trust-host-key", "live", "broker-retry", "host-processes", "host-services", "host-sockets", "host-drives", "host-view"}
 	for _, k := range append(append([]*kind{}, staticKinds...), cephKinds...) {
 		exp, ok := want[k.typ]
 		if !ok {
@@ -195,7 +272,8 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 		if got := containsOp(declared, resourcev2.OperationSourceUpdates); got != exp.watched || (r.Source != nil) != exp.watched {
 			t.Errorf("%s: source = %v/%v, want %v", k.typ, got, r.Source != nil, exp.watched)
 		}
-		if (r.Mutate != nil) != (len(exp.writes) > 0) {
+		mutates := slices.ContainsFunc(exp.writes, func(op resourcev2.Operation) bool { return op != resourcev2.OperationAction })
+		if (r.Mutate != nil) != mutates {
 			t.Errorf("%s: mutate registered = %v", k.typ, r.Mutate != nil)
 		}
 		if (r.Action != nil) != (exp.actions != "") {
@@ -214,6 +292,10 @@ func TestKindsDeclareTheirWrites(t *testing.T) {
 			}
 			if a.Hidden != slices.Contains(hidden, a.ID) {
 				t.Errorf("%s %s: hidden %v", k.typ, a.ID, a.Hidden)
+			}
+			// An agent must not open an SSH connection, start a broker or approve a host key.
+			if (strings.HasPrefix(a.ID, "ssh-") || strings.HasPrefix(a.ID, "host-") || a.ID == "live" || a.ID == "broker-retry") && (a.AgentEligible() || a.Presentation == nil || a.Presentation.Agent == nil || *a.Presentation.Agent) {
+				t.Errorf("%s %s: offered to agents", k.typ, a.ID)
 			}
 			if a.Effect != sdkaction.EffectRead && a.Effect != sdkaction.EffectWrite && a.Effect != sdkaction.EffectDestructive {
 				t.Errorf("%s %s: effect %q", k.typ, a.ID, a.Effect)
@@ -253,7 +335,8 @@ func TestLifecycleActionPostsAndWaitsForTask(t *testing.T) {
 	f.exitStatus = "can't lock file '/var/lock/qemu-server/lock-100.conf' - got timeout"
 	_, err = act(vms, client, "stop", "qemu/100")
 	opErr := opError(t, vms, err)
-	if opErr.Code != "PROVIDER_ERROR" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") {
+	// The task ran and ended with an error: it may have done a part, so no class of a refusal.
+	if opErr.Code != "PROVIDER_ERROR" || opErr.Title != "Task failed" || !strings.Contains(opErr.Message, "got timeout") || !strings.Contains(opErr.Message, "What the task did before the error stays") {
 		t.Fatalf("unexpected error %+v", opErr)
 	}
 	if f.writes[1].path != "/nodes/pve2/qemu/100/status/stop" {
@@ -355,6 +438,103 @@ func TestDeleteRefusesAGuestThatIsNotStopped(t *testing.T) {
 	}
 }
 
+// A delete reads the state of the guest itself right before it: /cluster/resources can be some seconds old.
+func TestDeleteReadsTheStateOfTheGuestRightBeforeIt(t *testing.T) {
+	f, client := newFakePVE(t)
+	f.current = map[string]string{"lxc/200": `{"status":"running"}`}
+	_, err := mutate(cts, client, "delete", "lxc/200", map[string]any{})
+	if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || opErr.Message != "Stop the container before deleting it." {
+		t.Fatalf("delete of a container started since it was listed: %+v", opErr)
+	}
+	f.current = map[string]string{"lxc/200": `{"status":"stopped","lock":"backup"}`}
+	_, err = mutate(cts, client, "delete", "lxc/200", map[string]any{})
+	if opErr := opError(t, cts, err); opErr.Code != "CONFLICT" || !strings.Contains(opErr.Message, "locked (backup)") {
+		t.Fatalf("delete of a locked container: %+v", opErr)
+	}
+	if len(f.writes) != 0 {
+		t.Fatalf("a refused delete wrote %+v", f.writes)
+	}
+}
+
+// Proxmox answers a write that it does not run with an error status and no task: nothing was done. Only an answer
+// that was lost on the way leaves the outcome unknown.
+func TestAWriteThatProxmoxRefusedWasNotMade(t *testing.T) {
+	snaps := snapshotKind()
+	for _, c := range []struct {
+		name, reason, raw, exit string
+		// current is the VM's status/current, stopped when empty.
+		current string
+		code    int
+		write   func(*proxmox.Client) error
+		refused bool
+		k       *kind
+		message string
+	}{
+		// The answers of the sandbox node (PVE 9.3) and of qemu-server's source.
+		{name: "delete of a container started meanwhile", code: 500, reason: "unable to destroy CT 200 - container is running", k: cts, refused: true,
+			message: "Stop the container before deleting it.",
+			write:   func(c *proxmox.Client) error { _, err := mutate(cts, c, "delete", "lxc/200", nil); return err }},
+		{name: "delete of a VM started meanwhile", code: 500, reason: "VM 100 is running - destroy failed", k: vms, refused: true,
+			message: "Stop the virtual machine before deleting it.",
+			write:   func(c *proxmox.Client) error { _, err := mutate(vms, c, "delete", "qemu/100", nil); return err }},
+		{name: "start of a container whose configuration is gone", code: 500, reason: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist", k: cts, refused: true,
+			message: "Configuration file 'nodes/pve1/lxc/200.conf' does not exist",
+			write:   func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		// Proxmox answers a write to a locked guest with a task, which fails: a task that ran is no proof, nor is a
+		// guest that holds a lock before and after it.
+		{name: "start of a locked VM", exit: "VM is locked (backup)", current: `{"status":"stopped","lock":"backup"}`, k: vms, message: "VM is locked (backup)",
+			write: func(c *proxmox.Client) error { _, err := act(vms, c, "start", "qemu/100"); return err }},
+		{name: "delete of a snapshot that is gone", exit: "snapshot 'pre' does not exist", k: snaps, message: "snapshot 'pre' does not exist",
+			write: func(c *proxmox.Client) error { _, err := mutate(snaps, c, "delete", "qemu/100/pre", nil); return err }},
+		{name: "a gateway that timed out", code: 504, reason: "Gateway Timeout", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a 500 without Proxmox's reason", code: 500, reason: "Internal Server Error", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a proxy's 500 page", code: 500, reason: "CT is locked (backup)", raw: "<html><body>error</body></html>", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a proxy's empty 500", code: 500, reason: "CT is locked (backup)", raw: " ", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a proxy that found Proxmox unavailable", code: 503, reason: "Service Unavailable", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "Cloudflare's unknown answer", code: 520, reason: "Unknown Error", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "Cloudflare's timeout of the origin", code: 524, reason: "A Timeout Occurred", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a request timeout", code: 408, reason: "Request Timeout", k: cts,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "pveproxy that could not reach the node", code: 595, reason: "Errors during connection establishment, proxy handshake", k: cts, refused: true,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "pveproxy that has no such method", code: 501, reason: "Method 'POST /nodes/pve1/lxc/200/status/start' not implemented", k: cts, refused: true,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a missing privilege", code: 403, reason: "Permission check failed (/vms/200, VM.PowerMgmt)", k: cts, refused: true,
+			write: func(c *proxmox.Client) error { _, err := act(cts, c, "start", "lxc/200"); return err }},
+		{name: "a proxy to the node that timed out", code: 596, reason: "Connection timed out", k: vms,
+			write: func(c *proxmox.Client) error { _, err := act(vms, c, "stop", "qemu/100"); return err }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, client := newFakePVE(t)
+			f.current = map[string]string{"qemu/100": cmp.Or(c.current, `{"status":"stopped"}`)}
+			if c.code != 0 {
+				f.writeCode, f.writeReason, f.writeRaw = c.code, c.reason, c.raw
+			} else {
+				f.exitStatus = c.exit
+			}
+			err := c.write(client)
+			if got := resourcev2.IsWriteRefused(err); got != c.refused {
+				t.Fatalf("refused = %v, want %v: %v", got, c.refused, err)
+			}
+			if len(f.writes) != 1 {
+				t.Fatalf("writes %+v", f.writes)
+			}
+			if c.message != "" {
+				if opErr := opError(t, c.k, err); !strings.Contains(opErr.Message, c.message) {
+					t.Fatalf("message %q, want %q", opErr.Message, c.message)
+				}
+			}
+		})
+	}
+}
+
 func TestUpdateConfigEncodesChanges(t *testing.T) {
 	f, client := newFakePVE(t)
 	f.writeBody = `{"data":null}`
@@ -420,10 +600,11 @@ func TestWriteErrorsAreClassified(t *testing.T) {
 
 	f.writeCode = http.StatusBadRequest
 	f.writeBody = `{"data":null,"errors":{"cores":"value must have a minimum value of 1","memory":"invalid format"}}`
-	_, err = actWith(vms, client, actionUpdateConfig, "qemu/100", map[string]any{"cores": 0})
-	opErr = opError(t, vms, err)
+	// A stopped container: the 400 is the handler's last word on an unchanged configuration.
+	_, err = actWith(cts, client, actionUpdateConfig, "lxc/200", map[string]any{"cores": 0})
+	opErr = opError(t, cts, err)
 	wantFields := map[string]string{"/cores": "value must have a minimum value of 1", "/memory": "invalid format"}
-	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request)" ||
+	if opErr.Code != "INVALID_INPUT" || opErr.Message != "Proxmox rejected the request (Bad Request). Nothing was saved." ||
 		len(opErr.Fields) != 2 || opErr.Fields["/cores"] != wantFields["/cores"] || opErr.Fields["/memory"] != wantFields["/memory"] {
 		t.Fatalf("update 400: %+v", opErr)
 	}
@@ -715,7 +896,7 @@ func TestSnapshotListSkipsTemplatesAndUnknownGuests(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("list %+v %v", entries, err)
 	}
-	if strings.Join(paths, ",") != "/api2/json/cluster/resources,/api2/json/nodes/pve1/lxc/200/snapshot" {
+	if strings.Join(paths, ",") != "/api2/json/cluster/resources,/api2/json/nodes/pve1/lxc/200/config,/api2/json/nodes/pve1/lxc/200/snapshot" {
 		t.Fatalf("read %v", paths)
 	}
 }
@@ -838,5 +1019,28 @@ func TestSnapshotOfMissingGuestNamesTheGuest(t *testing.T) {
 	if opErr := opError(t, snaps, err); opErr.Code != "NOT_FOUND" || !strings.Contains(opErr.Message, "guest qemu/999 ") ||
 		!strings.Contains(opErr.Message, "qemu/999/pre") {
 		t.Fatalf("create: %+v", opErr)
+	}
+}
+
+// A task that ran may have done a part of its work: its failure is never told
+// with a class that Omniview 0.37 takes for proof that nothing was written
+// (refused.go: refused, refusedRun), nor with the SDK's proof, for any write.
+func TestATaskThatRanIsNeverARefusal(t *testing.T) {
+	refusals := map[string]bool{"FORBIDDEN": true, "PERMISSION_DENIED": true, "UNAUTHORIZED": true, "INVALID_INPUT": true,
+		"CONFLICT": true, "NOT_FOUND": true, "INVALID_REQUEST": true}
+	failed := &proxmox.TaskError{UPID: "UPID:pve1:1:2:3:qmdestroy:100:root@pam:", ExitStatus: "unable to remove disk: storage 'nas' is not online"}
+	for _, err := range []error{
+		failed,
+		&writeError{privilege: "VM.Allocate", what: "delete virtual machine qemu/100", err: failed},
+		&writeError{privilege: "VM.PowerMgmt", what: "start virtual machine qemu/100", err: failed},
+		&writeError{privilege: privSnapshot, what: "roll virtual machine qemu/100 back", err: failed},
+	} {
+		classified := vms.ClassifyError(err)
+		if code := resourcev2.ErrorCode(classified); refusals[code] || resourcev2.IsWriteRefused(writeOutcome(err)) {
+			t.Errorf("%v: told as a refusal (%s)", err, code)
+		}
+		if !strings.Contains(classified.Error(), "What the task did before the error stays") {
+			t.Errorf("%v: %v", err, classified)
+		}
 	}
 }

@@ -1,0 +1,71 @@
+# A job failed three times.
+types:
+- type: proxmox::v1::Container
+  displayName: Containers
+  identityDimensions: []
+  queryDimensions: []
+  representations: []
+  capabilities: []
+  acquireOnConnect: false
+  environment:
+  - scheme: proxmox.cluster.v1
+    id: abcdefghijklmnopqrst
+    strength: strong
+    exclusive: true
+  facts:
+  - name: guestState
+    kind: stringMap
+    track: none
+  - name: bootStart
+    kind: stringMap
+    track: none
+  - name: lockState
+    kind: stringMap
+    track: none
+  - name: notBackedUp
+    kind: bool
+    track: none
+  - name: lastBackup
+    kind: stringMap
+    track: none
+  - name: replication
+    kind: stringMap
+    track: none
+  - name: snapshots
+    kind: strings
+    track: none
+  - name: snapshotTimes
+    kind: stringMap
+    track: none
+now: '2026-12-28T20:00:00Z'
+subjects:
+- id: lxc/201
+  type: proxmox::v1::Container
+  address:
+    id: lxc/201
+  facts:
+    bootStart:
+      result: not-asked
+    lockState:
+      locked: 'false'
+    guestState:
+      ha: ''
+      lock: ''
+      status: running
+      template: 'false'
+    lastBackup:
+      result: none
+    notBackedUp: true
+    replication:
+      failing: 'true'
+      job: 201-0
+      failCount: '3'
+      error: 'command ''zfs snapshot'' failed: out of space'
+      since: '2026-12-28T12:00:00Z'
+    snapshotTimes: {}
+    snapshots: []
+expect:
+- subject: lxc/201
+  check: proxmox/container.replication-failed
+  outcome: fire
+  message: 'Its replication job 201-0 failed 3 times: command ''zfs snapshot'' failed: out of space.'

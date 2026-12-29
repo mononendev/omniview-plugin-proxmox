@@ -53,7 +53,7 @@ func snapshotKind() *kind {
 // listSnapshots reads the snapshots of every guest that is not a template
 // and whose node is reachable.
 func listSnapshots(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry, error) {
-	all, err := client.ClusterResources(ctx, proxmox.ResourceTypeVM)
+	all, err := client.RecentClusterResources(ctx, proxmox.ResourceTypeVM)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +74,14 @@ func listSnapshots(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry
 		guests = append(guests, proxmox.GuestRef{ID: e.ID, Node: head.Node, Raw: e.Raw})
 	}
 
+	// A guest's snapshots change its configuration, whose digest the
+	// configuration reads of the guest kinds give: a list is read again only
+	// when it changed.
+	heads := make([]proxmox.Guest, len(guests))
+	for i, g := range guests {
+		heads[i] = proxmox.Guest{ID: g.ID, Node: g.Node}
+	}
+	details := client.GuestDetails(ctx, heads)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make([][]proxmox.Entry, len(guests))
@@ -90,7 +98,7 @@ func listSnapshots(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry
 				errs[i] = ctx.Err()
 				return
 			}
-			results[i], errs[i] = guestSnapshots(ctx, client, g)
+			results[i], errs[i] = guestSnapshots(ctx, client, g, details[g.ID].Digest)
 			if errs[i] != nil {
 				cancel()
 			}
@@ -118,8 +126,8 @@ func listSnapshots(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry
 }
 
 // guestSnapshots lists one guest's snapshots without "current".
-func guestSnapshots(ctx context.Context, client *proxmox.Client, g proxmox.GuestRef) ([]proxmox.Entry, error) {
-	raws, err := client.GuestSnapshots(ctx, g)
+func guestSnapshots(ctx context.Context, client *proxmox.Client, g proxmox.GuestRef, digest string) ([]proxmox.Entry, error) {
+	raws, err := client.SnapshotsAt(ctx, g, digest)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +183,7 @@ func (k *kind) getSnapshot(ctx context.Context, client *proxmox.Client, id strin
 	if err != nil {
 		return proxmox.Entry{}, err
 	}
-	entries, err := guestSnapshots(ctx, client, g)
+	entries, err := guestSnapshots(ctx, client, g, "")
 	if err != nil {
 		return proxmox.Entry{}, err
 	}
@@ -251,6 +259,8 @@ func (k *kind) snapshotAction(ctx context.Context, client *proxmox.Client, reque
 		return resourcev2.Value{}, &writeError{privilege: privRollback, what: what, err: err}
 	}
 	done, err := waitTask(ctx, client, g.Node, upid)
+	// The guest's configuration changed: its snapshots are read again.
+	client.ExpireGuest(g.ID)
 	if err != nil {
 		return resourcev2.Value{}, &writeError{privilege: privRollback, what: what, err: err}
 	}
@@ -310,6 +320,8 @@ func (k *kind) createSnapshot(ctx context.Context, client *proxmox.Client, reque
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}
 	done, err := waitTask(ctx, client, g.Node, upid)
+	// The guest's configuration changed: its snapshots are read again.
+	client.ExpireGuest(g.ID)
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}
@@ -337,6 +349,8 @@ func (k *kind) deleteSnapshot(ctx context.Context, client *proxmox.Client, reque
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}
 	done, err := waitTask(ctx, client, g.Node, upid)
+	// The guest's configuration changed: its snapshots are read again.
+	client.ExpireGuest(g.ID)
 	if err != nil {
 		return resourcev2.Record{}, &writeError{privilege: privSnapshot, what: what, err: err}
 	}

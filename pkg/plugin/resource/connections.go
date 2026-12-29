@@ -8,9 +8,11 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
@@ -18,7 +20,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 )
 
 // SettingConfigFiles is the plugin setting listing cluster config files.
@@ -34,11 +38,22 @@ const (
 	dataTokenID    = "token_id"
 	dataInsecure   = "insecure_skip_verify"
 	dataConfigFile = proxmox.ConnectionDataConfigFile
+	// dataSSH says whether the cluster has an ssh section, and dataShell is
+	// the shell mode its Shell button opens. Connection data holds no SSH
+	// path, user or key; the node's SSH actions show what one node uses.
+	dataSSH = "ssh_enabled"
+	// dataBroker says whether the cluster lets the plugin run the broker.
+	dataBroker = "broker_enabled"
+	dataShell  = "shell_default"
 )
 
 // lifecycle owns one API client per started connection. Starting a
 // connection checks the API token and records whether the cluster runs Ceph.
 func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev2.Lifecycle[proxmox.Client] {
+	// managers holds the SSH manager of each started generation, by its
+	// client: a stop closes its own generation's manager, not a newer one
+	// that a restart registered under the same connection ID.
+	var managers sync.Map
 	return &resourcev2.Lifecycle[proxmox.Client]{
 		LoadConnections: func(ctx context.Context) ([]types.Connection, error) {
 			files, err := configFiles()
@@ -46,7 +61,14 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				resLog().Warnw(ctx, "proxmox config files setting unreadable", "outcome", "failure", "error_class", "other")
 				return nil, fmt.Errorf("read %s setting: %w", SettingConfigFiles, err)
 			}
-			return loadConnections(ctx, files)
+			connections, err := loadConnections(ctx, files)
+			if err != nil {
+				return nil, &resourcev2.ResourceOperationError{
+					Code: "INVALID_INPUT", Title: "Cluster files not loaded", Message: err.Error(), Err: err,
+					Suggestions: []string{"Fix the file it names; until then, no cluster of those files is listed."},
+				}
+			}
+			return connections, nil
 		},
 		CreateClient: func(ctx context.Context, conn types.Connection) (*proxmox.Client, error) {
 			trace.SpanFromContext(ctx).AddEvent("create_client", trace.WithAttributes(attribute.String("proxmox.cluster_id", conn.ID)))
@@ -86,30 +108,75 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				return finish(err, false)
 			}
 			span.AddEvent("ceph_probe", trace.WithAttributes(attribute.Bool("proxmox.ceph.present", hasCeph)))
+			ssh, err := sshSection(&conn)
+			if err != nil {
+				return finish(err, hasCeph)
+			}
 			// A start that is over records nothing: the next one may have.
 			if err := ctx.Err(); err != nil {
 				return finish(err, false)
 			}
-			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph})
+			// SSH connects nothing yet: a node is dialed when a shell needs it.
+			m, err := nodeaccess.New(conn.ID, ssh, client)
+			if err != nil {
+				return finish(err, hasCeph)
+			}
+			managers.Store(client, m)
+			nodeaccess.Register(conn.ID, m)
+			// The cluster's identifier needs Sys.Audit on /: a token without it
+			// connects all the same, and its findings are the connection's own.
+			quorum, _ := client.ClusterQuorum(ctx)
+			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph, clusterID: quorum.ClusterID})
 			return finish(nil, hasCeph)
 		},
 		OnStop: func(_ context.Context, conn types.Connection, client *proxmox.Client) error {
 			ceph.forget(conn.ID, client)
+			if m, ok := managers.LoadAndDelete(client); ok {
+				// Ends every SSH shell of the connection before its client goes.
+				nodeaccess.Unregister(conn.ID, m.(*nodeaccess.Access))
+			}
 			return nil
 		},
 	}
 }
 
-// probeCeph reports whether an online node answers `ceph status`. A cluster
-// without Ceph is not an error: it has no Ceph kinds.
+// cephAbsent is how Proxmox VE says that a node has no Ceph: its packages are
+// not installed (`binary not installed: /usr/bin/ceph-mon`), `pveceph init`
+// never ran (`pveceph configuration not initialized`, `… not enabled`), or
+// there is no ceph.conf to connect with (`Supplied ceph config doesn't exist`,
+// `rados_connect failed - No such file or directory`). A ceph.conf that is
+// there and broken is a Ceph that is lost.
+var cephAbsent = regexp.MustCompile(`binary not installed|pveceph configuration not (?:initialized|enabled)|ceph config doesn't exist|rados_connect failed - No such file or directory`)
+
+// probeCeph reports whether the connection offers the Ceph kinds: an online
+// node answers `ceph status`. A cluster without Ceph is not an error: it has
+// no Ceph kinds. A token that may not read Ceph cannot tell whether the
+// cluster runs it: it connects, and its Ceph kinds say that they cannot be
+// read. Only Proxmox VE's own answers decide: a node that could not be asked
+// (pveproxy's 595, a timeout, a lost connection) says nothing, and with no
+// answer at all the Ceph kinds are offered: their later reads say what is
+// there.
 func probeCeph(ctx context.Context, client *proxmox.Client) (bool, error) {
 	_, err := client.CephStatus(ctx)
 	var unavailable *proxmox.CephUnavailableError
 	switch {
-	case err == nil:
+	case err == nil, proxmox.IsStatus(err, http.StatusForbidden):
 		return true, nil
 	case errors.As(err, &unavailable):
-		return false, nil
+		// Only a node that says Ceph is not installed or not set up says that
+		// the cluster has none. Any other answer (monitors down, a timeout of
+		// rados) is a Ceph that is lost: its kinds say so.
+		absent := false
+		for _, nodeErr := range unavailable.Errs {
+			switch {
+			case !proxmox.ProxmoxAnswered(nodeErr):
+			case cephAbsent.MatchString(nodeErr.Error()):
+				absent = true
+			default:
+				return true, nil
+			}
+		}
+		return !absent, nil
 	default:
 		return false, err
 	}
@@ -148,6 +215,9 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 					dataTokenID:    c.TokenID,
 					dataInsecure:   c.InsecureSkipVerify,
 					dataConfigFile: file,
+					dataSSH:        c.SSH != nil,
+					dataBroker:     c.SSH != nil && c.SSH.Broker.Enabled,
+					dataShell:      shellDefault(c.SSH),
 				},
 			})
 			if err != nil {
@@ -159,6 +229,36 @@ func loadConnections(ctx context.Context, files []string) ([]types.Connection, e
 	resLog().Debugw(ctx, "proxmox connections loaded", "files", len(files), "connections", len(connections))
 	sort.Slice(connections, func(i, j int) bool { return connections[i].Name < connections[j].Name })
 	return connections, nil
+}
+
+// shellDefault is the mode a cluster's Shell button opens: its ssh
+// section's choice, else the API console.
+func shellDefault(ssh *sshsection.Section) string {
+	if ssh == nil {
+		return sshsection.ShellTermproxy
+	}
+	return ssh.DefaultShell()
+}
+
+// sshSection reads the cluster's ssh section from its config file, as the
+// connection starts.
+func sshSection(conn *types.Connection) (*sshsection.Section, error) {
+	file, _ := conn.Data[dataConfigFile].(string)
+	if file == "" {
+		return nil, fmt.Errorf("connection %q has no %s", conn.ID, dataConfigFile)
+	}
+	cluster, err := proxmox.FindCluster(file, conn.ID)
+	if err != nil {
+		return nil, err
+	}
+	if cluster.SSHInvalid != "" {
+		return nil, &resourcev2.ResourceOperationError{
+			Code: "INVALID_INPUT", Title: "Invalid ssh section", Message: cluster.SSHInvalid,
+			Suggestions: []string{"Fix the cluster's ssh section, or remove it to connect without SSH."},
+			Err:         errors.New(cluster.SSHInvalid),
+		}
+	}
+	return cluster.SSH, nil
 }
 
 // newClient builds a client for conn, reading its token secret from the
@@ -206,8 +306,12 @@ func resEndConnection(span trace.Span, err error) {
 	proxmox.EndSpan(span, err)
 }
 
-// connectError is a failed connection start, classified like a check.
+// connectError is a failed connection start, classified like a check. An
+// error that is already a resource error keeps its own words.
 func connectError(err error) error {
+	if _, ok := errors.AsType[*resourcev2.ResourceOperationError](err); ok {
+		return err
+	}
 	failure := classifyConnectionError(err)
 	return &resourcev2.ResourceOperationError{Err: err, Code: failure.code, Title: failure.title, Message: failure.details}
 }

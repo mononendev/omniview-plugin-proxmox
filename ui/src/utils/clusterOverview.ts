@@ -1,6 +1,6 @@
 import { RESOURCE_KEYS } from '../constants';
 import { type Capacity, type ClusterSummary, isTemplate, num, summarizeCluster } from './clusterSummary';
-import { formatPercent, type ProxmoxObject } from './format';
+import { numberOf, type ProxmoxObject } from './format';
 
 /** Guests of one type by state; `other` is paused, suspended, unknown and the like. Templates are not guests here. */
 export type GuestBreakdown = { running: number; stopped: number; other: number; templates: number };
@@ -29,7 +29,8 @@ export type NodeLoad = {
   cpu?: number;
   cores: number;
   memory: Capacity;
-  uptime: number;
+  /** Seconds up; undefined for a node that is not online or is listed without its figures. */
+  uptime?: number;
   /** Non-template guests placed on this node. */
   guests: { running: number; total: number };
 };
@@ -46,28 +47,24 @@ export type GuestLoad = {
   memory: Capacity;
 };
 
-export type Issue = { severity: 'warning' | 'danger'; message: string };
-
 export type ClusterOverview = {
   summary: ClusterSummary;
   virtualMachines: GuestBreakdown;
   containers: GuestBreakdown;
   /** vCPUs and memory configured on running guests. */
   allocated: { vcpus: number; memory: number };
-  /** Capacity of available storage; shared storage counted once. */
-  storage: Capacity;
+  /** Capacity of available storage; shared storage counted once. Undefined when no storage is listed: the token sees none. */
+  storage?: Capacity;
+  /** The rights the token lacks for what Proxmox VE leaves out of its lists: `Sys.Audit on /nodes/pve1`. */
+  rightsMissing: readonly string[];
   nodes: NodeLoad[];
   storageEntries: StorageUsage[];
   /** Running guests by busy cores, busiest first. */
   topCpu: GuestLoad[];
   /** Running guests by memory in use, largest first. */
   topMemory: GuestLoad[];
-  issues: Issue[];
 };
 
-/** Storage this full warns; STORAGE_CRITICAL is an error. */
-export const STORAGE_WARNING = 0.85;
-export const STORAGE_CRITICAL = 0.95;
 /** Running guests listed per top list. */
 export const TOP_GUESTS = 5;
 
@@ -127,14 +124,6 @@ function collapseStorage(entries: ProxmoxObject[]): StorageUsage[] {
   );
 }
 
-function names(list: string[]): string {
-  return list.length <= 3 ? list.join(', ') : `${list.slice(0, 3).join(', ')} and ${list.length - 3} more`;
-}
-
-function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
-
 /** Everything the overview page shows, from the four watched `/cluster/resources` kinds. */
 export function analyzeCluster(
   nodes: ProxmoxObject[],
@@ -143,12 +132,10 @@ export function analyzeCluster(
   containers: ProxmoxObject[],
 ): ClusterOverview {
   const summary = summarizeCluster(nodes, virtualMachines, containers);
-  const online = new Set(nodes.filter((n) => n.status === 'online').map((n) => str(n.node)));
 
   const guests: GuestLoad[] = [];
   const perNode = new Map<string, { running: number; total: number }>();
   const allocated = { vcpus: 0, memory: 0 };
-  const stuck: string[] = [];
   const add = (resourceKey: string, list: ProxmoxObject[]) => {
     for (const g of list) {
       if (isTemplate(g)) continue;
@@ -169,9 +156,6 @@ export function analyzeCluster(
           vcpus: num(g.maxcpu),
           memory: { used: num(g.mem), total: num(g.maxmem) },
         });
-      } else if (g.status !== 'stopped' && online.has(node)) {
-        // A guest on an offline node is `unknown`; the node's own issue covers it.
-        stuck.push(`${guestName(g)} is ${str(g.status) || 'in an unknown state'}`);
       }
     }
   };
@@ -181,6 +165,7 @@ export function analyzeCluster(
   const nodeLoads: NodeLoad[] = nodes
     .map((n) => {
       const isOnline = n.status === 'online';
+      const uptime = isOnline ? numberOf(n.uptime) : undefined;
       return {
         entry: n,
         name: str(n.node) || n.id,
@@ -188,7 +173,7 @@ export function analyzeCluster(
         cpu: isOnline && num(n.maxcpu) > 0 ? num(n.cpu) : undefined,
         cores: num(n.maxcpu),
         memory: { used: isOnline ? num(n.mem) : 0, total: num(n.maxmem) },
-        uptime: isOnline ? num(n.uptime) : 0,
+        ...(uptime === undefined ? {} : { uptime }),
         guests: perNode.get(str(n.node)) ?? { running: 0, total: 0 },
       };
     })
@@ -198,40 +183,23 @@ export function analyzeCluster(
   const capacity = storageEntries
     .filter((s) => s.available)
     .reduce((sum, s) => ({ used: sum.used + s.used, total: sum.total + s.total }), { used: 0, total: 0 });
-
-  const issues: Issue[] = [];
-  const offline = nodeLoads.filter((n) => !n.online).map((n) => n.name);
-  if (offline.length > 0) {
-    issues.push({ severity: 'danger', message: `${plural(offline.length, 'node')} offline: ${names(offline)}` });
-  }
-  for (const s of storageEntries) {
-    if (s.fraction === undefined || s.fraction < STORAGE_WARNING) continue;
-    issues.push({
-      severity: s.fraction >= STORAGE_CRITICAL ? 'danger' : 'warning',
-      message: `${s.label} is ${formatPercent(s.fraction)} full`,
-    });
-  }
-  const unavailable = storageEntries.filter((s) => !s.available && (s.node === undefined || online.has(s.node)));
-  if (unavailable.length > 0) {
-    issues.push({
-      severity: 'warning',
-      message: `${plural(unavailable.length, 'storage', 'storages')} unavailable: ${names(unavailable.map((s) => s.label))}`,
-    });
-  }
-  if (stuck.length > 0) {
-    issues.push({ severity: 'warning', message: `${plural(stuck.length, 'guest')} neither running nor stopped: ${names(stuck)}` });
-  }
+  // Proxmox VE lists an online node with its figures only to a token with Sys.Audit on it (pve-manager's extract_node_stats), and a storage only
+  // with Datastore.Audit on it.
+  const rightsMissing = [
+    ...nodeLoads.filter((n) => n.online && numberOf(n.entry.maxcpu) === undefined).map((n) => `Sys.Audit on /nodes/${n.name}`),
+    ...(nodes.length > 0 && storage.length === 0 ? ['Datastore.Audit on /storage'] : []),
+  ];
 
   return {
     summary,
     virtualMachines: breakdown(virtualMachines),
     containers: breakdown(containers),
     allocated,
-    storage: capacity,
+    ...(storage.length === 0 ? {} : { storage: capacity }),
+    rightsMissing,
     nodes: nodeLoads,
     storageEntries,
     topCpu: [...guests].sort((a, b) => b.cores - a.cores || naturally(a.name, b.name)).slice(0, TOP_GUESTS),
     topMemory: [...guests].sort((a, b) => b.memory.used - a.memory.used || naturally(a.name, b.name)).slice(0, TOP_GUESTS),
-    issues,
   };
 }

@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"time"
@@ -159,8 +160,19 @@ func (k *kind) guestExec(ctx context.Context, client *proxmox.Client, ref resour
 	}
 	what := "run a command through the guest agent of " + k.noun + " " + g.ID
 	pid, err := client.AgentExec(ctx, g, command, inputData)
-	if err != nil {
+	var apiErr *proxmox.APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 && apiErr.StatusCode != http.StatusRequestTimeout:
+		// Proxmox checks the parameters and the privilege before it hands the
+		// command to the agent: such an answer is its class's refusal.
 		return resourcev2.Value{}, &writeError{privilege: privGuestAgent, what: what, err: err}
+	case err != nil:
+		// The agent can take the command after Proxmox gave up waiting.
+		resLog().Warnw(ctx, "guest agent command failed, outcome not known", append([]any{"kind", k.typ}, resClassFields(err)...)...)
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{
+			Code: "PROVIDER_ERROR", Title: "Command may have run",
+			Message: "The command may have run in " + g.Label() + ": " + proxmoxSaid(err) + " Running it again can run it twice.",
+		}
 	}
 	span := trace.SpanFromContext(ctx)
 	span.AddEvent("agent.exec.started", trace.WithAttributes(attribute.Int64("timeout_seconds", timeout)))
@@ -179,7 +191,12 @@ func (k *kind) guestExec(ctx context.Context, client *proxmox.Client, ref resour
 				resLog().Warnw(ctx, "guest agent command still running at timeout", "kind", k.typ, "timeout_seconds", timeout, "polls", polls)
 				break
 			}
-			return resourcev2.Value{}, &writeError{privilege: privGuestAgent, what: what, err: err}
+			// The command runs: that its result cannot be read says nothing of it.
+			resLog().Warnw(ctx, "guest agent command result unreadable", append([]any{"kind", k.typ}, resClassFields(err)...)...)
+			return resourcev2.Value{}, &resourcev2.ResourceOperationError{
+				Code: "TIMEOUT", Title: "Result not known",
+				Message: "The guest agent of " + g.Label() + " started the command (PID " + strconv.FormatInt(pid, 10) + "), but its result could not be read. " + proxmoxSaid(err),
+			}
 		}
 		if status.Exited == 1 {
 			resLog().Debugw(ctx, "guest agent command exited", "kind", k.typ, "polls", polls)

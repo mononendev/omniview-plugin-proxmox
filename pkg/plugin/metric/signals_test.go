@@ -96,6 +96,8 @@ func TestSignalsRefuseMoreSubjectsThanOneReadTakes(t *testing.T) {
 	if len(f.requests) != 0 {
 		t.Fatalf("Proxmox was asked %v", f.requests)
 	}
+	// As many subjects as one read takes are read.
+	ask(t, p, query(sdksignals.ReadWindow{Current: &sdksignals.CurrentRead{}}, []string{"cpu"}, subjects[:maxTargets]...))
 }
 
 func micro(minutesAgo int) int64 {
