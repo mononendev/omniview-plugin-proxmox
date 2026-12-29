@@ -2,31 +2,43 @@ import type { OverviewPageV1, ContextV1, DetailPageViewV1, DetailSection, Detail
 import { useConnectionFindings, useConnectionReadiness, useResourceTypes } from '@omniviewdev/runtime/ui/v2';
 import { useMemo } from 'react';
 
-import { connectionFace, useChosenConnection } from '../connection/chosen';
+import { CLUSTERS_PAGE } from '../clusters/page';
+import { connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import { useClusterObjects } from '../data/useClusterObjects';
-import { useKindRows } from '../data/useKindRows';
+import { useKindRows, useStartOnOpen } from '../data/useKindRows';
 import { TILE } from '../plugin';
 import { summarizeCephStatus } from '../utils/cephStatus';
 import { analyzeCluster } from '../utils/clusterOverview';
 
 import { overviewSections } from './sections';
 
-/** The id of the page a connection opens: `home` of the contribution, and the first entry of the sidebar. */
+/** The id of the page the plugin and each of its connections open on: `home` of the contribution. */
 export const OVERVIEW_PAGE = 'overview';
 
 const TITLE = 'Summary';
 const NO_SECTIONS: readonly DetailSection[] = [];
+/** What the page says when the plugin has no connection: the Clusters page says where they come from, and opens the settings. */
+const NO_CLUSTERS: readonly DetailSection[] = [
+  {
+    kind: 'list',
+    id: 'no-clusters',
+    title: NO_CONNECTIONS_TEXT,
+    placement: 'main',
+    rows: [{ id: 'no-clusters', title: { kind: 'text', text: 'Open Clusters' }, detail: 'No Proxmox VE cluster is configured, or the config files could not be read.', to: { page: CLUSTERS_PAGE } }],
+  },
+];
 const refreshNothing = (): Promise<void> => Promise.resolve();
 
 /**
  * The overview's one data hook: the connection's capacity, workload counts, per-node load, storage and busiest guests, all from the watched `/cluster/resources` types (refreshed as they are), its health as the plugin's
- * checks found it, plus `ceph status` on clusters where connecting found Ceph. A connection that is not connected says so and offers Connect: a page never starts a connection by being opened.
+ * checks found it, plus `ceph status` on clusters where connecting found Ceph. Opening the page starts a connection that is stopped, once; one that failed, or that a person disconnected since, says so and offers Connect.
  */
 export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailPageViewV1 {
   const connection = useChosenConnection(plugin, route.connection);
   const connectionID = connection.chosen?.id;
   const readiness = useConnectionReadiness({ pluginID: PLUGIN_ID, connectionID: connectionID ?? '', enabled: connectionID !== undefined });
+  useStartOnOpen(connectionID, readiness.phase, readiness.connect);
   const connected = readiness.phase === 'connected';
   const reading = connected ? connectionID : undefined;
   const cluster = useClusterObjects(reading, { startOnce: false });
@@ -45,7 +57,8 @@ export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailP
   let state: DetailState;
   let sections: readonly DetailSection[] = NO_SECTIONS;
   if (connectionID === undefined) {
-    state = connection.pending ? { kind: 'loading' } : { kind: 'failed', message: 'No connection to read.' };
+    state = connection.pending ? { kind: 'loading' } : { kind: 'ready' };
+    if (!connection.pending) sections = NO_CLUSTERS;
   } else if (!connected) {
     const name = connection.named ?? 'The connection';
     state = { kind: 'ready' };

@@ -24,13 +24,19 @@ describe('the contribution', () => {
     expect(admit({ contributionV1 }, 'proxmox')).toMatchObject({ ok: true });
   });
 
-  it('opens a page for every leaf of the sidebar, its home and its landing', () => {
-    const { pages, sidebar, home, landing } = contributionV1;
+  it('opens a page for every leaf of the sidebar, and its home', () => {
+    const { pages, sidebar, home } = contributionV1;
     for (const nodes of [sidebar.nodes, resourceNodes(false)]) {
       for (const leaf of leavesOf(nodes)) expect(Object.hasOwn(pages, leaf.page ?? leaf.id), leaf.id).toBe(true);
     }
     expect(contributionV1.pages[home]).toMatchObject({ kind: 'overview' });
-    expect(contributionV1.pages[landing]).toMatchObject({ kind: 'custom', scope: 'plugin' });
+  });
+
+  it('leads back to the clusters from a page of a connection, and does not stop there when the plugin is opened', () => {
+    for (const nodes of [contributionV1.sidebar.nodes, resourceNodes(false)]) expect(nodes[0]).toMatchObject({ id: 'clusters', label: 'Clusters' });
+    expect(contributionV1.pages.clusters).toMatchObject({ kind: 'custom', scope: 'plugin' });
+    // A `landing` is what the window opens also when there is one cluster and nothing to choose.
+    expect(contributionV1).not.toHaveProperty('landing');
   });
 
   it('gives every type a list and a page of one object, of its own type', () => {

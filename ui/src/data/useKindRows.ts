@@ -98,6 +98,19 @@ function connectionState(phase: string, message: string | undefined, startOnce: 
   }
 }
 
+/**
+ * Starts the connection a page is opened on when the first answer about it says that it is stopped. It asks once for each connection the page reads, and never after the connection was up: one that a
+ * person disconnects behind the page stays disconnected.
+ */
+export function useStartOnOpen(connectionID: string | undefined, phase: string, start: () => Promise<void>): void {
+  const answered = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (connectionID === undefined || phase === 'checking' || answered.current === connectionID) return;
+    answered.current = connectionID;
+    if (phase === 'disconnected') void start();
+  }, [connectionID, phase, start]);
+}
+
 /** Calls `start` once each time `when` begins to hold: an open list or detail page starts the connection it finds stopped, as the Kubernetes plugin's pages do, also after a person disconnects it. */
 export function useStartOnce(when: boolean, start: () => Promise<void>): void {
   const asked = useRef(false);

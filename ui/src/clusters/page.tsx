@@ -10,14 +10,14 @@ import { formatPercent } from '../utils/format';
 
 import { narrowed, rowsOf, standingCounts, type ConnectionRow, type Standing } from './model';
 
-// The plugin's landing: the plugin's connections (the clusters and standalone nodes of its config files) as the host reads them and in the host's own words, a card each: the API URL it uses (under the
+// The Clusters page: the plugin's connections (the clusters and standalone nodes of its config files) as the host reads them and in the host's own words, a card each: the API URL it uses (under the
 // name, when nothing more urgent is to be said there), a warning where it does not verify the server's certificate, and, once connected, how many nodes and guests are up and how full the cluster's memory
 // is: the kit's ResourceCard holds three figures at most and throws on more. Each card is offered what the host can do to
 // it: Open (the host starts it first) and Check, and in its menu Connect, Disconnect and Open in a new tab. The page holds no state of a connection: the host's list is the state, and a verb's answer is a line under
 // the header.
 
-/** The id of the plugin's landing: the page the window opens when the plugin is opened and no connection is named (`landing` of the contribution). */
-export const LANDING_PAGE = 'landing';
+/** The id of the Clusters page, which the first entry of the sidebar opens. */
+export const CLUSTERS_PAGE = 'clusters';
 
 type Verb = 'connect' | 'check' | 'disconnect';
 const VERB_LABELS: Readonly<Record<Verb, string>> = { connect: 'Connect', check: 'Check', disconnect: 'Disconnect' };
@@ -134,7 +134,7 @@ function bodyState(loaded: boolean, failed: boolean, total: number, shown: numbe
   return shown === 0 ? { kind: 'no-match', title: 'No connections match' } : { kind: 'ready' };
 }
 
-function Landing({ context }: { readonly context: CustomPageContextV1 }) {
+function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
   const { connections, settings } = context;
   const view = useSyncExternalStore(connections.subscribe, connections.getSnapshot);
   const [answer, setAnswer] = useState<Answer | undefined>(undefined);
@@ -193,5 +193,5 @@ function Landing({ context }: { readonly context: CustomPageContextV1 }) {
   );
 }
 
-/** The landing: a page read in no connection, which fills its pane with one collection. */
-export const landingPage = { kind: 'custom', scope: 'plugin', title: PLUGIN_NAME, icon: TILE.icon, layout: 'pane', Body: Landing } satisfies CustomPageV1;
+/** The Clusters page: read in no connection, it fills its pane with one collection. */
+export const clustersPage = { kind: 'custom', scope: 'plugin', title: 'Clusters', icon: TILE.icon, layout: 'pane', Body: Clusters } satisfies CustomPageV1;
