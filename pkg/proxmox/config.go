@@ -137,7 +137,7 @@ func LoadFile(path string) ([]Cluster, error) {
 var ErrUnknownKey = errors.New("unknown key")
 
 var (
-	unknownKey = regexp.MustCompile(`^line (\d+): field (\S+) not found in type `)
+	unknownKey = regexp.MustCompile(`^line (\d+): field (.+) not found in type `)
 	wrongType  = regexp.MustCompile(`^line (\d+): cannot unmarshal `)
 	atLine     = regexp.MustCompile(`^line (\d+): `)
 	// plainKey is a word that a person would write as a key; anything else can be a value in the wrong place.
@@ -236,7 +236,8 @@ func (c Cluster) validateConsole() error {
 	return nil
 }
 
-// apiBase returns the /api2/json base URL for the cluster.
+// apiBase returns the /api2/json base URL for the cluster. Its errors never quote the URL, any part of which can be a
+// secret in the wrong place.
 func (c Cluster) apiBase() (*url.URL, error) {
 	u, err := url.Parse(c.URL)
 	if err != nil {
@@ -244,16 +245,16 @@ func (c Cluster) apiBase() (*url.URL, error) {
 		return nil, errors.New("invalid url")
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
-		return nil, fmt.Errorf("url %q must use https", u.Redacted())
+		return nil, errors.New("url must use https")
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("url %q has no host", u.Redacted())
+		return nil, errors.New("url has no host")
 	}
 	if u.Path != "" && u.Path != "/" {
-		return nil, fmt.Errorf("url %q must not include a path; use the server root such as https://pve.lan:8006", u.Redacted())
+		return nil, errors.New("url must not include a path; use the server root such as https://pve.lan:8006")
 	}
 	if u.RawQuery != "" || u.User != nil {
-		return nil, fmt.Errorf("url %q must not include credentials or a query", u.Redacted())
+		return nil, errors.New("url must not include credentials or a query")
 	}
 	u.Path = "/api2/json"
 	return u, nil

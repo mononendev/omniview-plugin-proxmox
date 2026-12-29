@@ -168,7 +168,7 @@ function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
   const shown = useMemo(() => narrowed(rows, standing, query), [rows, standing, query]);
   // The files are read again whenever the host has read its list, and on a press.
   const [asked, setAsked] = useState(0);
-  const files = useClusterFiles(view.loaded, `${asked} ${view.failed} ${view.connections.length}`);
+  const { files, failed: unread } = useClusterFiles(view.loaded, `${asked} ${view.failed} ${view.connections.map((connection) => connection.key).join(' ')}`);
   const refresh = () => {
     void connections.refresh().finally(() => setAsked((n) => n + 1));
   };
@@ -181,6 +181,7 @@ function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
           Couldn't refresh connections
         </Notice>
       ) : null}
+      {unread === undefined ? null : <Notice tone="warning" title="Why a cluster is not listed could not be read">{unread}</Notice>}
       {files.map((file) => (
         <FileNotice key={file.file} file={file} retry={refresh} />
       ))}

@@ -53,15 +53,20 @@ func TestTheClustersPageLearnsWhyAFileWasNotLoaded(t *testing.T) {
 		text, state, reason string
 		newer               bool
 	}{
-		"read":              {goodCluster, "read", "", false},
-		"missing":           {"", "missing", "", false},
-		"a later key":       {goodCluster + "    teleport: {a: 1}\n", "failed", `line 6: unknown key "teleport"`, true},
-		"not YAML":          {goodCluster + "  bad\n", "failed", "line", false},
-		"a wrong type":      {goodCluster + "    insecure_skip_verify: s3cr3t-value\n", "failed", "line 6: a value of the wrong type", false},
-		"a secret as a key": {goodCluster + "    s3cr3t-value: x\n", "failed", "line 6: unknown key", true},
-		"a secret as alias": {"clusters:\n  - id: east\n    token_secret: *s3cr3t-value\n", "failed", "must be in quotes", false},
-		"a login in a URL":  {strings.Replace(goodCluster, "https://", "https://u:s3cr3t-value@", 1), "failed", "must not include credentials", false},
-		"a broken URL":      {strings.Replace(goodCluster, "https://pve1.example:8006", "'https://u:s3cr3t-value@%zz'", 1), "failed", "invalid url", false},
+		"read":               {goodCluster, "read", "", false},
+		"missing":            {"", "missing", "", false},
+		"a later key":        {goodCluster + "    teleport: {a: 1}\n", "failed", `line 6: unknown key "teleport"`, true},
+		"not YAML":           {goodCluster + "  bad\n", "failed", "line", false},
+		"a wrong type":       {goodCluster + "    insecure_skip_verify: s3cr3t-value\n", "failed", "line 6: a value of the wrong type", false},
+		"a secret as a key":  {goodCluster + "    s3cr3t-value: x\n", "failed", "line 6: unknown key", true},
+		"a secret as alias":  {"clusters:\n  - id: east\n    token_secret: *s3cr3t-value\n", "failed", "must be in quotes", false},
+		"a login in a URL":   {strings.Replace(goodCluster, "https://", "https://u:s3cr3t-value@", 1), "failed", "must not include credentials", false},
+		"a token as user":    {strings.Replace(goodCluster, "https://", "https://s3cr3t-value@", 1), "failed", "must not include credentials", false},
+		"a token in query":   {strings.Replace(goodCluster, ":8006", ":8006/x?token=s3cr3t-value", 1), "failed", "must not include", false},
+		"a secret as path":   {strings.Replace(goodCluster, ":8006", ":8006/s3cr3t-value", 1), "failed", "must not include a path", false},
+		"a secret scheme":    {strings.Replace(goodCluster, "https://pve1.example:8006", "s3cr3t-value:x", 1), "failed", "must use https", false},
+		"a key of two words": {goodCluster + "    token secret: x\n", "failed", "line 6: unknown key", true},
+		"a broken URL":       {strings.Replace(goodCluster, "https://pve1.example:8006", "'https://u:s3cr3t-value@%zz'", 1), "failed", "invalid url", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := filesOf(t, tc.text)[0]

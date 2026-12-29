@@ -1,4 +1,4 @@
-import { callAction, jsonToValue, valueToJSON, type PluginActionRequest } from '@omniviewdev/runtime/ui/v2';
+import { callAction, jsonToValue, parseAppError, valueToJSON, type PluginActionRequest } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useState } from 'react';
 
 import { PLUGIN_ID } from '../constants';
@@ -29,22 +29,26 @@ export function clusterFilesOf(answer: unknown): readonly ClusterFile[] {
   }));
 }
 
-const NONE: readonly ClusterFile[] = [];
+const NONE: ClusterFilesRead = { files: [], failed: undefined };
+
+export type ClusterFilesRead = { readonly files: readonly ClusterFile[]; /** Why the files could not be asked about. */ readonly failed: string | undefined };
 
 /** What became of each cluster file, read when `ready` and again whenever `version` changes. */
-export function useClusterFiles(ready: boolean, version: string): readonly ClusterFile[] {
-  const [files, setFiles] = useState(NONE);
+export function useClusterFiles(ready: boolean, version: string): ClusterFilesRead {
+  const [read, setRead] = useState(NONE);
   useEffect(() => {
     if (!ready) return undefined;
     const abort = new AbortController();
     const request: PluginActionRequest = { route: { connection: '' }, action: 'cluster-files', input: jsonToValue({}) };
     callAction({ pluginID: PLUGIN_ID, request, signal: abort.signal })
       .then((answer) => {
-        if (!abort.signal.aborted) setFiles(clusterFilesOf(valueToJSON(answer)));
+        if (!abort.signal.aborted) setRead({ files: clusterFilesOf(valueToJSON(answer)), failed: undefined });
       })
-      // The host's own line about its list stays: there is nothing better to say.
-      .catch(() => {});
+      // What was read before is not what the files are now.
+      .catch((failure: unknown) => {
+        if (!abort.signal.aborted) setRead({ files: [], failed: parseAppError(failure).detail });
+      });
     return () => abort.abort();
   }, [ready, version]);
-  return files;
+  return read;
 }
