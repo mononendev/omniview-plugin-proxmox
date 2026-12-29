@@ -101,6 +101,17 @@ function useRelated(entry: Entry | undefined, enabled: boolean) {
   return useMemo(() => (graph.data === undefined ? undefined : relatedSections(graph.data)), [graph.data]);
 }
 
+/** Holds the entry that a page shows now, for a callback that outlives the render it was made in. */
+function newestEntry() {
+  let entry: Entry | undefined;
+  return {
+    get: () => entry,
+    set: (next: Entry | undefined) => {
+      entry = next;
+    },
+  };
+}
+
 /** A type's page's one data hook: which connection it reads, the object and the state it is in, what the page adds to the summary, and the commands of the header. */
 export function useKindDetailPage(kind: KindDefinition, context: ContextV1): DetailPageViewV1 {
   const { plugin, route, panel, deleteResources } = context;
@@ -120,10 +131,8 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
   const [hostKey, setHostKey] = useState(false);
   const shellSettings = useMemo(() => shellSettingsOf(connection.chosen), [connection.chosen]);
   // The newest entry, for a Shell press whose record is replaced while the shell starts.
-  const latestEntry = useRef(entry);
-  useEffect(() => {
-    latestEntry.current = entry;
-  }, [entry]);
+  const [newest] = useState(newestEntry);
+  useEffect(() => newest.set(entry), [newest, entry]);
 
   const overview = useMemo<readonly DetailSection[]>(() => {
     if (entry === undefined) return NO_SECTIONS;
@@ -143,7 +152,7 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
   if (entry !== undefined && (status.kind === 'ready' || status.kind === 'failed')) {
     const name = kind.name(entry);
     const state = kind.state?.(entry);
-    const shellOptions = { onFailed: () => setFailed(true), latest: () => latestEntry.current };
+    const shellOptions = { onFailed: () => setFailed(true), latest: newest.get };
     const shell = SHELL_TYPES.has(entry.type) ? shellCommand(panel?.terminal, entry, shellSettings, shellOptions) : undefined;
     const logs = LOG_TYPES.has(entry.type) ? logsCommand(panel, entry, scope) : undefined;
     const commands: PageHeaderCommand[] = [
