@@ -3,7 +3,7 @@ import type { ContextV1, DetailPageV1, DetailTab, DetailPageViewV1, DetailSectio
 import { callAction, extensionRootOf, jsonToValue, parseAppError, resourceVisualKey, useBinding, type PluginGraphBinding } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { CLUSTER_GONE_TEXT, connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
+import { CLUSTER_GONE_TEXT, connectionFace, NO_CLUSTER_TEXT, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { useKindRows } from '../data/useKindRows';
@@ -136,7 +136,7 @@ export function useKindDetailPage(kind: KindDefinition, context: ContextV1): Det
     return sections;
   }, [kind, entry, isNode, isVm, vms.entries, containers.entries, pending.read, pending.refresh]);
 
-  const status: DetailPageViewV1['source']['state'] = connection.chosen === undefined && !connection.pending ? { kind: 'not-found', message: route.connection === undefined ? NO_CONNECTIONS_TEXT : CLUSTER_GONE_TEXT } : view.state;
+  const status: DetailPageViewV1['source']['state'] = connection.chosen === undefined && !connection.pending ? { kind: 'not-found', message: route.connection === undefined ? NO_CLUSTER_TEXT : CLUSTER_GONE_TEXT } : view.state;
   const scope = connection.named ?? '';
   let detail: DetailView | undefined;
   if (entry !== undefined && (status.kind === 'ready' || status.kind === 'failed')) {

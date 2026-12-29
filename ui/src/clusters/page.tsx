@@ -8,6 +8,7 @@ import { PLUGIN_NAME, TILE } from '../plugin';
 import { summarizeCluster } from '../utils/clusterSummary';
 import { formatPercent } from '../utils/format';
 
+import { useClusterFiles, type ClusterFile } from './files';
 import { narrowed, rowsOf, standingCounts, type ConnectionRow, type Standing } from './model';
 
 // The Clusters page: the plugin's connections (the clusters and standalone nodes of its config files) as the host reads them and in the host's own words, a card each: the API URL it uses (under the
@@ -128,10 +129,31 @@ function bodyState(loaded: boolean, failed: boolean, total: number, shown: numbe
   if (!loaded) return { kind: 'loading' };
   if (total === 0) {
     return failed
-      ? { kind: 'error', title: "Couldn't read connections", onRetry: refresh }
+      ? { kind: 'error', title: 'The clusters could not be read', onRetry: refresh }
       : { kind: 'empty', title: 'No Proxmox VE clusters configured', hint: "Clusters are read from the config files listed in this plugin's settings.", ...(settings === undefined ? {} : { action: { label: 'Open settings', onSelect: () => settings.open() } }) };
   }
   return shown === 0 ? { kind: 'no-match', title: 'No connections match' } : { kind: 'ready' };
+}
+
+/** What a file that gave no cluster says of itself, and what helps. */
+export function FileNotice({ file, retry }: { readonly file: ClusterFile; readonly retry: () => void }) {
+  if (file.state === 'read') {
+    return (
+      <>
+        {file.ssh.map((section) => (
+          <Notice key={section.cluster} tone="warning" title={`${section.cluster}: the ssh section was refused`}>
+            {`${section.reason}. The cluster does not connect until it is fixed, or removed.`}
+          </Notice>
+        ))}
+      </>
+    );
+  }
+  if (file.state === 'missing') return <Notice tone="info" title={`${file.file} does not exist`}>The settings of the plugin name this file. Create it, or remove it from the settings.</Notice>;
+  return (
+    <Notice tone="error" title={`${file.file} was not loaded`} actions={<Button size="row" onClick={retry}>Read again</Button>}>
+      {`${file.reason}. No cluster of any file is listed until it is fixed.${file.newer ? ' The key is misspelled, or the file was written for a newer version of this plugin: update the plugin, and restart Omniview if it was just updated.' : ''}`}
+    </Notice>
+  );
 }
 
 function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
@@ -144,8 +166,11 @@ function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
   const rows = useMemo(() => rowsOf(view.connections), [view.connections]);
   const counts = useMemo(() => standingCounts(rows), [rows]);
   const shown = useMemo(() => narrowed(rows, standing, query), [rows, standing, query]);
+  // The files are read again whenever the host has read its list, and on a press.
+  const [asked, setAsked] = useState(0);
+  const { files, failed: unread } = useClusterFiles(view.loaded, `${asked} ${view.failed} ${view.connections.map((connection) => connection.key).join(' ')}`);
   const refresh = () => {
-    void connections.refresh();
+    void connections.refresh().finally(() => setAsked((n) => n + 1));
   };
 
   const header = (
@@ -156,6 +181,10 @@ function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
           Couldn't refresh connections
         </Notice>
       ) : null}
+      {unread === undefined || rows.length > 0 ? null : <Notice tone="warning" title="Why a cluster is not listed could not be read">{unread}</Notice>}
+      {files.map((file) => (
+        <FileNotice key={file.file} file={file} retry={refresh} />
+      ))}
       {answer === undefined ? null : (
         <Notice
           tone={answer.tone}
@@ -188,7 +217,7 @@ function Clusters({ context }: { readonly context: CustomPageContextV1 }) {
       }
       cards={{ items: shown, getKey: (row) => row.connection.key, renderCard: (row) => <Card row={row} connections={connections} menu={menu} say={setAnswer} /> }}
       footer={{ shown: shown.length, total: { kind: 'exact', value: rows.length }, noun: 'connection', plural: 'connections' }}
-      state={bodyState(view.loaded, view.failed, rows.length, shown.length, refresh, settings)}
+      state={bodyState(view.loaded, view.failed || files.some((file) => file.state === 'failed'), rows.length, shown.length, refresh, settings)}
     />
   );
 }

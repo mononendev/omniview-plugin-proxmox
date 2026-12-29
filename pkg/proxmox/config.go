@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -102,7 +104,7 @@ func LoadFile(path string) ([]Cluster, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("parse %s: %w", path, yamlError(err))
 	}
 
 	seen := make(map[string]struct{}, len(cfg.Clusters))
@@ -112,6 +114,9 @@ func LoadFile(path string) ([]Cluster, error) {
 		*c = cfg.Clusters[i].Cluster
 		if node := &cfg.Clusters[i].SSH; node.Kind != 0 {
 			section, err := sshsection.Decode(node)
+			if typeErr := (*yaml.TypeError)(nil); errors.As(err, &typeErr) {
+				err = fmt.Errorf("ssh: %w", yamlError(err))
+			}
 			if err != nil {
 				c.SSHInvalid = fmt.Sprintf("%s: clusters[%d]: %v", filepath.Base(path), i, err)
 			}
@@ -130,6 +135,56 @@ func LoadFile(path string) ([]Cluster, error) {
 	}
 	return clusters, nil
 }
+
+// ErrUnknownKey says that a config file has a key that this version of the plugin does not know.
+var ErrUnknownKey = errors.New("unknown key")
+
+var (
+	unknownKey = regexp.MustCompile(`^line (\d+): field (.+) not found in type `)
+	wrongType  = regexp.MustCompile(`^line (\d+): cannot unmarshal `)
+	atLine     = regexp.MustCompile(`^line (\d+): `)
+	// plainKey is a word that a person would write as a key; anything else can be a value in the wrong place.
+	plainKey = regexp.MustCompile(`^[a-z][a-z_]{0,40}$`)
+)
+
+// yamlError words a decoding error for a person. A value of the file never gets into it: it can be a secret.
+func yamlError(err error) error {
+	var typeErr *yaml.TypeError
+	if !errors.As(err, &typeErr) {
+		if strings.Contains(err.Error(), "anchor '") {
+			return errors.New("a value that starts with * or & must be in quotes")
+		}
+		return err
+	}
+	lines := make([]string, 0, len(typeErr.Errors))
+	unknown := false
+	for _, line := range typeErr.Errors {
+		if m := unknownKey.FindStringSubmatch(line); m != nil {
+			unknown = true
+			line := "line " + m[1] + ": unknown key"
+			if plainKey.MatchString(m[2]) {
+				line += " " + strconv.Quote(m[2])
+			}
+			lines = append(lines, line)
+		} else if m := wrongType.FindStringSubmatch(line); m != nil {
+			lines = append(lines, "line "+m[1]+": a value of the wrong type")
+		} else if m := atLine.FindStringSubmatch(line); m != nil {
+			lines = append(lines, "line "+m[1]+": a key that is there twice, or a value that does not fit")
+		} else {
+			lines = append(lines, "a value that does not fit")
+		}
+	}
+	text := strings.Join(lines, "; ")
+	if unknown {
+		return &unknownKeyError{text}
+	}
+	return errors.New(text)
+}
+
+type unknownKeyError struct{ text string }
+
+func (e *unknownKeyError) Error() string { return e.text }
+func (e *unknownKeyError) Unwrap() error { return ErrUnknownKey }
 
 // FindCluster loads path and returns the cluster with the given ID.
 func FindCluster(path, id string) (Cluster, error) {
@@ -184,23 +239,25 @@ func (c Cluster) validateConsole() error {
 	return nil
 }
 
-// apiBase returns the /api2/json base URL for the cluster.
+// apiBase returns the /api2/json base URL for the cluster. Its errors never quote the URL, any part of which can be a
+// secret in the wrong place.
 func (c Cluster) apiBase() (*url.URL, error) {
 	u, err := url.Parse(c.URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid url: %w", err)
+		// The error of the parser quotes the URL, which can hold a password.
+		return nil, errors.New("invalid url; write it as https://pve.lan:8006")
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
-		return nil, fmt.Errorf("url %q must use https", c.URL)
+		return nil, errors.New("url must use https")
 	}
 	if u.Host == "" {
-		return nil, fmt.Errorf("url %q has no host", c.URL)
+		return nil, errors.New("url has no host")
 	}
 	if u.Path != "" && u.Path != "/" {
-		return nil, fmt.Errorf("url %q must not include a path; use the server root such as https://pve.lan:8006", c.URL)
+		return nil, errors.New("url must not include a path; use the server root such as https://pve.lan:8006")
 	}
 	if u.RawQuery != "" || u.User != nil {
-		return nil, fmt.Errorf("url %q must not include credentials or a query", c.URL)
+		return nil, errors.New("url must not include credentials or a query")
 	}
 	u.Path = "/api2/json"
 	return u, nil

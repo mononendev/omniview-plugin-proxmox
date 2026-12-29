@@ -92,6 +92,7 @@ func newProvider(configFiles func() ([]string, error)) (*provider, error) {
 	controller, err := resourcev2.NewController(resourcev2.Config[proxmox.Client]{
 		Catalog:       state.catalog,
 		Registrations: registrations,
+		PluginActions: pluginActions(configFiles),
 		Lifecycle:     lifecycle(configFiles, state),
 	})
 	if err != nil {

@@ -3,7 +3,7 @@ import { useConnectionFindings, useConnectionReadiness, useResourceTypes } from 
 import { useMemo } from 'react';
 
 import { CLUSTERS_PAGE } from '../clusters/page';
-import { CLUSTER_GONE_TEXT, connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
+import { CLUSTER_GONE_TEXT, connectionFace, NO_CLUSTER_TITLE, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import { useClusterObjects } from '../data/useClusterObjects';
 import { useKindRows, useStartOnOpen } from '../data/useKindRows';
@@ -53,7 +53,7 @@ export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailP
     // The Clusters page lists the clusters there are, and opens the settings that say where they come from.
     const [title, detail] =
       route.connection === undefined
-        ? [NO_CONNECTIONS_TEXT, 'No Proxmox VE cluster is configured, or the config files could not be read.']
+        ? [NO_CLUSTER_TITLE, 'The Clusters page says why: no cluster is configured, or a config file could not be used.']
         : ['Cluster not found', CLUSTER_GONE_TEXT];
     state = { kind: 'ready' };
     sections = [{ kind: 'list', id: 'no-cluster', title, placement: 'main', rows: [{ id: 'no-cluster', title: { kind: 'text', text: 'Open Clusters' }, detail, to: { page: CLUSTERS_PAGE } }] }];

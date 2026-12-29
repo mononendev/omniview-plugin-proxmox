@@ -41,11 +41,12 @@ export function useChosenConnection(plugin: string, route: string | undefined): 
   return { chosen, pending: connections.isPending, named: chosen === undefined ? undefined : connectionName(chosen, list) };
 }
 
-/** What a page says when the plugin has no connection: there is nothing to read, and nothing to retry. */
-export const NO_CONNECTIONS_TEXT = 'No connections';
+/** What a page says when the plugin has no connection: none is configured, or its files could not be read. The host does not tell a page which, and why is on the Clusters page. */
+export const NO_CLUSTER_TITLE = 'No cluster is loaded';
+export const NO_CLUSTER_TEXT = 'No cluster is loaded. The Clusters page, the first entry of the sidebar, says why.';
 
 /** What a page says when its route names a connection the plugin does not have. The plugin's list is empty also when it could not be read. */
-export const CLUSTER_GONE_TEXT = 'This cluster is not in the config files any more, or they could not be read.';
+export const CLUSTER_GONE_TEXT = 'This cluster is not in the config files any more, or they could not be read. The Clusters page, the first entry of the sidebar, says why.';
 
 /** The scope lane's Connection face, declared from the first render so that nothing moves when the connection is known. */
 export function connectionFace({ named, pending }: Pick<PageConnection, 'named' | 'pending'>): ShellScopeFace {
