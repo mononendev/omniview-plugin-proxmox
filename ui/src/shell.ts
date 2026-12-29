@@ -73,11 +73,26 @@ export function shellParams(type: string, mode: ShellMode): Readonly<Record<stri
 
 export type ShellCommand = { readonly disabledReason?: string; readonly open: () => void };
 
+export type ShellOptions = {
+  /** Told when the host could not open the shell. */
+  readonly onFailed?: (() => void) | undefined;
+  /** The mode; the cluster's default when absent. */
+  readonly mode?: ShellMode | undefined;
+  /** The object's newest entry, which the page holds: a press whose record was replaced while the shell started is tried again with it. */
+  readonly latest?: (() => Entry | undefined) | undefined;
+};
+
+/**
+ * How many times a press opens the shell again when the record it was made for was replaced while it started. Omniview 0.37 ends the launch of a shell whose record the collection replaces before the shell
+ * is up ("[Process ended]"), and the record of a running node or guest is replaced at each poll (its CPU, memory and uptime), so a press can meet one. The tab of that launch stays, ended.
+ */
+const SHELL_RETRIES = 2;
+
 /**
  * The Shell command of one object in one mode (the cluster's default when none is given): what pressing it does, and why it cannot be pressed. The host's reason comes first (no terminal tool, no
  * witness of the record), then the object's own, then the mode's. The record must be the one a followed collection delivered (`extensionRootOf`): a shell is opened only for an object the host vouches for.
  */
-export function shellCommand(terminal: PanelHostV1['terminal'], entry: Entry | undefined, settings: ShellSettings, onFailed?: () => void, mode?: ShellMode): ShellCommand {
+export function shellCommand(terminal: PanelHostV1['terminal'], entry: Entry | undefined, settings: ShellSettings, { onFailed, mode, latest }: ShellOptions = {}): ShellCommand {
   const none = (disabledReason: string): ShellCommand => ({ disabledReason, open: () => undefined });
   if (terminal === undefined) return none(NO_TERMINAL);
   if (entry === undefined || extensionRootOf(entry.record) === undefined) return none(NO_WITNESS);
@@ -90,22 +105,26 @@ export function shellCommand(terminal: PanelHostV1['terminal'], entry: Entry | u
   if (unavailable !== undefined) return none(unavailable);
   const params = shellParams(entry.type, chosen);
   const title = modesOf(entry.type).length > 1 ? `${entry.id} · ${MODE_LABELS[chosen]}` : entry.id;
-  return {
-    open: () => {
-      try {
-        void terminal.open({ record: entry.record, route: { page: detail, params: { id: entry.id, ...params } }, params, title }).catch(() => onFailed?.());
-      } catch {
-        onFailed?.();
-      }
-    },
+  const launch = (current: Entry, retries: number) => {
+    const failed = () => {
+      const next = latest?.();
+      if (retries > 0 && next !== undefined && next.id === current.id && next.record !== current.record && extensionRootOf(next.record) !== undefined) launch(next, retries - 1);
+      else onFailed?.();
+    };
+    try {
+      void terminal.open({ record: current.record, route: { page: detail, params: { id: current.id, ...params } }, params, title }).catch(failed);
+    } catch {
+      failed();
+    }
   };
+  return { open: () => launch(entry, SHELL_RETRIES) };
 }
 
 /** One menu item per mode of the object: the default one marked, one that cannot be used with its reason. */
-export function shellModeItems(terminal: PanelHostV1['terminal'], entry: Entry, settings: ShellSettings, onFailed?: () => void): MenuItem[] {
+export function shellModeItems(terminal: PanelHostV1['terminal'], entry: Entry, settings: ShellSettings, options: Omit<ShellOptions, 'mode'> = {}): MenuItem[] {
   const fallback = defaultModeOf(entry.type, settings);
   return modesOf(entry.type).map((mode) => {
-    const { disabledReason, open } = shellCommand(terminal, entry, settings, onFailed, mode);
+    const { disabledReason, open } = shellCommand(terminal, entry, settings, { ...options, mode });
     return {
       kind: 'action',
       id: `shell-${mode}`,

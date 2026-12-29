@@ -53,7 +53,7 @@ describe('the shell command', () => {
   });
 
   it('refuses SSH on a cluster without it, with the reason, and never opens another mode instead', () => {
-    const command = shellCommand(terminal, node, NO_SSH_SETTINGS, undefined, 'ssh');
+    const command = shellCommand(terminal, node, NO_SSH_SETTINGS, { mode: 'ssh' });
     expect(command.disabledReason).toBe(NO_SSH);
     command.open();
     expect(open).not.toHaveBeenCalled();
@@ -83,12 +83,30 @@ describe('the shell command', () => {
   it('tells a refused open, and offers menu items only to a type that has a shell', () => {
     open.mockRejectedValue(new Error('no'));
     const failed = vi.fn();
-    shellCommand(terminal, vm('running'), SSH, failed).open();
+    shellCommand(terminal, vm('running'), SSH, { onFailed: failed }).open();
     return vi.waitFor(() => {
       expect(failed).toHaveBeenCalledOnce();
       expect(shellMenuItems(terminal, entryOf(RESOURCE_KEYS.task, 'UPID:pve1:1', {}), SSH)).toEqual([]);
       expect(shellMenuItems(terminal, vm('stopped'), SSH)[0]).toMatchObject({ id: 'shell', disabled: 'The guest is not running.' });
     });
+  });
+});
+
+describe('a shell whose record is replaced while it starts', () => {
+  it('opens again with the newest record, and fails only when there is none', async () => {
+    const first = vm('running', { cpu: 0.1 });
+    const newer = vm('running', { cpu: 0.2 });
+    open.mockRejectedValueOnce(new Error('This resource shell is unavailable.'));
+    const failed = vi.fn();
+    shellCommand(terminal, first, SSH, { onFailed: failed, latest: () => newer }).open();
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    expect(open.mock.calls[1]![0].record).toBe(newer.record);
+    expect(failed).not.toHaveBeenCalled();
+
+    open.mockReset().mockRejectedValue(new Error('no'));
+    shellCommand(terminal, first, SSH, { onFailed: failed, latest: () => first }).open();
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    expect(open).toHaveBeenCalledOnce();
   });
 });
 
