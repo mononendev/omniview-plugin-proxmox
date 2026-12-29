@@ -64,7 +64,7 @@ export function listDefinition(kind: KindDefinition): ListPageDefinition<Entry> 
     rowDetail: (entry) => ({ page: kind.detailPage, params: { id: entry.id } }),
     rowLabel: kind.name,
     rowMenu: (entry) => {
-      const held = windowOf(entry.record.route.connection);
+      const held = windowOf(entry.record.route.connection, kind.type);
       const logs = logsMenuItem(held?.panel, entry, held?.scope ?? '');
       const shellOptions = held === undefined ? {} : { latest: () => held.latest(entry.id), onFailed: () => held.shellFailed(entry) };
       return [...shellMenuItems(held?.panel?.terminal, entry, held?.shell ?? NO_SSH_SETTINGS, shellOptions), ...(logs === undefined ? [] : [logs])];
@@ -113,8 +113,10 @@ export function useKindPage(kind: KindDefinition, { plugin, route, panel }: Cont
   // The row's menu is built when it opens, from what the page was given.
   useLayoutEffect(
     () =>
-      connectionID === undefined ? undefined : holdWindow(connectionID, { panel, scope, shell, latest: (id) => newest.get().find((entry) => entry.id === id), shellFailed: setFailedShell }),
-    [connectionID, panel, scope, shell, newest],
+      connectionID === undefined
+        ? undefined
+        : holdWindow(connectionID, kind.type, { panel, scope, shell, latest: (id) => newest.get().find((entry) => entry.id === id), shellFailed: setFailedShell }),
+    [connectionID, kind.type, panel, scope, shell, newest],
   );
   const source = useMemo<ListSource<Entry>>(
     () => ({ state: rows.state, rows: rows.entries, complete: rows.complete, refreshing: rows.refreshing, refresh: rows.refresh }),

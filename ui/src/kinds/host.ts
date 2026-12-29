@@ -16,15 +16,18 @@ type Window = {
   readonly shellFailed: (entry: Entry) => void;
 };
 
+// By connection and type: the list of another type of the same connection, which the window can keep mounted in another tab or in its history, holds other rows.
 const windows = new Map<string, Window>();
+const keyOf = (connection: string, type: string): string => `${connection}\n${type}`;
 
-/** Remembers what the page of a connection was given; answers the function that forgets it. */
-export function holdWindow(connection: string, held: Window): () => void {
-  windows.set(connection, held);
+/** Remembers what the list of a type in a connection was given; answers the function that forgets it. */
+export function holdWindow(connection: string, type: string, held: Window): () => void {
+  const key = keyOf(connection, type);
+  windows.set(key, held);
   return () => {
-    if (windows.get(connection) === held) windows.delete(connection);
+    if (windows.get(key) === held) windows.delete(key);
   };
 }
 
-/** What the page of a connection was given, when it is on screen. */
-export const windowOf = (connection: string): Window | undefined => windows.get(connection);
+/** What the list of a type in a connection was given, when it is mounted. */
+export const windowOf = (connection: string, type: string): Window | undefined => windows.get(keyOf(connection, type));
