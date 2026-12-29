@@ -5,7 +5,7 @@ import { useConnections, type Connection } from '@omniviewdev/runtime/ui/v2';
 // a person reads. The frame prints names and never ids.
 
 export type PageConnection = {
-  /** The connection the page reads. Absent while the plugin's connections are on their way, and when the plugin has none. Its `id` is the key the page reads by; never print it. */
+  /** The connection the page reads. Absent while the plugin's connections are on their way, when the plugin has none, and when the route names one that the plugin does not have. Its `id` is the key the page reads by; never print it. */
   readonly chosen: Connection | undefined;
   /** The plugin's connections are on their way. */
   readonly pending: boolean;
@@ -33,17 +33,19 @@ export function connectionName(connection: Nameable, list: readonly Nameable[]):
   return same.length < 2 || description === '' ? name : `${name}${WHERE_SEPARATOR}${description}`;
 }
 
-/** A route that names no connection reads the first one, if any; an explicit route reads only the connection it names. */
-export function useChosenConnection(plugin: string, route: string | undefined, missing: 'first' | 'none' = 'first'): PageConnection {
+/** A route that names no connection reads the first one, if any; an explicit route reads only the connection it names, and never another one in its place. */
+export function useChosenConnection(plugin: string, route: string | undefined): PageConnection {
   const { connections } = useConnections({ plugin });
   const list = connections.data ?? [];
-  const named = list.find((candidate) => candidate.id === route);
-  const chosen = named ?? (route === undefined || missing === 'first' ? list[0] : undefined);
+  const chosen = route === undefined ? list[0] : list.find((candidate) => candidate.id === route);
   return { chosen, pending: connections.isPending, named: chosen === undefined ? undefined : connectionName(chosen, list) };
 }
 
 /** What a page says when the plugin has no connection: there is nothing to read, and nothing to retry. */
 export const NO_CONNECTIONS_TEXT = 'No connections';
+
+/** What a page says when its route names a connection the plugin does not have. The plugin's list is empty also when it could not be read. */
+export const CLUSTER_GONE_TEXT = 'This cluster is not in the config files any more, or they could not be read.';
 
 /** The scope lane's Connection face, declared from the first render so that nothing moves when the connection is known. */
 export function connectionFace({ named, pending }: Pick<PageConnection, 'named' | 'pending'>): ShellScopeFace {

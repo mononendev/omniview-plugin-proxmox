@@ -3,7 +3,7 @@ import type { ContextV1, FrameV1, ListPageDefinition, ListPageV1, ListPageViewV1
 import { typeVisualKey, type VisualKey } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 
-import { connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
+import { CLUSTER_GONE_TEXT, connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
 import { PROVIDER } from '../constants';
 import type { Entry } from '../data/entries';
 import { newest as newestOf } from '../data/newest';
@@ -23,6 +23,7 @@ import { holdWindow, windowOf } from './host';
 const refreshNothing = (): Promise<void> => Promise.resolve();
 const WAITING: ListSource<never> = { state: { kind: 'loading' }, rows: [], complete: false, refreshing: false, refresh: refreshNothing };
 const NO_CONNECTIONS: ListSource<never> = { ...WAITING, state: { kind: 'failed', message: NO_CONNECTIONS_TEXT } };
+const CLUSTER_GONE: ListSource<never> = { ...WAITING, state: { kind: 'failed', message: CLUSTER_GONE_TEXT } };
 
 /** The glyph and the name cell take the first 28 px of the identity column. */
 const NAME_LEAD = 28;
@@ -123,7 +124,7 @@ export function useKindPage(kind: KindDefinition, { plugin, route, panel }: Cont
     [rows.state, rows.entries, rows.complete, rows.refreshing, rows.refresh],
   );
   const frame = kindFrame(kind, connection);
-  if (chosen === undefined) return { frame, source: pending ? WAITING : NO_CONNECTIONS };
+  if (chosen === undefined) return { frame, source: pending ? WAITING : route.connection === undefined ? NO_CONNECTIONS : CLUSTER_GONE };
   const remove = listDeletes(kind);
   const layer =
     failedShell === undefined ? undefined : (

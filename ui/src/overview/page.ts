@@ -3,7 +3,7 @@ import { useConnectionFindings, useConnectionReadiness, useResourceTypes } from 
 import { useMemo } from 'react';
 
 import { CLUSTERS_PAGE } from '../clusters/page';
-import { connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
+import { CLUSTER_GONE_TEXT, connectionFace, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import { useClusterObjects } from '../data/useClusterObjects';
 import { useKindRows, useStartOnOpen } from '../data/useKindRows';
@@ -26,7 +26,7 @@ const refreshNothing = (): Promise<void> => Promise.resolve();
  * A route that names a connection the plugin does not have any more reads, and starts, no other one in its place.
  */
 export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailPageViewV1 {
-  const connection = useChosenConnection(plugin, route.connection, 'none');
+  const connection = useChosenConnection(plugin, route.connection);
   const connectionID = connection.chosen?.id;
   const readiness = useConnectionReadiness({ pluginID: PLUGIN_ID, connectionID: connectionID ?? '', enabled: connectionID !== undefined });
   useStartOnOpen(connectionID, readiness.phase, readiness.connect);
@@ -54,7 +54,7 @@ export function useOverviewPage({ plugin, route, findings }: ContextV1): DetailP
     const [title, detail] =
       route.connection === undefined
         ? [NO_CONNECTIONS_TEXT, 'No Proxmox VE cluster is configured, or the config files could not be read.']
-        : ['Cluster not found', 'This cluster is not in the config files any more, or they could not be read.'];
+        : ['Cluster not found', CLUSTER_GONE_TEXT];
     state = { kind: 'ready' };
     sections = [{ kind: 'list', id: 'no-cluster', title, placement: 'main', rows: [{ id: 'no-cluster', title: { kind: 'text', text: 'Open Clusters' }, detail, to: { page: CLUSTERS_PAGE } }] }];
   } else if (readiness.phase === 'connecting' || readiness.phase === 'checking') {

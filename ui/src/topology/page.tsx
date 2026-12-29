@@ -3,7 +3,7 @@ import type { CustomPageContextV1, CustomPageV1 } from '@omniviewdev/runtime/ui/
 import { parseAppError, type GraphNeighbourhood } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { useChosenConnection } from '../connection/chosen';
+import { CLUSTER_GONE_TEXT, NO_CONNECTIONS_TEXT, useChosenConnection } from '../connection/chosen';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import { useClusterObjects } from '../data/useClusterObjects';
 
@@ -23,7 +23,7 @@ type Read = { readonly state: 'loading' } | { readonly state: 'failed'; readonly
  */
 function Topology({ context }: { readonly context: CustomPageContextV1 }) {
   const { plugin, route, graph } = context;
-  const connection = useChosenConnection(plugin, route.connection, 'none');
+  const connection = useChosenConnection(plugin, route.connection);
   const connectionID = connection.chosen?.id;
   const cluster = useClusterObjects(connectionID, { startOnce: false });
   const [selected, setSelected] = useState<string | undefined>(undefined);
@@ -59,6 +59,10 @@ function Topology({ context }: { readonly context: CustomPageContextV1 }) {
 
   const topology = useMemo(() => topologyOf(cluster.objects, read.state === 'ready' ? read.graphs : NO_GRAPHS), [cluster.objects, read]);
   const label = 'Topology of the cluster: guests by node, linked to the storage holding their disks';
+  // With no connection to read, the reads below stay loading.
+  if (connectionID === undefined && !connection.pending) {
+    return route.connection === undefined ? <GraphCanvas label={label} state="empty" icon="network" title={NO_CONNECTIONS_TEXT} /> : <GraphCanvas label={label} state="empty" icon="network" title="Cluster not found" hint={CLUSTER_GONE_TEXT} />;
+  }
   if (cluster.error !== undefined) return <GraphCanvas label={label} state="failed" title="Failed to load the cluster" message={cluster.error} onRetry={() => void cluster.refresh()} />;
   if (cluster.loading) return <GraphCanvas label={label} state="loading" />;
   if (nodes.length === 0) return <GraphCanvas label={label} state="empty" icon="network" title="No nodes" hint="Connect to the cluster to see its topology." />;
