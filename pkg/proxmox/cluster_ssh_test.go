@@ -36,6 +36,28 @@ func TestClusterFileCarriesTheSSHSection(t *testing.T) {
 	}
 }
 
+// keep_broker is a key of the broker section, read by the shared section: a bool, false unless it is set, and a
+// value that is no bool is refused with its line, so that nothing is left on a node by a misspelled value.
+func TestKeepBrokerIsReadFromTheBrokerSection(t *testing.T) {
+	for _, c := range []struct {
+		broker string
+		keep   bool
+	}{
+		{"      broker: {enabled: true}\n", false},
+		{"      broker: {enabled: true, keep_broker: true}\n", true},
+		{"      broker: {enabled: true, keep_broker: false}\n", false},
+	} {
+		clusters, err := LoadFile(writeConfig(t, clusterWithSSH("      user: root\n"+c.broker)))
+		if err != nil || clusters[0].SSH == nil || clusters[0].SSHInvalid != "" || clusters[0].SSH.Broker.KeepBroker != c.keep {
+			t.Fatalf("%q: %+v, %v, %q", c.broker, clusters[0].SSH, err, clusters[0].SSHInvalid)
+		}
+	}
+	clusters, err := LoadFile(writeConfig(t, clusterWithSSH("      user: root\n      broker: {enabled: true, keep_broker: \"yes\"}\n")))
+	if err != nil || !strings.Contains(clusters[0].SSHInvalid, "line 9: ssh.broker.keep_broker must be true or false") {
+		t.Fatalf("%q, %v", clusters[0].SSHInvalid, err)
+	}
+}
+
 func TestAnInvalidSSHSectionIsItsClustersErrorAlone(t *testing.T) {
 	other := `
   - id: other

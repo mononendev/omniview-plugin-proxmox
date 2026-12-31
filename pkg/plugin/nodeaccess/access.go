@@ -12,6 +12,7 @@ import (
 
 	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
+	"github.com/omniviewdev/systems-broker/pkg/sshroute"
 	"github.com/omniviewdev/systems-broker/pkg/sshsection"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/broker"
@@ -26,6 +27,9 @@ type Access struct {
 	Section *sshsection.Section
 	// Brokers runs the broker on the nodes; off unless ssh.broker.enabled.
 	Brokers *nodebroker.Brokers
+
+	starts *starter
+	cancel context.CancelFunc
 }
 
 // StatusSource reads node addresses from the Proxmox VE API.
@@ -71,16 +75,41 @@ func New(cluster string, section *sshsection.Section, api StatusSource) (*Access
 		return nil, err
 	}
 	brokerLog := logging.Default().Named("proxmox.broker").With(logging.String("cluster_id", cluster))
-	return &Access{Manager: m, Section: section, Brokers: nodebroker.New(&nodebroker.Config{
+	brokers := nodebroker.New(&nodebroker.Config{
 		SSH: m, Section: section, Source: broker.Source, Log: slog.New(&logHandler{log: brokerLog}),
 		Owner: "omniview-proxmox", Cluster: cluster, Texts: brokerTexts, Grants: brokerGrants,
-	})}, nil
+	})
+	life, cancel := context.WithCancel(context.Background())
+	return &Access{Manager: m, Section: section, Brokers: brokers, starts: newStarter(brokers, life, StartWait, ViewGrace), cancel: cancel}, nil
 }
 
-// Close stops the connection's brokers, then its SSH connections.
+// Close ends the starts that the connection holds, stops its brokers, then its SSH connections.
 func (a *Access) Close() {
+	a.cancel()
 	a.Brokers.Close()
 	a.Manager.Close()
+}
+
+// AcquireBroker is a lease on node's broker for a page. It starts the broker when none runs and waits at most StartWait
+// for it: when the start takes longer, the answer is ErrStarting, and the start goes on for the node while pages
+// ask (Status has its phase and bytes), until it ends, Cancel ends it, or ViewGrace passes without a page. After a
+// Cancel the answer is ErrCanceled until Retry.
+func (a *Access) AcquireBroker(ctx context.Context, node string) (*nodebroker.Lease, error) {
+	return a.starts.acquire(ctx, node)
+}
+
+// Cancel ends the start of node's broker at once, and nothing starts it again before Retry. Only a person asks it.
+func (a *Access) Cancel(node string) { a.starts.cancel(node) }
+
+// Retry forgets a failed or canceled start of node's broker, so that the next page starts it at once.
+func (a *Access) Retry(node string) { a.starts.retry(node) }
+
+// Canceled reports that a person canceled the start of node's broker and no page has asked again.
+func (a *Access) Canceled(node string) bool { return a.starts.canceled(node) }
+
+// KeepBroker reports whether the cluster's ssh section asks the broker to stay on the nodes between starts.
+func (a *Access) KeepBroker() bool {
+	return a.Section != nil && a.Section.Broker.Enabled && a.Section.Broker.KeepBroker
 }
 
 // Configured reports whether the cluster has an ssh section.
@@ -114,6 +143,14 @@ func NotConfigured(node string) *sshaccess.Error {
 // resolver gives node addresses from /cluster/status: a node's ip there,
 // else the API URL for the node that answers the API. A status that cannot
 // be read leaves the list incomplete, so names are used, with the reason.
+//
+// Both addresses are dialled with sshroute.RefuseThisComputer: every address that this computer is about to dial,
+// after the name is resolved, must not be this computer, so that its own SSH server never answers as a node. The
+// ip of /cluster/status is what the API says, and the host of the API URL is often a tunnel or a proxy on this
+// computer; in both cases an address of this computer is not the node. A refused address gets no connection, and
+// a node whose every address is refused fails with sshaccess.ClassAddressRefused, in words that name the address.
+// An address that the person writes under ssh.nodes is the person's own and is not checked; nor is a node
+// behind a jump host, which resolves and dials the address itself.
 type resolver struct{ api StatusSource }
 
 func (r resolver) Directory(ctx context.Context) (sshaccess.Directory, error) {
@@ -136,12 +173,14 @@ func (r resolver) Directory(ctx context.Context) (sshaccess.Directory, error) {
 		switch {
 		case n.IP != "":
 			dir.Nodes[n.Name] = sshaccess.Address{Host: n.IP, Source: "cluster status",
-				Detail: "ip of " + n.Name + " in /cluster/status (its cluster network address)"}
+				Detail: "ip of " + n.Name + " in /cluster/status (its cluster network address)",
+				Check:  sshroute.RefuseThisComputer}
 		case n.Local == 1 && r.api.APIHost() != "":
 			dir.Nodes[n.Name] = sshaccess.Address{Host: r.api.APIHost(), Source: "API URL",
-				Detail: "host of the API URL, which " + n.Name + " answers"}
+				Detail: "host of the API URL, which " + n.Name + " answers", Check: sshroute.RefuseThisComputer}
 		default:
-			dir.Nodes[n.Name] = sshaccess.Address{Note: "/cluster/status has no ip for " + n.Name + "."}
+			// The node's name is dialled in its place, and checked as an address is.
+			dir.Nodes[n.Name] = sshaccess.Address{Note: "/cluster/status has no ip for " + n.Name + ".", Check: sshroute.RefuseThisComputer}
 		}
 	}
 	return dir, nil

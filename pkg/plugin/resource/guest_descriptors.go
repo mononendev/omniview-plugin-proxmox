@@ -259,7 +259,7 @@ func (k *kind) actionDescriptors() []sdkaction.Descriptor {
 	if k.guestType == "qemu" {
 		out = append(out, guestExecAction, pendingAction)
 	}
-	out = append(out, deleteSnapshotAction, configAction, updateConfigAction, liveAction, hostViewAction, brokerRetryAction)
+	out = append(out, deleteSnapshotAction, configAction, updateConfigAction, liveAction, hostViewAction, brokerRetryAction, brokerCancelAction)
 	return out
 }
 

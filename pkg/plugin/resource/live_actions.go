@@ -39,21 +39,26 @@ var brokerRetryAction = sdkaction.Descriptor{
 	Presentation: notForAgents(),
 }
 
-// brokerRetry forgets node's failed start and answers the broker's state.
+// brokerRetry forgets node's failed or canceled start and answers the broker's state.
 func brokerRetry(connection, node string) (resourcev2.Value, error) {
 	m, ok := nodeaccess.Lookup(connection)
 	if !ok {
-		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
-			Message: "The cluster's connection is not started, or it was stopped."}
+		return resourcev2.Value{}, notStarted()
 	}
-	m.Brokers.Retry(node)
-	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m.Brokers.Status(node))})
+	m.Retry(node)
+	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
+}
+
+func notStarted() error {
+	return &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
+		Message: "The cluster's connection is not started, or it was stopped."}
 }
 
 var liveAction = sdkaction.Descriptor{
 	ID: actionLive, Label: "Live values", Icon: "activity", Hidden: true,
 	Description: "Read the values the node's systems broker measures now, with the node's time of measurement. " +
-		"Starts the broker on the node when the cluster's ssh section enables it. A page polls it at most every 2 s.",
+		"Starts the broker on the node when the cluster's ssh section enables it; a start can take minutes over a slow link, and the answer then " +
+		"says how much of the upload arrived, so the page asks again. A page polls it at most every 2 s.",
 	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
 	OpenWorld:    true,
 	Presentation: notForAgents(),
@@ -63,25 +68,30 @@ var liveAction = sdkaction.Descriptor{
 const brokerReadTimeout = 10 * time.Second
 
 // liveRead runs read on the broker of node, for at most timeout once the
-// broker runs. A broker that is off, not bundled or does not start is part
-// of the answer, not a failure of the action: the page shows why there are
-// no values.
+// broker runs. A broker that is off, not bundled, does not start, is still
+// starting or was canceled is part of the answer, not a failure of the
+// action: the page shows why there are no values. A start can take minutes
+// over a slow link and the action does not wait for it: the answer carries
+// the progress, and the page asks again.
 func liveRead(ctx context.Context, connection, node string, timeout time.Duration, read func(context.Context, *nodeaccess.Access, *nodebroker.Lease) (map[string]any, error)) (resourcev2.Value, error) {
 	m, ok := nodeaccess.Lookup(connection)
 	if !ok {
-		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONNECTION_NOT_STARTED", Title: "Connection not started",
-			Message: "The cluster's connection is not started, or it was stopped."}
+		return resourcev2.Value{}, notStarted()
 	}
-	lease, err := m.Brokers.Acquire(ctx, node)
+	lease, err := m.AcquireBroker(ctx, node)
 	if err != nil {
 		if failure, ok := errors.AsType[*sshaccess.Error](err); ok {
-			return resourcev2.ValueFromNative(map[string]any{"available": false, "broker": brokerValue(m.Brokers.Status(node)), "failure": failureValue(failure)})
+			return resourcev2.ValueFromNative(map[string]any{"available": false, "broker": brokerValue(m, node), "failure": failureValue(failure)})
+		}
+		if errors.Is(err, nodeaccess.ErrStarting) || errors.Is(err, nodeaccess.ErrCanceled) {
+			return resourcev2.ValueFromNative(map[string]any{"available": false, "broker": brokerValue(m, node)})
 		}
 		return resourcev2.Value{}, err
 	}
 	defer lease.Release()
 	// The host's deadline for an action is ten minutes; a read of a running
-	// broker needs seconds, and the broker refuses more than five minutes.
+	// broker needs seconds, and the broker refuses more than five minutes. The
+	// start has no part in this limit: it ended before.
 	readCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	answer, err := read(readCtx, m, lease)
@@ -94,6 +104,7 @@ func liveRead(ctx context.Context, connection, node string, timeout time.Duratio
 		return resourcev2.Value{}, liveError(node, err)
 	}
 	answer["available"] = true
+	answer["broker"] = brokerValue(m, node)
 	return resourcev2.ValueFromNative(answer)
 }
 

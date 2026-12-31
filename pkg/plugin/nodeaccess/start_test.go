@@ -1,0 +1,349 @@
+package nodeaccess
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
+)
+
+// uploadNode is a node whose broker takes `upload` to start, as the library's Brokers do over a slow link: one start
+// for all callers, ended when its last waiting caller leaves, with the bytes that arrived in Status. After
+// `failing` failed starts it waits for Retry, as the library does after two failed uploads.
+type uploadNode struct {
+	mu       sync.Mutex
+	upload   time.Duration
+	total    int64
+	failing  int
+	start    *fakeStart
+	ready    bool
+	failure  error
+	retryAt  time.Time
+	waits    bool
+	starts   int
+	canceled int
+	failed   int
+	streak   int
+}
+
+type fakeStart struct {
+	begun   time.Time
+	cancel  context.CancelFunc
+	done    chan struct{}
+	waiters int
+	err     error
+}
+
+var errLink = errors.New("the link stalled")
+
+func (n *uploadNode) Acquire(ctx context.Context, _ string) (*nodebroker.Lease, error) {
+	n.mu.Lock()
+	for {
+		if n.ready {
+			n.mu.Unlock()
+			return nil, nil
+		}
+		if n.failure != nil && (n.waits || time.Now().Before(n.retryAt)) {
+			err := n.failure
+			n.mu.Unlock()
+			return nil, err
+		}
+		f := n.start
+		if f == nil {
+			f = n.begin()
+		}
+		f.waiters++
+		n.mu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+		}
+		n.mu.Lock()
+		f.waiters--
+		select {
+		case <-f.done:
+			if f.err != nil {
+				n.mu.Unlock()
+				return nil, f.err
+			}
+			continue
+		default:
+		}
+		if f.waiters == 0 {
+			f.cancel()
+			n.canceled++
+		}
+		n.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+// begin starts the upload; the caller holds n.mu.
+func (n *uploadNode) begin() *fakeStart {
+	ctx, cancel := context.WithCancel(context.Background())
+	f := &fakeStart{begun: time.Now(), cancel: cancel, done: make(chan struct{})}
+	n.start = f
+	n.starts++
+	go func() {
+		timer := time.NewTimer(n.upload)
+		defer timer.Stop()
+		var err error
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.start = nil
+		switch {
+		case err != nil:
+			f.err = err
+		case n.failed < n.failing:
+			n.failed++
+			f.err, n.failure = errLink, errLink
+			n.streak++
+			n.retryAt, n.waits = time.Now().Add(5*time.Second), n.streak >= 2
+		default:
+			n.ready = true
+		}
+		close(f.done)
+	}()
+	return f
+}
+
+func (n *uploadNode) Status(string) nodebroker.Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch {
+	case n.ready:
+		return nodebroker.Status{State: nodebroker.Ready}
+	case n.start != nil:
+		sent := int64(float64(n.total) * float64(time.Since(n.start.begun)) / float64(n.upload))
+		return nodebroker.Status{State: nodebroker.Starting, Phase: nodebroker.PhaseUploading, BytesSent: min(sent, n.total), BytesTotal: n.total}
+	}
+	return nodebroker.Status{State: nodebroker.Idle}
+}
+
+func (n *uploadNode) Retry(string) {
+	n.mu.Lock()
+	n.failure, n.waits, n.streak = nil, false, 0
+	n.mu.Unlock()
+}
+
+func (n *uploadNode) counts() (starts, canceled int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.starts, n.canceled
+}
+
+// ask is one poll of a page: an action that waits for the broker.
+func ask(s *starter) error {
+	lease, err := s.acquire(context.Background(), "pve1")
+	if err == nil && lease != nil {
+		lease.Release()
+	}
+	return err
+}
+
+func newNode(upload time.Duration) *uploadNode {
+	return &uploadNode{upload: upload, total: 6_200_000}
+}
+
+// A page polls every 2 s. Over a slow link the upload takes minutes, to the 15 of the library's own limit; no
+// single action waits that long, and the page's own waits are over after seconds. The start must go on and end
+// in a running broker, and be one start.
+func TestAnUploadOfMinutesGoesOnWhilePagesAsk(t *testing.T) {
+	for _, upload := range []time.Duration{100 * time.Second, 14 * time.Minute} {
+		t.Run(upload.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				node := newNode(upload)
+				life, stop := context.WithCancel(context.Background())
+				defer stop()
+				s := newStarter(node, life, StartWait, ViewGrace)
+				began := time.Now()
+				var last int64
+				asked := 0
+				for {
+					err := ask(s)
+					if err == nil {
+						break
+					}
+					if !errors.Is(err, ErrStarting) {
+						t.Fatalf("after %v: %v", time.Since(began), err)
+					}
+					asked++
+					if got := node.Status("pve1").BytesSent; got < last {
+						t.Fatalf("progress went back: %d after %d", got, last)
+					} else {
+						last = got
+					}
+					time.Sleep(2 * time.Second)
+				}
+				if took := time.Since(began); took < upload || took > upload+StartWait+2*time.Second {
+					t.Fatalf("the broker was there after %v, the upload takes %v", took, upload)
+				}
+				if starts, canceled := node.counts(); starts != 1 || canceled != 0 {
+					t.Fatalf("%d starts, %d ended early, want one start that ran to its end", starts, canceled)
+				}
+				if last == 0 || asked < int(upload/(StartWait+2*time.Second)) {
+					t.Fatalf("the page saw %d bytes in %d asks", last, asked)
+				}
+			})
+		})
+	}
+}
+
+// A person who looks away for a moment, less than the grace, finds the upload where it was.
+func TestAPageThatLeavesForAMomentKeepsTheUpload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(10 * time.Minute)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		before := node.Status("pve1").BytesSent
+		time.Sleep(ViewGrace - StartWait - time.Second)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		if after := node.Status("pve1").BytesSent; after <= before {
+			t.Fatalf("%d bytes after the absence, %d before", after, before)
+		}
+		if starts, canceled := node.counts(); starts != 1 || canceled != 0 {
+			t.Fatalf("%d starts, %d ended early", starts, canceled)
+		}
+	})
+}
+
+// A page that is closed for good does not leave the upload running to its end: after the grace nobody wants it.
+func TestAnUploadNobodyAsksForAnyMoreEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(10 * time.Minute)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		time.Sleep(ViewGrace + time.Second)
+		synctest.Wait()
+		if starts, canceled := node.counts(); starts != 1 || canceled != 1 {
+			t.Fatalf("%d starts, %d ended early; want the one start ended", starts, canceled)
+		}
+		// A person who comes back starts it again.
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		if starts, _ := node.counts(); starts != 2 {
+			t.Fatalf("%d starts after the person came back", starts)
+		}
+	})
+}
+
+// A person's cancel ends the upload at once, also when a page waits for it, and nothing starts it again before Retry.
+func TestACancelByAPersonEndsTheUploadAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(10 * time.Minute)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		waiting := make(chan error, 1)
+		go func() { waiting <- ask(s) }()
+		synctest.Wait()
+		cancelled := time.Now()
+		s.cancel("pve1")
+		synctest.Wait()
+		if err := <-waiting; !errors.Is(err, ErrCanceled) {
+			t.Fatalf("the waiting page got %v", err)
+		}
+		if time.Since(cancelled) != 0 {
+			t.Fatalf("the upload ended %v after the cancel", time.Since(cancelled))
+		}
+		if starts, canceled := node.counts(); starts != 1 || canceled != 1 {
+			t.Fatalf("%d starts, %d ended early", starts, canceled)
+		}
+		if !s.canceled("pve1") {
+			t.Fatal("not shown as canceled")
+		}
+		for range 100 {
+			if err := ask(s); !errors.Is(err, ErrCanceled) {
+				t.Fatalf("a page asked again after the cancel: %v", err)
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if starts, _ := node.counts(); starts != 1 {
+			t.Fatalf("a page started the upload again after the cancel: %d starts", starts)
+		}
+		s.retry("pve1")
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatalf("after Retry: %v", err)
+		}
+		if starts, _ := node.counts(); starts != 2 || s.canceled("pve1") {
+			t.Fatalf("%d starts after Retry, canceled=%v", starts, s.canceled("pve1"))
+		}
+	})
+}
+
+// When the connection to the cluster stops, the upload stops with it.
+func TestStoppingTheConnectionEndsTheUpload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(10 * time.Minute)
+		life, stop := context.WithCancel(context.Background())
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		stop()
+		synctest.Wait()
+		if _, canceled := node.counts(); canceled != 1 {
+			t.Fatalf("the upload went on after the connection stopped: %d ended", canceled)
+		}
+	})
+}
+
+// After two failed uploads the node waits for the person: pages that ask for ten minutes start nothing, and the
+// failure they get is the library's own. Retry starts the third.
+func TestTwoFailedUploadsThenRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(100 * time.Second)
+		node.failing = 2
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		for range 330 {
+			err := ask(s)
+			if err != nil && !errors.Is(err, ErrStarting) && !errors.Is(err, errLink) {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if err := ask(s); !errors.Is(err, errLink) {
+			t.Fatalf("a page got %v while the node waits for the person", err)
+		}
+		if starts, _ := node.counts(); starts != 2 {
+			t.Fatalf("%d uploads in eleven minutes of asking, want the 2 that failed", starts)
+		}
+		s.retry("pve1")
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatalf("after Retry: %v", err)
+		}
+		time.Sleep(100 * time.Second)
+		if err := ask(s); err != nil {
+			t.Fatalf("the third upload: %v", err)
+		}
+		if starts, _ := node.counts(); starts != 3 {
+			t.Fatalf("%d uploads", starts)
+		}
+	})
+}

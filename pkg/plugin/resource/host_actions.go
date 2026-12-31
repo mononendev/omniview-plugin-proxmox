@@ -64,7 +64,7 @@ func hostDescriptor(id, label, description string) sdkaction.Descriptor {
 	return sdkaction.Descriptor{
 		ID: id, Label: label, Icon: "server", Hidden: true,
 		Description: description + " At most " + strconv.Itoa(hostview.MaxRows) + " rows, filtered before the cut. " +
-			"Read through the node's systems broker, which starts when the cluster's ssh section enables it.",
+			"Read through the node's systems broker, which starts when the cluster's ssh section enables it; while it starts, the answer carries the progress of the upload.",
 		Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: hostParams(id),
 		OpenWorld: true, Presentation: notForAgents(),
 	}
@@ -171,6 +171,15 @@ func (k *kind) guestBrokerRetry(ctx context.Context, client *proxmox.Client, req
 		return resourcev2.Value{}, err
 	}
 	return brokerRetry(request.Route.Connection, g.Node)
+}
+
+// guestBrokerCancel is broker-cancel for the node a guest runs on.
+func (k *kind) guestBrokerCancel(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+	g, _, err := k.guestOnNode(ctx, client, request)
+	if err != nil {
+		return resourcev2.Value{}, err
+	}
+	return brokerCancel(request.Route.Connection, g.Node)
 }
 
 // guestHostView is the Host view of a guest on its node.

@@ -1,0 +1,186 @@
+package resource
+
+import (
+	"context"
+	"errors"
+	"math"
+	"time"
+
+	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+
+	"github.com/omniviewdev/systems-broker/pkg/bootstrap"
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
+	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
+)
+
+// The actions of a node's broker that only a person asks. None is offered to agents, to automation or to the
+// checks: they change what runs or stays on a node, or they connect to it.
+const (
+	// actionBrokerCancel ends the start of a node's broker, an upload included, at once.
+	actionBrokerCancel = "broker-cancel"
+	// actionBrokerKept asks the node what it keeps of the broker. A page asks it when a person opens the broker
+	// section, never by a timer.
+	actionBrokerKept = "broker-kept"
+	// actionBrokerRemoveKept removes the broker that this installation keeps on the node.
+	actionBrokerRemoveKept = "broker-remove-kept"
+)
+
+var brokerCancelAction = sdkaction.Descriptor{
+	ID: actionBrokerCancel, Label: "Cancel the broker upload", Icon: "ban", Hidden: true,
+	Description: "End the start of the node's systems broker at once, an upload included. Nothing starts it again " +
+		"until the person asks with broker-retry.",
+	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	Presentation: notForAgents(),
+}
+
+var brokerKeptAction = sdkaction.Descriptor{
+	ID: actionBrokerKept, Label: "Broker kept on the node", Icon: "server", Hidden: true,
+	Description: "Ask the node over SSH whether a copy of the systems broker is kept in the SSH account's home " +
+		"directory, and read the state. Changes nothing on the node.",
+	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	OpenWorld:    true,
+	Presentation: notForAgents(),
+}
+
+var brokerRemoveKeptAction = sdkaction.Descriptor{
+	ID: actionBrokerRemoveKept, Label: "Remove from the node", Icon: "trash", Hidden: true,
+	Description: "Remove this installation's copy of the systems broker from the node, and stop the broker. " +
+		"The copy is in the SSH account's home directory, with this installation's reference to it. " +
+		"A copy that another program or computer still uses stays until it stops using it.",
+	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectWrite,
+	Confirmation: &sdkaction.Confirmation{
+		Title: "Remove the broker from {name}?",
+		Message: "This deletes the copy of the systems broker that this plugin keeps in the SSH account's home directory on the node, " +
+			"and stops the broker if it runs. The next view that needs it uploads it again, which takes a while on a slow link.",
+		Label: "Remove",
+	},
+	ParamsSchema: noParams(),
+	OpenWorld:    true,
+	Presentation: notForAgents(),
+}
+
+const (
+	// checkKeptTimeout bounds the node's answer to a question; it is a few commands.
+	checkKeptTimeout = time.Minute
+	// removeKeptTimeout bounds a removal, which first waits for a broker of ours to stop.
+	removeKeptTimeout = 2 * time.Minute
+)
+
+// brokerCancel ends the start of node's broker and answers the broker's state.
+func brokerCancel(connection, node string) (resourcev2.Value, error) {
+	m, ok := nodeaccess.Lookup(connection)
+	if !ok {
+		return resourcev2.Value{}, notStarted()
+	}
+	m.Cancel(node)
+	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
+}
+
+// brokerKept asks node what it keeps of the broker. A failure to ask is part of the answer.
+func brokerKept(ctx context.Context, connection, node string) (resourcev2.Value, error) {
+	m, ok := nodeaccess.Lookup(connection)
+	if !ok {
+		return resourcev2.Value{}, notStarted()
+	}
+	if state := m.Brokers.Status(node).State; state == nodebroker.Off || state == nodebroker.NotBundled {
+		return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkKeptTimeout)
+	defer cancel()
+	if _, err := m.Brokers.CheckKept(ctx, node); err != nil {
+		if failure, ok := errors.AsType[*sshaccess.Error](err); ok {
+			return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node), "failure": failureValue(failure)})
+		}
+		return resourcev2.Value{}, err
+	}
+	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
+}
+
+// brokerRemoveKept removes this installation's copy from node. Nothing starts the broker again before the person
+// asks: an open page would upload the copy again at once.
+func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.Value, error) {
+	m, ok := nodeaccess.Lookup(connection)
+	if !ok {
+		return resourcev2.Value{}, notStarted()
+	}
+	m.Cancel(node)
+	ctx, cancel := context.WithTimeout(ctx, removeKeptTimeout)
+	defer cancel()
+	if _, err := m.Brokers.RemoveKept(ctx, node, nodebroker.RemoveOwn); err != nil {
+		return resourcev2.Value{}, operationError(err)
+	}
+	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
+}
+
+// brokerValue is the state of the node's broker, for the pages. It starts nothing and asks the node nothing.
+func brokerValue(m *nodeaccess.Access, node string) map[string]any {
+	return brokerFields(m.Brokers.Status(node), m.KeepBroker(), m.Canceled(node))
+}
+
+// brokerFields is status as the pages read it; keep is the option, canceled a person's cancel of the start.
+func brokerFields(status nodebroker.Status, keep, canceled bool) map[string]any {
+	out := map[string]any{"state": string(status.State), "version": status.Version, "keepBroker": keep}
+	if !status.Since.IsZero() {
+		out["since"] = status.Since.UTC().Format(time.RFC3339)
+	}
+	if status.Failure != nil {
+		out["failure"] = failureValue(status.Failure)
+	}
+	if !status.RetryAt.IsZero() {
+		out["retryAt"] = status.RetryAt.UTC().Format(time.RFC3339)
+	}
+	if status.NeedsRetry {
+		out["needsRetry"] = true
+	}
+	if canceled {
+		out["canceled"] = true
+	}
+	if status.State == nodebroker.Starting {
+		out["phase"] = string(status.Phase)
+		out["bytesSent"], out["bytesTotal"] = status.BytesSent, status.BytesTotal
+		out["rate"] = status.Rate
+		if left := status.Estimate(); left > 0 {
+			out["secondsLeft"] = int64(math.Ceil(left.Seconds()))
+		}
+	}
+	out["kept"] = keptValue(status.Kept)
+	return out
+}
+
+// keptValue is what the node holds of the broker. An unknown state has not been asked yet, or the node could
+// not say.
+func keptValue(k nodebroker.Kept) map[string]any {
+	out := map[string]any{"state": string(k.State)}
+	if k.State == nodebroker.KeptKept {
+		out["version"], out["size"] = k.Version, k.Size
+	}
+	if k.State != nodebroker.KeptUnknown {
+		out["checkedSecondsAgo"] = int64(k.SinceChecked.Seconds())
+	}
+	if k.Start.Outcome == bootstrap.KeptNotStored {
+		out["notKeptBecause"] = keptReasonWords(k.Start.Reason)
+	}
+	return out
+}
+
+// keptReasonWords is the node's own reason that the broker was not kept, in the person's words.
+func keptReasonWords(reason bootstrap.KeptReason) string {
+	switch reason {
+	case bootstrap.KeptNoSpace:
+		return "the file system of the SSH account's home directory has no space left for it"
+	case bootstrap.KeptNoHome:
+		return "the SSH account has no usable home directory on the node"
+	case bootstrap.KeptUnsafe:
+		return "the home directory of the SSH account, or the directory the broker is kept in, is not private to that account"
+	case bootstrap.KeptPlatform:
+		return "only Linux nodes keep the broker"
+	case bootstrap.KeptWrite:
+		return "the SSH account cannot write to its home directory on the node"
+	case bootstrap.KeptNoRef:
+		return "this computer could not make the reference file that the broker is kept under"
+	}
+	return "the node gave no reason"
+}
