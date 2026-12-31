@@ -135,11 +135,12 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 
 // brokerValue is the state of the node's broker, for the pages. It starts nothing and asks the node nothing.
 func brokerValue(m *nodeaccess.Access, node string) map[string]any {
-	return brokerFields(m.Brokers.Status(node), m.KeepBroker(), m.Stopped(node))
+	status := m.Brokers.Status(node)
+	return brokerFields(status, m.KeepBroker(), m.Stopped(node), m.UploadAge(node, status.State == nodebroker.Starting && status.Phase == nodebroker.PhaseUploading))
 }
 
 // brokerFields is status as the pages read it; keep is the option, stopped why a person keeps the broker stopped.
-func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopReason) map[string]any {
+func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopReason, uploaded time.Duration) map[string]any {
 	out := map[string]any{"state": string(status.State), "version": status.Version, "keepBroker": keep}
 	if !status.Since.IsZero() {
 		out["since"] = status.Since.UTC().Format(time.RFC3339)
@@ -160,8 +161,8 @@ func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopRe
 		out["phase"] = string(status.Phase)
 		out["bytesSent"], out["bytesTotal"] = min(status.BytesSent, max(status.BytesTotal, 0)), status.BytesTotal
 		out["rate"] = status.Rate
-		if left := status.Estimate(); left > 0 {
-			out["secondsLeft"] = int64(math.Ceil(left.Seconds()))
+		if left, ok := timeLeft(status, uploaded); ok {
+			out["secondsLeft"] = left
 		}
 	}
 	kept := keptValue(status.Kept)
@@ -206,4 +207,26 @@ func keptReasonWords(reason bootstrap.KeptReason) string {
 		return "this computer could not make the reference file that the broker is kept under"
 	}
 	return "the node gave no reason"
+}
+
+const (
+	// estimateAfter and estimateShare: the first estimates of an upload are far off, so none is shown before the
+	// upload has run this long and this much of it has arrived. The same rule is in the Ceph plugin.
+	estimateAfter = 10 * time.Second
+	estimateShare = 0.05
+)
+
+// timeLeft is the time left of an upload in seconds, rounded so that it does not jump: whole seconds below 30,
+// steps of 10 s from 30 s on (the pages show minutes from 90 s on). It is not given before estimateAfter and
+// estimateShare.
+func timeLeft(status nodebroker.Status, uploaded time.Duration) (int64, bool) {
+	left := status.Estimate()
+	if left <= 0 || uploaded < estimateAfter || status.BytesTotal <= 0 || float64(status.BytesSent) < estimateShare*float64(status.BytesTotal) {
+		return 0, false
+	}
+	seconds := int64(math.Ceil(left.Seconds()))
+	if seconds >= 30 {
+		seconds = (seconds + 5) / 10 * 10
+	}
+	return seconds, true
 }

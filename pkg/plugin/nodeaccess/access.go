@@ -7,6 +7,7 @@ package nodeaccess
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	logging "github.com/omniviewdev/plugin-sdk/log"
 
@@ -113,6 +114,11 @@ func (a *Access) Retry(node string) { a.starts.retry(node) }
 
 // Stopped says why a person keeps node's broker stopped ("" when nobody does).
 func (a *Access) Stopped(node string) StopReason { return a.starts.stopped(node) }
+
+// UploadAge is how long node's start has been seen uploading; zero when it is not.
+func (a *Access) UploadAge(node string, uploading bool) time.Duration {
+	return a.starts.uploadAge(node, uploading)
+}
 
 // KeepBroker reports whether the cluster's ssh section asks the broker to stay on the nodes between starts.
 func (a *Access) KeepBroker() bool {

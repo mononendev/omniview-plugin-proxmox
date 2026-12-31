@@ -18,15 +18,15 @@ func TestAnUploadShowsItsBytesAndTimeLeft(t *testing.T) {
 		State: nodebroker.Starting, Phase: nodebroker.PhaseUploading,
 		BytesSent: 2_000_000, BytesTotal: 6_200_000, Rate: 70_000, Kept: nodebroker.Kept{State: nodebroker.KeptUnknown},
 	}
-	out := brokerFields(status, true, "")
+	out := brokerFields(status, true, "", 20*time.Second)
 	if out["phase"] != "uploading" || out["bytesSent"] != int64(2_000_000) || out["bytesTotal"] != int64(6_200_000) || out["secondsLeft"] != int64(60) || out["keepBroker"] != true {
 		t.Fatalf("%v", out)
 	}
 	status.Rate = 0
-	if _, there := brokerFields(status, false, "")["secondsLeft"]; there {
+	if _, there := brokerFields(status, false, "", 20*time.Second)["secondsLeft"]; there {
 		t.Fatal("an estimate without a rate")
 	}
-	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Ready}, false, "")["bytesSent"]; there {
+	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Ready}, false, "", 0)["bytesSent"]; there {
 		t.Fatal("progress of a broker that runs")
 	}
 }
@@ -38,7 +38,7 @@ func TestAFailureShowsTheLibrariesOwnReason(t *testing.T) {
 		Message:    "No byte of the broker arrived on pve1 for 30 s; 2.1 of 6.2 MB were sent in 3 min.",
 		Suggestion: "Check the link, then try again.", Retryable: true,
 	}
-	out := brokerFields(nodebroker.Status{State: nodebroker.Failed, Failure: failure, NeedsRetry: true, Kept: nodebroker.Kept{State: nodebroker.KeptUnknown}}, false, "")
+	out := brokerFields(nodebroker.Status{State: nodebroker.Failed, Failure: failure, NeedsRetry: true, Kept: nodebroker.Kept{State: nodebroker.KeptUnknown}}, false, "", 0)
 	got := out["failure"].(map[string]any)
 	if got["title"] != failure.Title || got["message"] != failure.Message || got["suggestion"] != failure.Suggestion || out["needsRetry"] != true {
 		t.Fatalf("%v", out)
@@ -74,10 +74,10 @@ func TestWhatTheNodeKeepsIsShownByItsOwnAccount(t *testing.T) {
 }
 
 func TestACanceledStartIsShownAsCanceled(t *testing.T) {
-	if brokerFields(nodebroker.Status{State: nodebroker.Idle}, false, nodeaccess.StopCanceled)["canceled"] != true {
+	if brokerFields(nodebroker.Status{State: nodebroker.Idle}, false, nodeaccess.StopCanceled, 0)["canceled"] != true {
 		t.Fatal("not shown")
 	}
-	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Idle}, false, "")["canceled"]; there {
+	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Idle}, false, "", 0)["canceled"]; there {
 		t.Fatal("shown without a cancel")
 	}
 }
@@ -85,15 +85,44 @@ func TestACanceledStartIsShownAsCanceled(t *testing.T) {
 // A byte count above the total, as a node's claim could give, is shown as the total, and a person's removal drops the
 // reason of the earlier start, which is no longer true.
 func TestOddProgressAndAStaleReasonAreNotShown(t *testing.T) {
-	out := brokerFields(nodebroker.Status{State: nodebroker.Starting, Phase: nodebroker.PhaseUploading, BytesSent: 7_000_000, BytesTotal: 6_200_000}, false, "")
+	out := brokerFields(nodebroker.Status{State: nodebroker.Starting, Phase: nodebroker.PhaseUploading, BytesSent: 7_000_000, BytesTotal: 6_200_000}, false, "", 0)
 	if out["bytesSent"] != int64(6_200_000) {
 		t.Fatalf("%v", out)
 	}
 	kept := nodebroker.Kept{State: nodebroker.KeptNone, Start: bootstrap.KeptResult{Outcome: bootstrap.KeptNotStored, Reason: bootstrap.KeptNoSpace}}
-	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Idle, Kept: kept}, true, nodeaccess.StopRemoved)["kept"].(map[string]any)["notKeptBecause"]; there {
+	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Idle, Kept: kept}, true, nodeaccess.StopRemoved, 0)["kept"].(map[string]any)["notKeptBecause"]; there {
 		t.Fatal("the reason of the start before the removal is still shown")
 	}
-	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Idle, Kept: kept}, true, "")["kept"].(map[string]any)["notKeptBecause"]; !there {
+	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Idle, Kept: kept}, true, "", 0)["kept"].(map[string]any)["notKeptBecause"]; !there {
 		t.Fatal("the reason is gone without a removal")
+	}
+}
+
+// The first estimates of an upload are far off: none before 10 s of upload and 5 % sent, and then rounded so that
+// it does not jump. The same rule is in the Ceph plugin.
+func TestTheTimeLeftIsShownLateAndRounded(t *testing.T) {
+	at := func(sent, total int64, rate float64, uploaded time.Duration) (any, bool) {
+		out := brokerFields(nodebroker.Status{State: nodebroker.Starting, Phase: nodebroker.PhaseUploading, BytesSent: sent, BytesTotal: total, Rate: rate}, false, "", uploaded)
+		v, there := out["secondsLeft"]
+		return v, there
+	}
+	const total = 6_400_000
+	if _, there := at(1_000_000, total, 100_000, 9*time.Second); there {
+		t.Fatal("an estimate before 10 s of upload")
+	}
+	if _, there := at(total/20-1, total, 100_000, time.Minute); there {
+		t.Fatal("an estimate before 5 % was sent")
+	}
+	if v, there := at(total/20, total, 100_000, 10*time.Second); !there || v != int64(60) {
+		t.Fatalf("at the edges: %v %v", v, there)
+	}
+	for _, c := range []struct {
+		left int64
+		want int64
+	}{{7, 7}, {29, 29}, {30, 30}, {34, 30}, {35, 40}, {68, 70}, {94, 90}, {96, 100}, {212, 210}} {
+		sent := int64(1_000_000)
+		if v, _ := at(sent, sent+c.left*1000, 1000, 20*time.Second); v != c.want {
+			t.Errorf("%d s left shown as %v, want %d", c.left, v, c.want)
+		}
 	}
 }

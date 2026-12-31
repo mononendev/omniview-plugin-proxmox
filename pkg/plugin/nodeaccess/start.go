@@ -74,6 +74,8 @@ type held struct {
 	reason  StopReason
 	// removing is closed when the removal that is running ends; Retry waits for it.
 	removing chan struct{}
+	// uploadSince is when a page first saw this start upload; zero when it does not.
+	uploadSince time.Time
 	// holding: a goroutine waits for the start, so that a page that leaves does not end it.
 	holding bool
 	hold    context.Context
@@ -259,4 +261,23 @@ func (s *starter) stopped(node string) StopReason {
 		return h.reason
 	}
 	return ""
+}
+
+// uploadAge is how long pages have seen node's start upload, or zero when it is not uploading now. A page that
+// comes later sees a shorter age, which only delays the estimate.
+func (s *starter) uploadAge(node string, uploading bool) time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.nodes[node]
+	if h == nil {
+		return 0
+	}
+	if !uploading {
+		h.uploadSince = time.Time{}
+		return 0
+	}
+	if h.uploadSince.IsZero() {
+		h.uploadSince = time.Now()
+	}
+	return time.Since(h.uploadSince)
 }
