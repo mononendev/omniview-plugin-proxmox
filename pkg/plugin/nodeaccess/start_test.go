@@ -273,7 +273,7 @@ func TestACancelByAPersonEndsTheUploadAtOnce(t *testing.T) {
 		if starts, canceled := node.counts(); starts != 1 || canceled != 1 {
 			t.Fatalf("%d starts, %d ended early", starts, canceled)
 		}
-		if !(s.stopped("pve1") != "") {
+		if s.stopped("pve1") == "" {
 			t.Fatal("not shown as canceled")
 		}
 		for range 100 {
@@ -371,7 +371,9 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 		}
 		// A node that a person had stopped stays stopped, for the reason it had.
 		s.cancel("pve1")
-		_ = s.remove("pve1", func() error { return failure })
+		if err := s.remove("pve1", func() error { return failure }); err != failure {
+			t.Fatal(err)
+		}
 		if s.stopped("pve1") != StopCanceled {
 			t.Fatalf("after a failed removal of a canceled node: %q", s.stopped("pve1"))
 		}
@@ -396,12 +398,16 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 		default:
 		}
 		close(release)
-		<-removed
+		if err := <-removed; err != nil {
+			t.Fatal(err)
+		}
 		<-retried
 		if s.stopped("pve1") != "" {
 			t.Fatalf("Retry after the removal left %q", s.stopped("pve1"))
 		}
-		_ = s.remove("pve1", func() error { return nil })
+		if err := s.remove("pve1", func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
 		if s.stopped("pve1") != StopRemoved {
 			t.Fatalf("after a removal that worked: %q", s.stopped("pve1"))
 		}
