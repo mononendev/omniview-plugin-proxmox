@@ -87,7 +87,7 @@ func TestEmitChangesPreservesSingleRecordLimit(t *testing.T) {
 	p := pollSource{emit: sink}
 	ref := reference(providerID, "a", typeVM, "vm")
 	change := resourcev2.SourceChange{Kind: resourcev2.SourceChangeRemove, Reference: &ref}
-	err := p.emitChanges(context.Background(), []resourcev2.SourceChange{change}, nil)
+	err := p.emitChanges(context.Background(), []resourcev2.SourceChange{change})
 	if resourcev2.ErrorCode(err) != "RESOURCE_LIMIT" || len(sink.changes) != 0 {
 		t.Fatalf("error=%v, changes=%v", err, sink.changes)
 	}

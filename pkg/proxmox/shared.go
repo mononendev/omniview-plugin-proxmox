@@ -214,8 +214,15 @@ func (c *idleConn) arm() {
 	c.mu.Unlock()
 }
 
+// handshakeTimeout is how long the TLS handshake of a new connection may take.
+var handshakeTimeout = 10 * time.Second
+
 // maxDials bounds the connections that a pool makes at once, handshakes included: pveproxy drops connections
-// when too many are waiting for their first request (4 of 64 at once on a real one).
+// when too many are waiting for their first request (4 of 64 at once on a real one; none of 320 at 16).
+// A dial that waits for a slot while its request is served by a connection that came free still runs afterwards:
+// net/http ends the context of a dial only when the idle connections are all closed, not when the request is
+// served, and the plugin cannot tell from the dial which request it was for. Its connection joins the idle pool
+// and closes at its limit.
 const maxDials = 16
 
 // dialIdle dials a connection that no TLS follows here (the one to a proxy) and measures the round trip as the
@@ -257,7 +264,11 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 	cfg.NextProtos = []string{"http/1.1"}
 	ic := &idleConn{Conn: raw, rtt: rtt, server: serverIdle, last: time.Now()}
 	conn := tls.Client(ic, cfg)
-	if err := conn.HandshakeContext(ctx); err != nil {
+	// Go's own TLS path bounds the handshake at 10 s; this one must too, or a server that accepts and says nothing
+	// holds a dial slot for ever. The TCP connect has its 30 s from the dialer, as in a0d9483.
+	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	if err := conn.HandshakeContext(hctx); err != nil {
 		_ = raw.Close()
 		return nil, &notSentError{err}
 	}

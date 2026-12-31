@@ -295,12 +295,10 @@ func TestSkippedPollsEndTheSourceAfterAMinute(t *testing.T) {
 	}
 }
 
-// A Ceph source that is opened while no node answers opens empty and says so, and does not end each time the host
-// opens it again; the first list that works fills it and says that it is whole; polls that fail for a minute end it.
-func TestACephSourceOpenedWithoutAnAnswerOpensEmptyAndSaysSo(t *testing.T) {
-	old := staleLimit
-	staleLimit = 150 * time.Millisecond
-	t.Cleanup(func() { staleLimit = old })
+// A Ceph source that is opened while no node answers does not open: an empty list would read as "there is nothing",
+// which no answer said. Its open fails with a true word, can be tried again, and does not end a source; one that
+// runs and then gets no answer for a minute ends.
+func TestACephSourceOpenedWithoutAnAnswerFailsToOpen(t *testing.T) {
 	var down atomic.Bool
 	down.Store(true)
 	k := &kind{typ: "t", label: "T", noun: "t", list: func(context.Context, *proxmox.Client) ([]proxmox.Entry, error) {
@@ -309,36 +307,23 @@ func TestACephSourceOpenedWithoutAnAnswerOpensEmptyAndSaysSo(t *testing.T) {
 		}
 		return []proxmox.Entry{{ID: "a", Raw: []byte(`{"id":"a"}`)}}, nil
 	}}
+	for range 3 { // each time the host opens it again
+		sink := &recordingSource{}
+		p := pollSource{kind: k, emit: sink, maxBatchItems: 10, target: resourcev2.ReadTarget{Type: "t"}, binding: nativeRepresentation()}
+		err := p.poll(context.Background(), true)
+		var opErr *resourcev2.ResourceOperationError
+		if !errors.As(err, &opErr) || opErr.Code != "UNAVAILABLE" || !strings.Contains(opErr.Message, "No Proxmox node has answered a Ceph read yet") {
+			t.Fatalf("%v", err)
+		}
+		if p.terminal || sink.reset != "" || sink.observations != nil || sink.continuity != "" {
+			t.Fatalf("an open that failed sent a snapshot or a reset: %+v", sink)
+		}
+	}
+	down.Store(false)
 	sink := &recordingSource{}
 	p := pollSource{kind: k, emit: sink, maxBatchItems: 10, target: resourcev2.ReadTarget{Type: "t"}, binding: nativeRepresentation()}
-	if err := p.poll(context.Background(), true); err != nil || p.terminal || sink.reset != "" {
-		t.Fatalf("first poll: %v, terminal %v, reset %q", err, p.terminal, sink.reset)
-	}
-	if len(sink.observations) != 0 || sink.coverage.Enumeration != resourcev2.EnumerationUnknown || len(sink.coverage.Limitations) != 1 ||
-		!strings.Contains(sink.coverage.Limitations[0], "No Proxmox node has answered yet") {
-		t.Fatalf("snapshot %d records, coverage %+v", len(sink.observations), sink.coverage)
-	}
-	// Still down: skipped, then ended after the limit.
-	if err := p.poll(context.Background(), false); err != nil || p.terminal {
-		t.Fatalf("second poll: %v, terminal %v", err, p.terminal)
-	}
-	// Up: the list comes with the word that it is whole.
-	down.Store(false)
-	if err := p.poll(context.Background(), false); err != nil {
-		t.Fatal(err)
-	}
-	if len(sink.changes) != 1 || len(sink.changes[0]) != 1 || sink.coverages[0] == nil || sink.coverages[0].Enumeration != resourcev2.EnumerationExhausted {
-		t.Fatalf("changes %v, coverages %v", sink.changes, sink.coverages)
-	}
-	// Down for good: it ends, with the reason.
-	down.Store(true)
-	p.degraded = false
-	for range 3 {
-		time.Sleep(100 * time.Millisecond)
-		_ = p.poll(context.Background(), false)
-	}
-	if !p.terminal || sink.reset != resourcev2.SourceResetSourceInvalidated {
-		t.Fatalf("terminal %v, reset %q", p.terminal, sink.reset)
+	if err := p.poll(context.Background(), true); err != nil || len(sink.observations) != 1 {
+		t.Fatalf("%v, %d records", err, len(sink.observations))
 	}
 }
 

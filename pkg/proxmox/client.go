@@ -1,6 +1,7 @@
 package proxmox
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -216,31 +217,45 @@ func (c *Client) fetchResources(ctx context.Context, typ ResourceType) ([]Cluste
 	return out, nil
 }
 
-// sortedContent gives a storage entry with the list in its "content" ("iso,backup,vztmpl") in sorted order, and its
-// members in the order of their names. pveproxy gives the list in a different order from one read to the next, and
-// an entry that differs in bytes is a change to every source that compares them. An entry without a content
-// string is returned as it is.
+// sortedContent gives a storage entry with the list in its "content" ("iso,backup,vztmpl") in sorted order. pveproxy
+// gives the list in a different order from one read to the next, and an entry that differs in bytes is a change to
+// every source that compares them. Only the bytes of that one value change: the rest of the entry stays as the
+// API wrote it, and an entry whose content is sorted already, or is no string, is returned as it is.
 func sortedContent(raw json.RawMessage) json.RawMessage {
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(raw, &obj) != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return raw
 	}
-	var content string
-	if json.Unmarshal(obj["content"], &content) != nil {
-		return raw
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return raw
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return raw
+		}
+		if key != "content" {
+			continue
+		}
+		var content string
+		if json.Unmarshal(value, &content) != nil {
+			return raw
+		}
+		parts := strings.Split(content, ",")
+		if slices.IsSorted(parts) {
+			return raw
+		}
+		slices.Sort(parts)
+		sorted, err := json.Marshal(strings.Join(parts, ","))
+		if err != nil {
+			return raw
+		}
+		end := int(dec.InputOffset())
+		start := end - len(value)
+		return slices.Concat(raw[:start:start], sorted, raw[end:])
 	}
-	parts := strings.Split(content, ",")
-	slices.Sort(parts)
-	sorted, err := json.Marshal(strings.Join(parts, ","))
-	if err != nil {
-		return raw
-	}
-	obj["content"] = sorted
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return raw
-	}
-	return out
+	return raw
 }
 
 // usedResourceType says whether the plugin lists entries of the type of /cluster/resources. An entry of such a

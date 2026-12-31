@@ -588,3 +588,83 @@ func TestAStoragesContentHasOneOrder(t *testing.T) {
 		t.Fatalf("%s", first)
 	}
 }
+
+// A server that accepts the connection and never answers the handshake holds a dial slot only for the handshake
+// limit: after it, healthy requests are served again.
+func TestSilentServersDoNotBlockThePoolForEver(t *testing.T) {
+	old := handshakeTimeout
+	handshakeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { handshakeTimeout = old })
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sl := &stallLn{Listener: ln, n: maxDials}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"data":[]}`) }))
+	srv.Listener = sl
+	srv.StartTLS()
+	defer func() {
+		sl.mu.Lock()
+		for _, c := range sl.held {
+			_ = c.Close()
+		}
+		sl.mu.Unlock()
+		srv.Close()
+	}()
+	c, err := NewClient(Cluster{ID: "c", URL: srv.URL, TokenID: "root@pam!t", TokenSecret: "silent", InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var wg sync.WaitGroup
+	for range maxDials {
+		wg.Go(func() { _ = c.get(forAction(context.Background()), "/x", nil, nil) }) // each dial hangs and times out
+	}
+	wg.Wait()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.get(forAction(ctx), "/x", nil, nil); err != nil {
+		t.Fatalf("a healthy request after the silent dials ended: %v", err)
+	}
+}
+
+// A server that accepts TCP and never answers the TLS handshake, for the first n connections.
+type stallLn struct {
+	net.Listener
+	n    int
+	seen atomic.Int32
+	mu   sync.Mutex
+	held []net.Conn
+}
+
+func (l *stallLn) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if int(l.seen.Add(1)) <= l.n {
+			l.mu.Lock()
+			l.held = append(l.held, c)
+			l.mu.Unlock()
+			continue
+		}
+		return c, nil
+	}
+}
+
+// Sorting a storage's content changes the bytes of that value and nothing else of the entry.
+func TestSortingContentLeavesTheRestOfTheEntryAlone(t *testing.T) {
+	const rest = `"maxdisk":12345678901234567890,"name":"<b>&x</b>","disk":1.5e3 , "a" : "\u00e9"`
+	for _, tc := range []struct{ in, want string }{
+		{`{"id":"s","type":"storage",` + rest + `,"content":"vztmpl,iso,backup"}`, `{"id":"s","type":"storage",` + rest + `,"content":"backup,iso,vztmpl"}`},
+		{`{"content": "b,a" ,"id":"s"}`, `{"content": "a,b" ,"id":"s"}`},
+		{`{"content":"a,b","id":"s"}`, `{"content":"a,b","id":"s"}`},
+		{`{"content":5,"id":"s"}`, `{"content":5,"id":"s"}`},
+		{`{"id":"s"}`, `{"id":"s"}`},
+	} {
+		if got := string(sortedContent(json.RawMessage(tc.in))); got != tc.want {
+			t.Errorf("\n got %s\nwant %s", got, tc.want)
+		}
+	}
+}

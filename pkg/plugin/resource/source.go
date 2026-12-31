@@ -112,8 +112,7 @@ type pollSource struct {
 	// skipped counts the polls in a row that found the API busy; lastRead is when the source last listed.
 	skipped   int
 	firstSkip time.Time
-	// degraded is whether the snapshot was sent empty for want of an answer: the first list that works says so.
-	degraded bool
+
 	lastRead time.Time
 	// Counts of the poll in progress, for its span.
 	pollEntries, pollChanges int
@@ -189,19 +188,9 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 			if !initial {
 				return nil
 			}
-			// A source that has nothing yet: busy fails its open without ending it, so that the host opens it
-			// again; a Ceph that no node answered opens empty, and says so in its coverage until one does.
-			if reason == "busy" {
-				return p.kind.ClassifyError(err)
-			}
-			p.seen, p.degraded = map[string]seenEntry{}, true
-			if err := p.emit.Snapshot(ctx, nil); err != nil {
-				return err
-			}
-			return p.emit.EndSnapshot(ctx, resourcev2.SourceCoverage{
-				Enumeration: resourcev2.EnumerationUnknown, Consistency: resourcev2.ConsistencyBestEffort,
-				Limitations: []string{"No Proxmox node has answered yet; the list is empty until one does."},
-			}, resourcev2.ContinuityBestEffort)
+			// A source that has nothing yet fails its open without ending it, so that the host opens it again:
+			// an empty list would read as "there is nothing", which no answer has said.
+			return p.kind.ClassifyError(err)
 		}
 		if proxmox.IsStatus(err, http.StatusUnauthorized) || proxmox.IsStatus(err, http.StatusForbidden) {
 			resLog().Warnw(ctx, "source poll rejected", append([]any{"kind", p.kind.typ}, resClassFields(err)...)...)
@@ -256,22 +245,11 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 			}
 		}
 		p.pollChanges = len(changes)
-		var coverage *resourcev2.SourceCoverage
-		if p.degraded {
-			coverage = &resourcev2.SourceCoverage{Enumeration: resourcev2.EnumerationExhausted, Consistency: resourcev2.ConsistencyBestEffort, Limitations: []string{"10s polling diff; intermediate states between polls are not observed"}}
-			if len(changes) == 0 {
-				if err := p.emit.Changes(ctx, nil, coverage); err != nil {
-					return err
-				}
-			}
-			p.degraded = false
-		}
 		for len(changes) > 0 {
 			n := min(len(changes), p.maxBatchItems)
-			if err := p.emitChanges(ctx, changes[:n], coverage); err != nil {
+			if err := p.emitChanges(ctx, changes[:n]); err != nil {
 				return err
 			}
-			coverage = nil
 			changes = changes[n:]
 		}
 	}
@@ -281,16 +259,16 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 
 // emitChanges splits batches rejected by the SDK's resource limits. A single
 // change that exceeds a limit remains an error.
-func (p *pollSource) emitChanges(ctx context.Context, changes []resourcev2.SourceChange, coverage *resourcev2.SourceCoverage) error {
-	err := p.emit.Changes(ctx, changes, coverage)
+func (p *pollSource) emitChanges(ctx context.Context, changes []resourcev2.SourceChange) error {
+	err := p.emit.Changes(ctx, changes, nil)
 	if err == nil || len(changes) == 1 || resourcev2.ErrorCode(err) != "RESOURCE_LIMIT" {
 		return err
 	}
 	trace.SpanFromContext(ctx).AddEvent("batch.split", trace.WithAttributes(attribute.Int("size", len(changes))))
 	resLog().Debugw(ctx, "source change batch split", "kind", p.kind.typ, "size", len(changes))
 	mid := len(changes) / 2
-	if err := p.emitChanges(ctx, changes[:mid], coverage); err != nil {
+	if err := p.emitChanges(ctx, changes[:mid]); err != nil {
 		return err
 	}
-	return p.emitChanges(ctx, changes[mid:], nil)
+	return p.emitChanges(ctx, changes[mid:])
 }
