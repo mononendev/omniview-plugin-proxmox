@@ -234,6 +234,9 @@ func TestAnAPIFailureOfAGuestPageIsWordedFromItsClass(t *testing.T) {
 		{&proxmox.APIError{StatusCode: 404}, "NOT_FOUND", "HTTP 404"},
 		{&proxmox.APIError{StatusCode: 501}, "UNSUPPORTED", "HTTP 501"},
 		{&proxmox.APIError{StatusCode: 400}, "INVALID_REQUEST", "HTTP 400"},
+		{&proxmox.APIError{StatusCode: 408}, "UNAVAILABLE", "HTTP 408"},
+		{&proxmox.APIError{StatusCode: 425}, "UNAVAILABLE", "HTTP 425"},
+		{&proxmox.APIError{StatusCode: 429}, "UNAVAILABLE", "HTTP 429"},
 		{errors.New("something else"), "UNAVAILABLE", "reason that the plugin cannot name"},
 	} {
 		got := apiReadError(c.err)

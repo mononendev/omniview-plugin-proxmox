@@ -205,7 +205,7 @@ func apiReadError(err error) error {
 			return fail("NOT_FOUND", "Not found in Proxmox VE", asking+"Proxmox VE has no such object (HTTP 404).")
 		case status == http.StatusNotImplemented:
 			return fail("UNSUPPORTED", "Not supported by Proxmox VE", asking+"This Proxmox VE does not support the request (HTTP 501).")
-		case status >= 400 && status < 500:
+		case status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooEarly && status != http.StatusTooManyRequests:
 			return fail("INVALID_REQUEST", "Refused by Proxmox VE", fmt.Sprintf(asking+"Proxmox VE refused the request (HTTP %d).", status))
 		}
 		return fail("UNAVAILABLE", "Proxmox VE answered with an error", fmt.Sprintf(asking+"Proxmox VE answered with an error (HTTP %d).", status))
