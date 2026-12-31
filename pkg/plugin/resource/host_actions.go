@@ -64,7 +64,7 @@ func hostDescriptor(id, label, description string) sdkaction.Descriptor {
 	return sdkaction.Descriptor{
 		ID: id, Label: label, Icon: "server", Hidden: true,
 		Description: description + " At most " + strconv.Itoa(hostview.MaxRows) + " rows, filtered before the cut. " +
-			"Read through the node's systems broker, which starts when the cluster's ssh section enables it.",
+			"Read through the node's systems broker, which starts when the cluster's ssh section enables it; while it starts, the answer carries the progress of the upload.",
 		Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: hostParams(id),
 		OpenWorld: true, Presentation: notForAgents(),
 	}
@@ -173,6 +173,38 @@ func (k *kind) guestBrokerRetry(ctx context.Context, client *proxmox.Client, req
 	return brokerRetry(request.Route.Connection, g.Node)
 }
 
+// guestBrokerCancel is broker-cancel for the node a guest runs on.
+//
+// The node is the one the API names for the guest. Only when the API fails does the node that the page shows
+// stand in, so that a person can still end an upload; a start that is not under way there ends nothing.
+func (k *kind) guestBrokerCancel(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
+	node, err := k.guestCancelNode(ctx, client, request)
+	if err != nil {
+		return resourcev2.Value{}, err
+	}
+	return brokerCancel(request.Route.Connection, node)
+}
+
+// guestCancelNode is the node a guest's cancel ends the start on.
+func (k *kind) guestCancelNode(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (string, error) {
+	params, err := actionParams(request.Input)
+	if err != nil {
+		return "", err
+	}
+	g, _, apiErr := k.guestOnNode(ctx, client, request)
+	if apiErr == nil {
+		return g.Node, nil
+	}
+	node, err := stringParam(params, "node", false)
+	if err != nil {
+		return "", err
+	}
+	if node == "" {
+		return "", apiErr
+	}
+	return node, nil
+}
+
 // guestHostView is the Host view of a guest on its node.
 func (k *kind) guestHostView(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
 	q, err := hostQuery(actionHostView, request.Input)
@@ -181,6 +213,9 @@ func (k *kind) guestHostView(ctx context.Context, client *proxmox.Client, reques
 	}
 	g, vmid, err := k.guestOnNode(ctx, client, request)
 	if err != nil {
+		if value, ok := startingWithoutAPI(request, err); ok {
+			return value, nil
+		}
 		return resourcev2.Value{}, err
 	}
 	guest := hostview.Guest{Type: k.guestType, VMID: vmid}

@@ -21,7 +21,7 @@ import (
 
 	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/broker"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 )
 
@@ -43,18 +43,43 @@ func sdkClient(t *testing.T, p *provider) *sdkplugin.Client {
 	return sdkplugin.NewClient(conn)
 }
 
-// brokerCluster starts connection "lab" whose node pve1 is this machine,
-// reached over an in-process SSH server that runs commands with /bin/sh: the
-// plugin deploys and runs its bundled broker here, as on a node.
-func brokerCluster(t *testing.T) (*provider, *nodeaccesstest.Server) {
+// brokerNode is this machine as a node over an in-process SSH server that runs commands with /bin/sh, with its
+// own home: the plugin deploys and runs its bundled broker here, as on a node, and nothing of it reaches the
+// home of the person who runs the tests.
+type brokerNode struct {
+	srv       *nodeaccesstest.Server
+	home      string
+	user, key string
+	known     string
+}
+
+func newBrokerNode(t *testing.T) brokerNode {
 	t.Helper()
-	if err := broker.Source.Bundled(); errors.Is(err, nodebroker.ErrNotBundled) {
+	if err := nodeaccess.Source.Bundled(); errors.Is(err, nodebroker.ErrNotBundled) {
 		t.Skip("this build has no broker; run make broker")
 	}
 	me, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
+	base := t.TempDir()
+	// The library trusts a home only when every directory above it is private to the account, whatever the umask of
+	// the test run: TempDir makes its numbered directory with 0777 less the umask, so the modes are set here.
+	for dir := base; dir != filepath.Dir(filepath.Dir(base)); dir = filepath.Dir(dir) {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Join(base, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The node's shell, and the plugin's own cache for the broker, live below the node's home.
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	dir := nodeaccesstest.PrivateDir(t)
 	signer, key := nodeaccesstest.Key(t, dir)
 	srv := nodeaccesstest.Start(t, signer.PublicKey())
@@ -63,15 +88,27 @@ func brokerCluster(t *testing.T) (*provider, *nodeaccesstest.Server) {
 	if err := os.WriteFile(known, []byte(srv.KnownHostsLine()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	api := noCephPVE(nil)
-	p, err := startedProviderWith(t, api, "    ssh:\n      user: "+me.Username+"\n      agent: false\n"+
-		"      identity_files: ["+key+"]\n      known_hosts_files: ["+known+"]\n"+
-		"      broker: {enabled: true, command_lines: true}\n"+
-		"      nodes:\n        pve1: {address: 127.0.0.1, port: "+strconv.Itoa(int(srv.Port))+"}\n")
+	return brokerNode{srv: srv, home: home, user: me.Username, key: key, known: known}
+}
+
+// cluster starts connection "lab" on the node with the given broker section, such as "{enabled: true}".
+func (n brokerNode) cluster(t *testing.T, section string) *provider {
+	t.Helper()
+	p, err := startedProviderWith(t, noCephPVE(nil), "    ssh:\n      user: "+n.user+"\n      agent: false\n"+
+		"      identity_files: ["+n.key+"]\n      known_hosts_files: ["+n.known+"]\n"+
+		"      broker: "+section+"\n"+
+		"      nodes:\n        pve1: {address: 127.0.0.1, port: "+strconv.Itoa(int(n.srv.Port))+"}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p, srv
+	return p
+}
+
+// brokerCluster starts connection "lab" whose node pve1 is this machine.
+func brokerCluster(t *testing.T) (*provider, *nodeaccesstest.Server) {
+	t.Helper()
+	n := newBrokerNode(t)
+	return n.cluster(t, "{enabled: true, command_lines: true}"), n.srv
 }
 
 func callOverSDK(t *testing.T, c *sdkplugin.Client, reference resourcev2.ResourceReference, action string) map[string]any {
@@ -95,6 +132,22 @@ func callOverSDK(t *testing.T, c *sdkplugin.Client, reference resourcev2.Resourc
 	return native.(map[string]any)
 }
 
+// readWhenStarted asks as a page does until the answer has values: a start of the broker is not waited for by one
+// action, which answers with the progress.
+func readWhenStarted(t *testing.T, c *sdkplugin.Client, reference resourcev2.ResourceReference, action string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		answer := callOverSDK(t, c, reference, action)
+		if answer["available"] == true || time.Now().After(deadline) {
+			return answer
+		}
+		if broker, _ := answer["broker"].(map[string]any); broker["state"] != "starting" && broker["state"] != "idle" {
+			return answer
+		}
+	}
+}
+
 // Every broker action answers through the SDK's transport, whose action
 // deadline is ten minutes: the broker refuses requests longer than five.
 func TestBrokerActionsAnswerThroughTheSDKTransport(t *testing.T) {
@@ -102,14 +155,14 @@ func TestBrokerActionsAnswerThroughTheSDKTransport(t *testing.T) {
 	c := sdkClient(t, p)
 	node := ref(typeNode, "node/pve1")
 	for _, action := range []string{actionLive, actionHostProcesses, actionHostServices, actionHostSockets, actionHostDrives} {
-		answer := callOverSDK(t, c, node, action)
+		answer := readWhenStarted(t, c, node, action)
 		if answer["available"] != true {
 			t.Fatalf("%s: %v", action, answer)
 		}
 	}
 	vm := ref(typeVM, "qemu/100")
 	for _, action := range []string{actionLive, actionHostView} {
-		if answer := callOverSDK(t, c, vm, action); answer["available"] != true {
+		if answer := readWhenStarted(t, c, vm, action); answer["available"] != true {
 			t.Fatalf("guest %s: %v", action, answer)
 		}
 	}

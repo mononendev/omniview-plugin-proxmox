@@ -1,0 +1,209 @@
+package resource
+
+import (
+	"context"
+
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
+)
+
+// standInSource is a broker that nobody can run: a manifest and an artifact of the version of the library in this
+// binary, as scripts/embed-broker.sh writes them. It is enough for the library's own kept-copy scripts, which run on
+// the test's node with /bin/sh, so these tests need no embedded broker and run in CI.
+func standInSource(t *testing.T) *nodebroker.Source {
+	t.Helper()
+	version := ""
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == nodebroker.Module {
+				version = dep.Version
+			}
+		}
+	}
+	if version == "" {
+		t.Skip("the library's version is not in this build")
+	}
+	// The node runs it only as a program that ends at once: the start fails after it was stored.
+	binary := []byte("#!/bin/sh\nexit 1\n")
+	digest := sha256.Sum256(binary)
+	name := "systems-broker_" + version + "_linux_amd64"
+	manifest := fmt.Sprintf(`{"schema_version":1,"artifacts":[{"name":%q,"platform":"linux","arch":"amd64","version":%q,"sha256":%q,"size":%d,`+
+		`"protocol":{"min":1,"max":1},"build":{"commit":"abcdef0","time":"2026-12-31T00:00:00Z","go_version":"go1.27.4"}}]}`,
+		name, version, hex.EncodeToString(digest[:]), len(binary))
+	return nodebroker.NewSource(fstest.MapFS{"manifest.json": {Data: []byte(manifest)}, name: {Data: binary, Mode: 0o755}}, "omniview-proxmox-test")
+}
+
+// emptyScope is scope=” of the library's check script, as it reads inside the sh -c command.
+const emptyScope = "scope='\"'\"''\"'\"'"
+
+// keptNode is a node with a kept copy that this installation made with the stand-in broker, behind a server whose
+// check commands a test can break.
+type keptNode struct {
+	brokerNode
+	failChecks, hangChecks atomic.Bool
+}
+
+func newKeptNode(t *testing.T) (*keptNode, *provider) {
+	t.Helper()
+	source := nodeaccess.Source
+	nodeaccess.Source = standInSource(t)
+	t.Cleanup(func() { nodeaccess.Source = source })
+	n := &keptNode{brokerNode: newBrokerNode(t)}
+	n.srv.OnCommand(func(command string) nodeaccesstest.Fate {
+		// The check of the kept directory is the library's script with an empty scope; the removal has scope 'own'.
+		// The command is the script inside sh -c with its quotes escaped once: scope='' becomes scope='"'"''"'"'.
+		if strings.Contains(command, "SB1K") && strings.Contains(command, emptyScope) {
+			switch {
+			case n.hangChecks.Load():
+				return nodeaccesstest.FateHang
+			case n.failChecks.Load():
+				return nodeaccesstest.FateFail
+			}
+		}
+		return nodeaccesstest.FateRun
+	})
+	p := n.cluster(t, "{enabled: true, keep_broker: true}")
+	// The first start uploads the stand-in, stores it as the kept copy and fails to run it: the copy stays.
+	deadline := time.Now().Add(time.Minute)
+	for m, _ := nodeaccess.Lookup("lab"); copies(t, n.home) == 0; {
+		_, _ = m.AcquireBroker(context.Background(), "pve1")
+		if time.Now().After(deadline) {
+			t.Fatal("the stand-in was not kept")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(n.home, ".systems-broker-kept-v1")); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := nodeaccess.Lookup("lab")
+	m.Retry("pve1")
+	return n, p
+}
+
+// The removal works and the check after it fails: the real library says so in its own words, and the plugin takes
+// it as removed and not checked: the node stays stopped, nothing is uploaded again, and what the node keeps is not
+// known. When the library words that check otherwise, this goes red.
+func TestARemovalWhoseCheckFailsIsRemovedAndNotChecked(t *testing.T) {
+	n, _ := newKeptNode(t)
+	n.failChecks.Store(true)
+	answer, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{})
+	if err != nil {
+		t.Fatalf("the removal that worked answered with an error: %v", err)
+	}
+	broker := answer["broker"].(map[string]any)
+	if broker["stopped"] != "removed_unchecked" || broker["kept"].(map[string]any)["state"] != "unknown" {
+		t.Fatalf("%v", broker)
+	}
+	if copies(t, n.home) != 0 {
+		t.Fatal("the removal did not remove the copy")
+	}
+	m, _ := nodeaccess.Lookup("lab")
+	if _, err := m.AcquireBroker(context.Background(), "pve1"); err != nodeaccess.ErrCanceled {
+		t.Fatalf("a page after it got %v", err)
+	}
+	if copies(t, n.home) != 0 {
+		t.Fatal("a page uploaded the broker again")
+	}
+	// The next check that gets an answer settles the state.
+	n.failChecks.Store(false)
+	checked := runSSHActionOK(t, "lab", actionBrokerKept)["broker"].(map[string]any)
+	if checked["stopped"] != "removed" || checked["kept"].(map[string]any)["state"] != "none" {
+		t.Fatalf("after a check: %v", checked)
+	}
+}
+
+// The time ends during the check: it is not known if the copy was removed. The node stays stopped, and the pages say
+// that it is not known.
+func TestARemovalThatRunsOutOfTimeIsNotKnownAndStaysStopped(t *testing.T) {
+	n, _ := newKeptNode(t)
+	short := removeKeptTimeout
+	removeKeptTimeout = 3 * time.Second
+	t.Cleanup(func() { removeKeptTimeout = short })
+	n.hangChecks.Store(true)
+	answer, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{})
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	broker := answer["broker"].(map[string]any)
+	if broker["stopped"] != "removal_unknown" || broker["kept"].(map[string]any)["state"] != "unknown" {
+		t.Fatalf("%v", broker)
+	}
+	n.hangChecks.Store(false)
+	checked := runSSHActionOK(t, "lab", actionBrokerKept)["broker"].(map[string]any)
+	if checked["stopped"] != "stopped" {
+		t.Fatalf("after a check: %v", checked)
+	}
+}
+
+// A home that the group may write is refused by the library, rightly. A person with such a home and keep_broker: true
+// gets no kept copy and no failure of the check: the node says it cannot tell, and the pages show nothing kept.
+func TestAGroupWritableHomeKeepsNothingAndFailsNothing(t *testing.T) {
+	n, _ := newKeptNode(t)
+	if err := os.Chmod(n.home, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	answer := runSSHActionOK(t, "lab", actionBrokerKept)
+	if answer["failure"] != nil {
+		t.Fatalf("the check failed: %v", answer["failure"])
+	}
+	if state := keptOf(t, answer)["state"]; state != "unknown" {
+		t.Fatalf("a group-writable home shows the state %v", state)
+	}
+}
+
+// With the real broker, the same home does not stop a start: it runs without a kept copy, and says why.
+func TestAStartInAGroupWritableHomeRunsWithoutAKeptCopy(t *testing.T) {
+	n := newBrokerNode(t)
+	if err := os.Chmod(n.home, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	p := n.cluster(t, "{enabled: true, keep_broker: true}")
+	answer := readWhenStarted(t, sdkClient(t, p), ref(typeNode, "node/pve1"), actionLive)
+	if answer["available"] != true {
+		t.Fatalf("no values: %v", answer["broker"])
+	}
+	kept := answer["broker"].(map[string]any)["kept"].(map[string]any)
+	if kept["state"] == "kept" || kept["notKeptBecause"] == nil {
+		t.Fatalf("%v", kept)
+	}
+	if copies(t, n.home) != 0 {
+		t.Fatal("a copy was kept in a home the group can write")
+	}
+}
+
+// A person who leaves the page while a removal runs does not end it: the action's context is canceled and the removal
+// still runs to its end, with its own time.
+func TestAPageThatLeavesDuringARemovalDoesNotEndIt(t *testing.T) {
+	n, _ := newKeptNode(t)
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	value, err := brokerRemoveKept(gone, "lab", "pve1")
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	native, err := resourcev2.NativeFromValue(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := native.(map[string]any)["broker"].(map[string]any)["stopped"]; got != "removed" {
+		t.Fatalf("%v", native)
+	}
+	if copies(t, n.home) != 0 {
+		t.Fatal("the removal ended with the page")
+	}
+}

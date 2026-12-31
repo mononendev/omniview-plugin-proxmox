@@ -9,7 +9,6 @@ import (
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
-	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
@@ -33,7 +32,7 @@ func notForAgents() *sdkaction.Presentation {
 
 var sshStateAction = sdkaction.Descriptor{
 	ID: actionSSHState, Label: "SSH state", Icon: "key-round", Hidden: true,
-	Description: "Read how the node is reached over SSH and whether a host key waits for approval. Never connects over SSH.",
+	Description: "Read how the node is reached over SSH, whether a host key waits for approval and the broker's state. Opens no connection; the broker's kept copy is asked with broker-kept.",
 	Scope:       sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
 	Presentation: notForAgents(),
 }
@@ -74,7 +73,7 @@ func nodeKind() *kind {
 	k.writes = &kindWrites{
 		operations: []resourcev2.Operation{resourcev2.OperationAction},
 		descriptors: func() []sdkaction.Descriptor {
-			return append([]sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction, liveAction, brokerRetryAction}, hostActions...)
+			return append([]sdkaction.Descriptor{sshStateAction, sshCheckAction, sshTrustAction, liveAction, brokerRetryAction, brokerCancelAction, brokerKeptAction, brokerRemoveKeptAction}, hostActions...)
 		},
 		action: k.observeAction(sshAction),
 	}
@@ -97,6 +96,12 @@ func sshAction(ctx context.Context, _ *proxmox.Client, request resourcev2.Action
 		return nodeLive(ctx, request.Route.Connection, node)
 	case actionBrokerRetry:
 		return brokerRetry(request.Route.Connection, node)
+	case actionBrokerCancel:
+		return brokerCancel(request.Route.Connection, node)
+	case actionBrokerKept:
+		return brokerKept(ctx, request.Route.Connection, node)
+	case actionBrokerRemoveKept:
+		return brokerRemoveKept(ctx, request.Route.Connection, node)
 	case actionHostProcesses, actionHostServices, actionHostSockets, actionHostDrives:
 		return nodeHostRead(ctx, request.Route.Connection, node, request)
 	}
@@ -160,26 +165,8 @@ func stateValue(m *nodeaccess.Access, state sshaccess.NodeState, err error) (res
 	if state.HostKey != nil {
 		out["hostKey"] = hostKeyValue(state.HostKey)
 	}
-	out["broker"] = brokerValue(m.Brokers.Status(state.Node))
+	out["broker"] = brokerValue(m, state.Node)
 	return resourcev2.ValueFromNative(out)
-}
-
-// brokerValue is the state of the node's broker. It starts nothing.
-func brokerValue(status nodebroker.Status) map[string]any {
-	out := map[string]any{"state": string(status.State), "version": status.Version}
-	if !status.Since.IsZero() {
-		out["since"] = status.Since.UTC().Format(time.RFC3339)
-	}
-	if status.Failure != nil {
-		out["failure"] = failureValue(status.Failure)
-	}
-	if !status.RetryAt.IsZero() {
-		out["retryAt"] = status.RetryAt.UTC().Format(time.RFC3339)
-	}
-	if status.NeedsRetry {
-		out["needsRetry"] = true
-	}
-	return out
 }
 
 func failureValue(e *sshaccess.Error) map[string]any {

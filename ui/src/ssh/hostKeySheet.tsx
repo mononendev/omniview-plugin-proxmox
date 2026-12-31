@@ -1,7 +1,9 @@
 import { FormActions, KeyValue, Notice, Sheet, Stack, Text, type KeyValueRow } from '@omniviewdev/kit';
 import { callAction, jsonToValue, parseAppError, runAction, valueToJSON } from '@omniviewdev/runtime/ui/v2';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
+import { useBrokerChanged } from '../broker/events';
+import { KeptSection } from '../broker/keptSection';
 import { PLUGIN_ID } from '../constants';
 import type { Entry } from '../data/entries';
 
@@ -27,6 +29,8 @@ export function HostKeySheet({ entry, onClose }: HostKeySheetProps) {
   const [error, setError] = useState<string>();
   const [trusted, setTrusted] = useState<string>();
 
+  const [round, setRound] = useState(0);
+  useBrokerChanged(target.route.connection, String(entry.data.node ?? entry.id), useCallback(() => setRound((n) => n + 1), []));
   useEffect(() => {
     const abort = new AbortController();
     callAction({ pluginID: PLUGIN_ID, request: { route: target.route, action: 'ssh-state', input: jsonToValue({}), reference: target.reference }, signal: abort.signal })
@@ -37,7 +41,7 @@ export function HostKeySheet({ entry, onClose }: HostKeySheetProps) {
         if (!abort.signal.aborted) setRead({ state: 'failed', message: parseAppError(failure).detail });
       });
     return () => abort.abort();
-  }, [target]);
+  }, [target, round]);
 
   const check = async () => {
     setBusy('check');
@@ -94,6 +98,7 @@ export function HostKeySheet({ entry, onClose }: HostKeySheetProps) {
       <Stack gap={12}>
         {ssh.endpoint?.note ? <Notice tone="warning">{ssh.endpoint.note}</Notice> : null}
         <KeyValue rows={reach} />
+        {ssh.broker.state === 'off' || ssh.broker.state === 'not_bundled' ? null : <KeptSection target={target} node={String(entry.data.node ?? entry.id)} />}
         {shown === undefined ? null : (
           <KeyValue
             rows={[

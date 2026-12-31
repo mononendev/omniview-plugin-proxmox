@@ -53,6 +53,8 @@ func (k *kind) action(ctx context.Context, client *proxmox.Client, request resou
 		return k.guestHostView(ctx, client, request)
 	case actionBrokerRetry:
 		return k.guestBrokerRetry(ctx, client, request)
+	case actionBrokerCancel:
+		return k.guestBrokerCancel(ctx, client, request)
 	case actionConfig:
 		return k.readConfig(ctx, client, ref)
 	case actionUpdateConfig:

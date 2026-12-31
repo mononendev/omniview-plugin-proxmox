@@ -1,8 +1,9 @@
 import * as runtime from '@omniviewdev/runtime/ui/v2';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RESOURCE_KEYS } from '../constants';
+import { announceBrokerChange } from '../broker/events';
 import { entryOf } from '../kinds/testing';
 
 import { HostKeySheet } from './hostKeySheet';
@@ -127,7 +128,7 @@ describe('the SSH host key dialog', () => {
 
   it('shows the broker state and why it did not start, which only the backend words', async () => {
     const failed = { ...idle, broker: { state: 'failed', version: '', failure: { class: 'broker_start_failed', title: 'Broker did not start', message: 'Starting the broker on pve1 failed while uploading the broker.', suggestion: 'Check /tmp.' } } };
-    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer(failed));
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer(failed)).mockResolvedValueOnce(answer({ broker: { state: 'failed', kept: { state: 'unknown' } } }));
     render(<HostKeySheet entry={node} onClose={vi.fn()} />);
     expect(await screen.findByText('Did not start')).toBeInTheDocument();
     expect(screen.getByText(/Broker did not start: Starting the broker on pve1 failed while uploading the broker\.: Check \/tmp\./)).toBeInTheDocument();
@@ -137,5 +138,36 @@ describe('the SSH host key dialog', () => {
     vi.mocked(runtime.callAction).mockResolvedValueOnce(answer(idle));
     render(<HostKeySheet entry={node} onClose={vi.fn()} />);
     expect(await screen.findByText('Off (ssh.broker.enabled is not set)')).toBeInTheDocument();
+  });
+
+  it('shows what the node keeps of the broker, and asks the node only when the broker is enabled', async () => {
+    vi.mocked(runtime.callAction).mockImplementation(async ({ request }) =>
+      request.action === 'ssh-state' ? answer({ ...idle, broker: { state: 'idle', version: '', keepBroker: true, kept: { state: 'unknown' } } }) : answer({ broker: { state: 'idle', keepBroker: true, kept: { state: 'kept', version: 'v0.4.0', size: 15_823_008 } } }),
+    );
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    expect(await screen.findByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
+    expect(calledActions()).toEqual(['ssh-state', 'broker-kept']);
+    expect(screen.getByRole('button', { name: 'Remove from the node' })).toBeInTheDocument();
+  });
+
+  it('does not ask the node about a broker that is off', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer({ ...idle, broker: { state: 'off' } }));
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    expect(await screen.findByText('root@192.0.2.11:22')).toBeInTheDocument();
+    expect(calledActions()).toEqual(['ssh-state']);
+    expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+  });
+
+  it('reads the state again when a removal from the node was announced, so that it does not say Running', async () => {
+    vi.mocked(runtime.callAction).mockImplementation(async ({ request }) => {
+      if (request.action === 'broker-kept') return answer({ broker: { state: 'ready', kept: { state: 'unknown' } } });
+      return answer({ ...idle, broker: { state: calledActions().filter((a) => a === 'ssh-state').length > 1 ? 'idle' : 'ready' } });
+    });
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    await act(async () => {
+      announceBrokerChange({ connection: 'east', node: 'pve1' });
+    });
+    expect(await screen.findByText('Not running; starts when a view needs it')).toBeInTheDocument();
   });
 });

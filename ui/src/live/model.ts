@@ -1,6 +1,7 @@
 // What the `live` action answers for a node or a guest, read into what the Live tab shows, and the short history the tab keeps while it is open. The values are the broker's samples with the
 // node's own time; they are a series of their own and never drawn into the RRD history of the Metrics tab. A new broker run (another instance) starts the history again: no line crosses a restart.
 
+import { brokerOf, type BrokerView } from '../broker/state';
 import { numberOf } from '../utils/format';
 
 /** Why there are no values, in the backend's words. */
@@ -43,6 +44,7 @@ export type Pressure = Readonly<Partial<Record<'cpuSome' | 'cpuFull' | 'memorySo
 
 export type NodeLive = {
   readonly kind: 'node';
+  readonly broker: BrokerView;
   readonly timeMs: number;
   readonly instance: string;
   readonly cpu: { readonly used?: number | undefined; readonly ioWait?: number | undefined; readonly steal?: number | undefined; readonly load1?: number | undefined; readonly logicalCPUs?: number | undefined };
@@ -67,6 +69,7 @@ export type NodeLive = {
 
 export type GuestLive = {
   readonly kind: 'guest';
+  readonly broker: BrokerView;
   readonly timeMs: number;
   readonly instance: string;
   readonly running: boolean;
@@ -89,7 +92,7 @@ export type GuestLive = {
   readonly io: readonly IORow[];
 };
 
-export type LiveAnswer = { readonly kind: 'none'; readonly brokerState: string; readonly failure?: LiveFailure | undefined; readonly needsRetry: boolean; readonly retryAt?: string | undefined } | NodeLive | GuestLive;
+export type LiveAnswer = { readonly kind: 'none'; readonly broker: BrokerView; readonly brokerState: string; readonly failure?: LiveFailure | undefined; readonly needsRetry: boolean; readonly retryAt?: string | undefined } | NodeLive | GuestLive;
 
 type Json = Readonly<Record<string, unknown>>;
 const object = (value: unknown): Json => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : {});
@@ -122,7 +125,7 @@ export function liveOf(answer: unknown, kind: 'node' | 'guest'): LiveAnswer {
   if (a.available !== true) {
     const broker = object(a.broker);
     const retryAt = text(broker.retryAt);
-    return { kind: 'none', brokerState: text(broker.state) || 'off', failure: failureOf(a.failure), needsRetry: broker.needsRetry === true, retryAt: retryAt === '' ? undefined : retryAt };
+    return { kind: 'none', broker: brokerOf(a.broker), brokerState: text(broker.state) || 'off', failure: failureOf(a.failure), needsRetry: broker.needsRetry === true, retryAt: retryAt === '' ? undefined : retryAt };
   }
   const memory = object(a.memory);
   const cpu = object(a.cpu);
@@ -131,6 +134,7 @@ export function liveOf(answer: unknown, kind: 'node' | 'guest'): LiveAnswer {
     const io = object(a.io);
     return {
       kind: 'guest',
+      broker: brokerOf(a.broker),
       timeMs: timeOf(a.time),
       instance: text(a.instance),
       running: a.running === true,
@@ -162,6 +166,7 @@ export function liveOf(answer: unknown, kind: 'node' | 'guest'): LiveAnswer {
   const clock = object(a.clock);
   return {
     kind: 'node',
+    broker: brokerOf(a.broker),
     timeMs: timeOf(a.time),
     instance: text(a.instance),
     cpu: { used: numberOf(cpu.used), ioWait: numberOf(cpu.ioWait), steal: numberOf(cpu.steal), load1: numberOf(cpu.load1), logicalCPUs: numberOf(cpu.logicalCPUs) },

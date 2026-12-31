@@ -122,7 +122,12 @@ The node's address comes from the first of these that has one, and the host-key 
 network address, which needs `Sys.Audit` on `/`; the dialog says when the token lacks it), the host
 of `url` for the node that answers the API, and last, only when `/cluster/status` cannot be read,
 the node name itself, resolved by this computer and not verified. A node that `/cluster/status` does
-not list is refused unless `address` or `alias` names it. For an alias node the section still wins
+not list is refused unless `address` or `alias` names it. An address that comes from
+`/cluster/status`, from the host of `url` or from the node name is never dialled when it is an
+address of this computer (a loopback address, one of its interfaces, the end of a tunnel to the API):
+the connection is not opened, and the error names the address. This computer's own SSH server must
+not answer as a node. An `address` that you write is your own and is not checked, and neither is a
+node behind a jump host, which resolves and dials the address itself. For an alias node the section still wins
 where it sets something, as options given to `ssh` do: the account is always `user` (the node's, else
 the section's), and `port`, `identity_files`, `known_hosts_files` and `agent: false` replace the
 alias's values when set. `agent`, `identity_files`, `known_hosts_files` and `host_keys` govern the
@@ -178,7 +183,11 @@ key, a missing key file or a missing `ssh_config` names only the file name.
 
 The systems broker is a small read-only Linux program that reads live data the API does not give
 (the plugin's live views and metrics use it). It runs on a node only when the cluster's `ssh` section
-turns it on, because it means running a program there:
+turns it on, because it means running a program there.
+
+**Update both plugins before you add `keep_broker`:** Proxmox VE 0.6.0 and Ceph 0.4.0 or newer. A
+version of either plugin from before that refuses the whole `ssh` section that has the key, and the
+Ceph plugin reads this plugin's cluster file too.
 
 ```yaml
     ssh:
@@ -186,15 +195,50 @@ turns it on, because it means running a program there:
       broker:
         enabled: true               # default false
         command_lines: false        # default false: show people the command lines of processes
+        keep_broker: false          # default false: keep the broker on the node between starts (Linux)
 ```
 
 - **What runs on the node.** The plugin uploads one file, the broker, over the node's SSH
   connection to a private directory in `/tmp` or the account's home directory, checks its SHA-256
   there, and runs it as the SSH account. The upload uses the account's shell and standard tools
-  such as `uname` and `timeout`; the broker reads `/proc`, `/sys` and systemd over D-Bus.
+  such as `uname` and `timeout`, and `gzip` when the node has it (about 6.4 MB are sent in place of
+  16 MB); the checksum is of the unpacked program. The broker reads `/proc`, `/sys` and systemd
+  over D-Bus.
+- **The upload, on a slow link.** The upload ends by progress, not by total time: it fails when no
+  byte arrives on the node for 30 seconds, and at the latest after 15 minutes. At 0.9 Mbit/s it
+  takes 1 to 2 minutes. The page shows "Uploading the broker: 3.1 of 6.2 MB, about 40 s left"
+  with a **Cancel** button. The plugin holds the start while you look at something else for a
+  moment (up to 3 minutes without any page asking for the node), so the upload is not lost; a
+  cancel, stopping the connection or closing the page for good ends it. After a cancel the link can stay
+  busy for some seconds, because up to 2 MiB that SSH had already taken still go over it (about 20
+  seconds at 0.9 Mbit/s); a start or a question to the node queues behind them. A failure names its own
+  cause: a stalled link with the bytes sent, a lost connection, no directory that may run programs,
+  no space, a wrong checksum. After two failed uploads the node waits for **Try again**.
+- **What stays on the node.** With `keep_broker: false`, the default, nothing stays on the node
+  after the broker ends: not the program, not a cache, not a service, timer or entry anywhere.
+  With `keep_broker: true` on a Linux node, the broker stays in `$HOME/.systems-broker-kept-v1`
+  of the SSH account (mode 0700, one executable per SHA-256, one small reference file per program
+  and installation, no secret in it), so that the next start is quicker: over a link of 800 ms and 0.9 Mbit/s the broker
+  starts in 12 to 15 seconds, and the Live tab shows data after 30 to 40 seconds, instead of 1 to 2 minutes of upload. It is used only after its owner, rights, size and SHA-256 match the
+  program that starts it; a newer version replaces it in the same start, and installations of this
+  and the Ceph plugin share an equal version. Nothing runs between starts: no service, no timer, no
+  cron entry, no profile change. The node's **SSH host key** dialog says "Broker kept on the node"
+  (with version and size), "Not kept on the node" (with the node's reason when it could not keep it)
+  or "Another version of the broker is on the node", and has **Remove from the node**, which asks
+  you to confirm and is never offered to agents, automation or checks. It removes this
+  installation's copy and reference (a copy that another program or computer still uses stays until
+  it stops using it) and stops the broker on this node until you press **Try again**; only a removal that worked keeps it
+  stopped, a failed one leaves everything as it was and shows why, and there are two outcomes that are not
+  known: the copy was removed but the check afterwards got no answer, and the time ran out. The node
+  stays stopped then, the pages say that it is not known, and the next check that gets an answer shows what
+  the node keeps. The state is asked
+  from the node when you open the dialog, also when `keep_broker` is off and a copy from an
+  earlier time lies there, and not by a timer; a start with the option off does not read or write
+  the kept directory.
 - **Starting and stopping.** The broker starts the first time a view needs it and runs until no view
   has used it for 5 minutes, the SSH connection ends, or the connection to the cluster stops. Then it
-  ends, and its directory is removed. A start whose views were all closed is ended at once. When
+  ends, and its session directory is removed (the kept copy, with `keep_broker: true`, stays). A start
+  whose pages all went away for good is ended after 3 minutes. When
   Omniview vanishes without closing the connection (a dead network path), the broker misses the
   plugin's heartbeats and ends by itself after about 45 seconds (56 s measured on the sandbox), and
   its directory is removed. When every process of the account on the node is killed at once
@@ -202,8 +246,9 @@ turns it on, because it means running a program there:
   until the next start of the broker for the same cluster, node and account removes it.
 - **Failed starts.** A start that may pass by itself (the network, a busy node) is tried again only
   after 5 s, 15 s, 1 minute, then every 5 minutes, however often a view asks. A refused login, a
-  refused or changed host key, a missing passphrase, a failed upload (no directory the account may
-  write and run programs from, for example both mounted `noexec`), a node the broker does not run on
+  refused or changed host key, a missing passphrase, two failed uploads in a row (a stalled link, no
+  directory the account may write and run programs from, for example both mounted `noexec`, no
+  space), a node the broker does not run on
   (not Linux on amd64, or no `sha256sum` or `shasum`) and a cache on this computer that cannot take the
   broker are never tried again by themselves: the view shows the reason and a **Try again** button,
   so an open tab cannot lock the account out (fail2ban).
@@ -211,7 +256,8 @@ turns it on, because it means running a program there:
   each for one view: process inventory, for the threads of a VM's QEMU process in its **Host view**,
   and drive topology, for drives with serial number, WWN, shelf and slot. It gets no control of
   services or processes, no file browsing roots, no package authority, no enclosure commands, and
-  no cache on the node. The process inventory grant is wider than the view needs, a limit of the
+  no cache on the node (with `keep_broker: true` the broker program itself stays, as described
+  above, and nothing else). The process inventory grant is wider than the view needs, a limit of the
   present broker, which has no narrower grant: it lets the broker read the open files and connections
   of any one process the plugin names. The plugin asks only for the threads of the VM's QEMU process.
 - **The broker and the API token.** The broker sees what the read-only API token cannot, including
@@ -236,12 +282,13 @@ turns it on, because it means running a program there:
   | API features | not affected | not affected |
 - **Limits.** At most 8 brokers run in one cluster, and at most 3 start at once.
 - **State.** The node's **SSH host key** dialog shows the broker's state: off, not bundled,
-  not running, starting, running, did not start (and why) or stopped.
+  not running, starting, running, did not start (and why) or stopped, and what the node keeps of it.
+  The Live and Host tabs show the progress of a start and the same sentence about what is kept.
 - **Failures.** A broker that fails or is stopped affects only the views that need it, never the API
   features.
 
 **Live tab.** A node, a virtual machine and a container have a **Live** tab. While it is open and the
-window is visible, the page asks the broker for values every 2 s; reads less than 2 s apart get the
+window is visible (and while the broker starts, also when it is hidden), the page asks the broker for values every 2 s; reads less than 2 s apart get the
 same answer. Each sample carries the node's own time of measurement. The tab shows:
 
 | Object | Values |
@@ -261,7 +308,11 @@ Rules for these values:
 
 **Host views.** A node has a **Host** tab, and a virtual machine and a container have a **Host
 view** tab. Each view reads the broker once when it opens and again on **Refresh**; nothing is
-watched, and no view reads more than its one node or guest.
+watched. Two things make a view ask again by itself: while the broker starts, every 2 s, so that the
+progress moves; and after a failure that may pass (the link, a time out, a busy or failing API), with
+pauses of 2 s, 4 s, 8 s up to 60 s, only while the page is visible. A refusal (the token may not read,
+the guest is not there) is not asked again; **Try again** asks at once. No view reads more than its one
+node or guest.
 
 | View | What it shows | Order | Filters |
 |---|---|---|---|
@@ -662,7 +713,7 @@ Version 0.5.2 requires Omniview 0.37.0 or later and Go 1.27 to build, and uses p
 cannot run on the new host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
 and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains
-revision `1`. See [MIGRATING.md](MIGRATING.md).
+revision `1`. See [MIGRATING.md](MIGRATING.md). Version 0.6.0 uses Systems Broker v0.4.0.
 
 The workflow needs the `OMNIVIEW_API_URL` and `OMNIVIEW_STORAGE_HOST` repository variables and the
 `OMNIVIEW_API_KEY` secret. To build without publishing, run the workflow by hand with a version and
