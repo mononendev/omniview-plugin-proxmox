@@ -228,7 +228,10 @@ Ceph plugin reads this plugin's cluster file too.
   you to confirm and is never offered to agents, automation or checks. It removes this
   installation's copy and reference (a copy that another program or computer still uses stays until
   it stops using it) and stops the broker on this node until you press **Try again**; only a removal that worked keeps it
-  stopped, and a failed one leaves everything as it was and shows why. The state is asked
+  stopped, a failed one leaves everything as it was and shows why, and there are two outcomes that are not
+  known: the copy was removed but the check afterwards got no answer, and the time ran out. The node
+  stays stopped then, the pages say that it is not known, and the next check that gets an answer shows what
+  the node keeps. The state is asked
   from the node when you open the dialog, also when `keep_broker` is off and a copy from an
   earlier time lies there, and not by a timer; a start with the option off does not read or write
   the kept directory.
@@ -305,7 +308,11 @@ Rules for these values:
 
 **Host views.** A node has a **Host** tab, and a virtual machine and a container have a **Host
 view** tab. Each view reads the broker once when it opens and again on **Refresh**; nothing is
-watched, and no view reads more than its one node or guest.
+watched. Two things make a view ask again by itself: while the broker starts, every 2 s, so that the
+progress moves; and after a failure that may pass (the link, a time out, a busy or failing API), with
+pauses of 2 s, 4 s, 8 s up to 60 s, only while the page is visible. A refusal (the token may not read,
+the guest is not there) is not asked again; **Try again** asks at once. No view reads more than its one
+node or guest.
 
 | View | What it shows | Order | Filters |
 |---|---|---|---|

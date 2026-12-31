@@ -169,7 +169,10 @@ func (s *starter) touch(node string) {
 // hold makes sure that a goroutine waits for the start of node, and that the page's ask renews its time. The
 // caller holds s.mu.
 func (s *starter) hold(h *held, node string) {
-	if h.holding && h.hold.Err() == nil {
+	// A holder is trusted only while the start it waits for is under way. Before that a holder may be one that has just
+	// got the end of the last start and is leaving; relying on it would leave the new start with no waiter once the
+	// page that began it stops waiting, and the start would end for nobody. A second holder is harmless.
+	if h.holding && h.hold.Err() == nil && s.src.Status(node).State == nodebroker.Starting {
 		h.timer.Reset(s.grace)
 		return
 	}

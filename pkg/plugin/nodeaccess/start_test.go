@@ -35,7 +35,10 @@ type fakeStart struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	waiters int
-	err     error
+	// canceled: every caller of this start left, so it ends for nobody, as the library's start does; a new caller
+	// waits until it has wound down and starts again.
+	canceled bool
+	err      error
 }
 
 var errLink = errors.New("the link stalled")
@@ -53,6 +56,12 @@ func (n *uploadNode) Acquire(ctx context.Context, _ string) (*nodebroker.Lease, 
 			return nil, err
 		}
 		f := n.start
+		if f != nil && f.canceled {
+			n.mu.Unlock()
+			<-f.done
+			n.mu.Lock()
+			continue
+		}
 		if f == nil {
 			f = n.begin()
 		}
@@ -75,6 +84,7 @@ func (n *uploadNode) Acquire(ctx context.Context, _ string) (*nodebroker.Lease, 
 		}
 		if f.waiters == 0 {
 			f.cancel()
+			f.canceled = true
 			n.canceled++
 		}
 		n.mu.Unlock()
@@ -607,6 +617,34 @@ func TestARemovalOfUnknownOutcomeKeepsTheNodeStopped(t *testing.T) {
 		s.retry("pve1")
 		if s.stopped("pve1") != "" {
 			t.Fatalf("after Try again: %q", s.stopped("pve1"))
+		}
+	})
+}
+
+// A holder that is leaving, because the last start ended, must not be taken for the holder of the next start: the
+// page that begins it would stop waiting after StartWait and the start would end for nobody.
+func TestAHolderThatIsLeavingIsNotTrustedForTheNextStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(100 * time.Second)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		// The state a holder leaves while it returns from the end of a start: still marked, its context alive.
+		s.mu.Lock()
+		h := s.node("pve1")
+		h.holding = true
+		h.hold = context.Background()
+		h.timer = time.AfterFunc(time.Hour, func() {})
+		s.mu.Unlock()
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Second)
+		if err := ask(s); err != nil {
+			t.Fatalf("the start ended for nobody when the page stopped waiting: %v", err)
+		}
+		if starts, canceled := node.counts(); starts != 1 || canceled != 0 {
+			t.Fatalf("%d starts, %d ended early", starts, canceled)
 		}
 	})
 }
