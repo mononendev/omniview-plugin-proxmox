@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -38,6 +39,12 @@ func (e *CephUnavailableError) Error() string {
 }
 
 func (e *CephUnavailableError) Unwrap() []error { return e.Errs }
+
+// NoAnswer says that no node answered at all (a timeout, pveproxy's 595 or 596, a lost connection): that says
+// nothing of Ceph. It is false when a node answered with Proxmox VE's own word, or when no node was online.
+func (e *CephUnavailableError) NoAnswer() bool {
+	return len(e.Errs) > 0 && !slices.ContainsFunc(e.Errs, ProxmoxAnswered)
+}
 
 // cephRoute remembers the node that last answered a Ceph request, and the fsid
 // of the cluster's Ceph that `ceph status` last gave.

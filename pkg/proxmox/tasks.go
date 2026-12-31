@@ -14,7 +14,7 @@ import (
 )
 
 // taskPollInterval is how often WaitTask reads a task's status.
-const taskPollInterval = time.Second
+var taskPollInterval = time.Second
 
 // TaskError is a Proxmox task that finished with a failure exit status.
 type TaskError struct {

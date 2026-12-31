@@ -362,10 +362,13 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	resp, err := p.http.Do(req.WithContext(httptrace.WithClientTrace(ctx, guardIdle())))
+	var track connTrack
+	defer track.done()
+	resp, err := p.http.Do(req.WithContext(httptrace.WithClientTrace(ctx, track.trace())))
 	if err != nil {
 		return 0, 0, err
 	}
+	track.answered(resp.Header)
 	defer func() { _ = resp.Body.Close() }()
 	status = resp.StatusCode
 	counted := &countingReader{r: resp.Body}

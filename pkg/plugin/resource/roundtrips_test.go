@@ -244,7 +244,53 @@ func TestNodePartReadsTakeAtMostTwoSlots(t *testing.T) {
 	if _, err := kindOf(typeNode).list(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
-	if peak.Load() == 0 || peak.Load() > proxmox.NodePartReads {
-		t.Fatalf("%d node-part reads at once; want 1 to %d", peak.Load(), proxmox.NodePartReads)
+	if peak.Load() != 2 {
+		t.Fatalf("%d node-part reads at once; want 2", peak.Load())
+	}
+}
+
+// Polls that go on being skipped end the source after staleLimit, with a reason that is true, so that nobody reads
+// old data without a sign; until then the source keeps what it has. A Ceph read that no node answered is skipped
+// the same way; one that no node was online for ends the source at once, as it always did (a node that answered "Ceph is not here" too: see TestCephNoAnswer).
+func TestSkippedPollsEndTheSourceAfterAMinute(t *testing.T) {
+	old := staleLimit
+	staleLimit = 150 * time.Millisecond
+	t.Cleanup(func() { staleLimit = old })
+	lost := &proxmox.CephUnavailableError{Errs: []error{errors.New("a: Get: connection reset"), &proxmox.APIError{StatusCode: 595, Reason: "no route to host"}}}
+	noNode := &proxmox.CephUnavailableError{}
+	for _, tc := range []struct {
+		name     string
+		err      error
+		skipped  bool
+		wantText string
+	}{
+		{"busy", &proxmox.PoolBusyError{Slots: 4}, true, "did not take a request"},
+		{"no node answered", lost, true, "No Proxmox node answered"},
+		{"no node online", noNode, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &kind{typ: "t", list: func(context.Context, *proxmox.Client) ([]proxmox.Entry, error) { return nil, tc.err }}
+			sink := &recordingSource{}
+			p := pollSource{kind: k, emit: sink, lastRead: time.Now(), seen: map[string]seenEntry{"a": {}}}
+			if err := p.poll(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+			if tc.skipped == p.terminal {
+				t.Fatalf("first poll: terminal %v", p.terminal)
+			}
+			if !tc.skipped {
+				return
+			}
+			if len(sink.changes) != 0 || sink.reset != "" {
+				t.Fatalf("a skipped poll sent %d change frames, reset %q", len(sink.changes), sink.reset)
+			}
+			time.Sleep(200 * time.Millisecond)
+			if err := p.poll(context.Background(), false); err != nil {
+				t.Fatal(err)
+			}
+			if !p.terminal || sink.reset != resourcev2.SourceResetSourceInvalidated {
+				t.Fatalf("after the limit: terminal %v, reset %q", p.terminal, sink.reset)
+			}
+		})
 	}
 }

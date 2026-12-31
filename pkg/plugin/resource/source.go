@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -50,6 +51,27 @@ func nextPoll(now time.Time) time.Duration {
 	return now.Truncate(pollInterval).Add(pollInterval).Sub(now)
 }
 
+// staleLimit is how long a source keeps its data while its polls are skipped; then it ends with the reason.
+var staleLimit = time.Minute
+
+var staleText = map[string]string{
+	"busy":      "The Proxmox API did not take a request for over a minute: the list is not current.",
+	"no-answer": "No Proxmox node answered a Ceph read for over a minute: the list is not current.",
+}
+
+// unansweredReason says why a failed list tells nothing of the cluster: the API's connections were all taken
+// ("busy"), or no node answered a Ceph read ("no-answer"); false for any other error.
+func unansweredReason(err error) (string, bool) {
+	if proxmox.IsBusy(err) {
+		return "busy", true
+	}
+	var ceph *proxmox.CephUnavailableError
+	if errors.As(err, &ceph) && ceph.NoAnswer() {
+		return "no-answer", true
+	}
+	return "", false
+}
+
 type polledKey struct{}
 
 // polled marks the reads of a source's poll as one round that began now: they
@@ -88,8 +110,9 @@ type pollSource struct {
 	maxBatchItems int
 	terminal      bool
 	// skipped counts the polls in a row that found the API busy; lastRead is when the source last listed.
-	skipped  int
-	lastRead time.Time
+	skipped   int
+	firstSkip time.Time
+	lastRead  time.Time
 	// Counts of the poll in progress, for its span.
 	pollEntries, pollChanges int
 }
@@ -142,16 +165,28 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if proxmox.IsBusy(err) {
-			// The API's connections are all taken by reads that have not ended. That says nothing of the cluster:
-			// the source keeps what it has, and this poll is over. Its first poll has nothing to keep and fails
-			// without ending the source, so that the host opens it again.
+		if reason, ok := unansweredReason(err); ok && (initial && reason == "busy" || !initial) {
+			// Either the API's connections are all taken by reads that have not ended, or no node answered a
+			// Ceph read at all. Neither says anything true of the cluster: the source keeps what it has, and this
+			// poll is over. A source that has nothing yet (its first poll, busy) fails without ending, so that
+			// the host opens it again. Polls that go on failing end the source after staleLimit, so that nobody
+			// reads old data without a sign.
 			p.skipped++
-			resLog().Warnw(ctx, "source poll skipped: api busy", "kind", p.kind.typ, "skipped", p.skipped,
-				"data_age_ms", time.Since(p.lastRead).Milliseconds())
+			if p.firstSkip.IsZero() {
+				p.firstSkip = time.Now()
+			}
+			age := time.Since(p.lastRead)
+			if p.lastRead.IsZero() {
+				age = 0
+			}
+			resLog().Warnw(ctx, "source poll skipped: "+reason, "kind", p.kind.typ, "skipped", p.skipped,
+				"data_age_ms", age.Milliseconds())
 			trace.SpanFromContext(ctx).AddEvent("source.poll.skipped")
 			if initial {
 				return p.kind.ClassifyError(err)
+			}
+			if time.Since(p.firstSkip) >= staleLimit {
+				return p.terminate(ctx, resourcev2.SourceResetSourceInvalidated, staleText[reason], "stale_"+reason, err)
 			}
 			return nil
 		}
@@ -162,7 +197,7 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 		return p.terminate(ctx, resourcev2.SourceResetSourceInvalidated, "Unable to list Proxmox resources.", "list_failed", err)
 	}
 	p.pollEntries = len(entries)
-	p.skipped, p.lastRead = 0, time.Now()
+	p.skipped, p.firstSkip, p.lastRead = 0, time.Time{}, time.Now()
 	current := make(map[string]seenEntry, len(entries))
 	observations := make([]resourcev2.SourceObservation, 0, len(entries))
 	var changes []resourcev2.SourceChange

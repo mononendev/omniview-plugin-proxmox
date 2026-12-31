@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,8 +30,15 @@ const (
 	// listSlots is reserved for GET /cluster/resources, which every source needs: the read that is current, and one
 	// that a write made stale and that has not ended yet.
 	listSlots = 2
-	// actionSlots are reserved for writes and the reads that belong to an action, and the connection check.
-	actionSlots = 2
+	// actionSlots are reserved for writes and the reads that belong to an action, and the connection check. The
+	// plugin sets no Chosen list (it has no planner), so a bulk action over a selection reaches it as one
+	// ActionRequest per row; the SDK runs such calls concurrently ("Calls may run concurrently",
+	// action_access.go) and bounds nothing itself, so the host decides how many are at once: 20 starts at the
+	// same time are normal. Each runs find, start and then a status read a second until its task ends: with 6
+	// slots, 20 starts took 2.1 times and 40 starts 4.2 times as long as a0d9483 did (1.0 s each at a tenth of
+	// 800 ms), so the slots are not a bound between actions: they are the SDK's MaxChosen, and only keep an action
+	// from waiting behind reads.
+	actionSlots = 64
 	// NodePartReads bounds the node-part facts reads, which take background slots.
 	NodePartReads = 2
 )
@@ -43,26 +52,25 @@ const (
 	classes
 )
 
-// idleConnTimeout is the most the client keeps a connection that nothing uses. pveproxy closes an idle
-// keep-alive connection after serverIdle; a request sent on a connection it has just closed is not answered.
-var idleConnTimeout = 3 * time.Second
-
 var (
-	// serverIdle is pveproxy's keep-alive limit (AnyEvent.pm: timeout = 5).
+	// serverIdle is pveproxy's keep-alive limit (AnyEvent.pm: timeout = 5), until a server says another in a
+	// Keep-Alive header.
 	serverIdle = 5 * time.Second
 	// idleReserve is what stays between the request's arrival and the server's limit.
 	idleReserve = 500 * time.Millisecond
 )
 
-// idleLimit is how long a connection with a round trip of rtt may stay idle and still be sent a request: the
-// request leaves idle after the last answer arrived and reaches the server one round trip after the server
-// finished it, which must be before the server closes. Never above idleConnTimeout; 0 when nothing is left.
-func idleLimit(rtt time.Duration) time.Duration {
-	return max(0, min(idleConnTimeout, serverIdle-rtt-idleReserve))
+// idleLimit is how long a connection to a server that closes idle connections after server, with a round trip of
+// rtt, may stay idle and still be sent a request: the request leaves idle after the last answer arrived and
+// reaches the server one round trip after the server finished it, which must be before the server closes. 0 when
+// nothing is left.
+func idleLimit(server, rtt time.Duration) time.Duration {
+	return max(0, server-rtt-idleReserve)
 }
 
-// slotWait is how long a request waits for a free slot before it fails with a PoolBusyError. The request's own
-// time limit (requestTimeout) starts when it has its slot.
+// slotWait is how long a request waits for a free slot while no slot of its class is given back, before it
+// fails with a PoolBusyError. A request whose class makes progress keeps waiting. The request's own time limit
+// (requestTimeout) starts when it has its slot.
 var slotWait = 15 * time.Second
 
 // shareWindow is how much older than the moment of its caller a read may be and still be shared with it: the
@@ -88,22 +96,111 @@ func isBusy(err error) bool {
 	return errors.As(err, &busy)
 }
 
-// errIdleLimit is what a connection that is too old for a request answers it: nothing was written, so net/http
-// sends the request on a new connection, also a write.
-var errIdleLimit = errors.New("connection idle beyond the limit of the server")
-
-// idleConn is a connection to the API that knows its own idle limit, from how long its connect took.
+// idleConn is a connection to the API that closes itself before the server does: when nothing has used it for
+// the limit that its connect time and the server's keep-alive leave. The transport then never offers it to a
+// request, so a request is never written to a connection that is about to be closed, whatever its body.
 type idleConn struct {
 	net.Conn
-	limit  time.Duration
-	refuse atomic.Bool
+	rtt time.Duration
+
+	mu     sync.Mutex
+	server time.Duration
+	last   time.Time
+	busy   bool
+	// claimed is whether a request has taken the connection since it was dialed.
+	claimed bool
+	closed  bool
+	timer   *time.Timer
+}
+
+func (c *idleConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.mu.Lock()
+		c.last = time.Now()
+		c.mu.Unlock()
+	}
+	return n, err
 }
 
 func (c *idleConn) Write(p []byte) (int, error) {
-	if c.refuse.Load() {
-		return 0, errIdleLimit
-	}
+	c.mu.Lock()
+	c.last = time.Now()
+	c.mu.Unlock()
 	return c.Conn.Write(p)
+}
+
+func (c *idleConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.mu.Unlock()
+	return c.Conn.Close()
+}
+
+// use marks the connection as taken by a request: it is not idle until release.
+func (c *idleConn) use() {
+	c.mu.Lock()
+	c.busy, c.claimed = true, true
+	if c.timer != nil {
+		c.timer.Stop()
+	}
+	c.mu.Unlock()
+}
+
+// release marks the connection as idle from the last byte that crossed it.
+func (c *idleConn) release() {
+	c.mu.Lock()
+	c.busy = false
+	c.armLocked()
+	c.mu.Unlock()
+}
+
+func (c *idleConn) armLocked() {
+	if c.closed {
+		return
+	}
+	d := max(0, idleLimit(c.server, c.rtt)-time.Since(c.last))
+	if c.timer == nil {
+		c.timer = time.AfterFunc(d, c.expire)
+		return
+	}
+	c.timer.Reset(d)
+}
+
+func (c *idleConn) expire() {
+	c.mu.Lock()
+	if !c.claimed {
+		// No request took the connection within dialGrace: it is idle from now on.
+		c.claimed, c.busy = true, false
+	}
+	if c.busy || c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if time.Since(c.last) < idleLimit(c.server, c.rtt) {
+		c.armLocked()
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	c.mu.Unlock()
+	_ = c.Conn.Close()
+}
+
+// keepAlive takes the server's own idle limit from a Keep-Alive header ("timeout=30, max=100").
+func (c *idleConn) keepAlive(h http.Header) {
+	for part := range strings.SplitSeq(h.Get("Keep-Alive"), ",") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(part), "timeout="); ok {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				c.mu.Lock()
+				c.server = time.Duration(n) * time.Second
+				c.mu.Unlock()
+			}
+		}
+	}
 }
 
 // dialIdle dials and measures the round trip as the time of the TCP connect.
@@ -113,26 +210,56 @@ func dialIdle(ctx context.Context, network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &idleConn{Conn: conn, limit: idleLimit(time.Since(start))}, nil
+	// The request that dialed takes the connection at once; one that no request takes within dialGrace (its
+	// request found an idle connection first) is idle from then on, and closed in time too.
+	c := &idleConn{Conn: conn, rtt: time.Since(start), server: serverIdle, last: time.Now(), busy: true}
+	c.timer = time.AfterFunc(dialGrace, c.expire)
+	return c, nil
 }
+
+// dialGrace is how long a new connection may wait for the request that dialed it.
+const dialGrace = 30 * time.Second
 
 var plainDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 
-// guardIdle marks the connection a request is about to use as unusable when it was idle beyond its limit. It
-// is called when the transport has chosen the connection, before anything is written to it.
-func guardIdle() *httptrace.ClientTrace {
+// connTrack follows the connections one request used (more than one when the transport sent it again).
+type connTrack struct {
+	mu    sync.Mutex
+	conns []*idleConn
+}
+
+// trace marks each connection the transport chooses as taken before anything is written to it.
+func (t *connTrack) trace() *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
-		if !info.Reused || !info.WasIdle {
-			return
-		}
 		raw := info.Conn
 		if tc, ok := raw.(*tls.Conn); ok {
 			raw = tc.NetConn()
 		}
-		if ic, ok := raw.(*idleConn); ok && info.IdleTime > ic.limit {
-			ic.refuse.Store(true)
+		if ic, ok := raw.(*idleConn); ok {
+			ic.use()
+			t.mu.Lock()
+			t.conns = append(t.conns, ic)
+			t.mu.Unlock()
 		}
 	}}
+}
+
+// answered takes the keep-alive limit of the server from the answer.
+func (t *connTrack) answered(h http.Header) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if n := len(t.conns); n > 0 {
+		t.conns[n-1].keepAlive(h)
+	}
+}
+
+// done gives the connections back, once the answer is read.
+func (t *connTrack) done() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, c := range t.conns {
+		c.release()
+	}
 }
 
 // pool is the connections to one API, and how many requests of each class use them at once.
@@ -140,13 +267,16 @@ type pool struct {
 	transport *http.Transport
 	http      *http.Client
 	slots     [classes]chan struct{}
+	// released counts the slots given back, so that a waiter can tell progress from a stall.
+	released [classes]atomic.Uint64
 }
 
 func newPool(tlsCfg *tls.Config) *pool {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsCfg
 	transport.DialContext = dialIdle
-	transport.IdleConnTimeout = idleConnTimeout
+	// The connections close themselves (idleConn).
+	transport.IdleConnTimeout = 0
 	transport.MaxIdleConnsPerHost = backgroundSlots + listSlots + actionSlots
 	// HTTP/1.1 only, as pveproxy: the idle rule is about one request at a time on a connection.
 	transport.ForceAttemptHTTP2 = false
@@ -159,24 +289,34 @@ func newPool(tlsCfg *tls.Config) *pool {
 	return p
 }
 
-// acquire waits for a free slot of the class; release gives it back.
+// acquire waits for a free slot of the class; release gives it back. It gives up only when no slot of the class
+// was given back during slotWait: while the slots make progress, the request keeps its place in the queue.
 func (p *pool) acquire(ctx context.Context, cl class) (release func(), err error) {
 	slots := p.slots[cl]
-	release = func() { <-slots }
+	release = func() { <-slots; p.released[cl].Add(1) }
 	select {
 	case slots <- struct{}{}:
 		return release, nil
 	default:
 	}
+	seen := p.released[cl].Load()
+	started := time.Now()
 	timer := time.NewTimer(slotWait)
 	defer timer.Stop()
-	select {
-	case slots <- struct{}{}:
-		return release, nil
-	case <-timer.C:
-		return nil, &PoolBusyError{Waited: slotWait, Slots: cap(slots)}
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		select {
+		case slots <- struct{}{}:
+			return release, nil
+		case <-timer.C:
+			if now := p.released[cl].Load(); now != seen {
+				seen = now
+				timer.Reset(slotWait)
+				continue
+			}
+			return nil, &PoolBusyError{Waited: time.Since(started), Slots: cap(slots)}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 

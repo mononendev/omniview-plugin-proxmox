@@ -328,9 +328,9 @@ func TestMetricQueriesOfOnePageShareTheirReads(t *testing.T) {
 
 // A connection idle for longer than the client's limit is never used again; one inside the limit is.
 func TestAConnectionIdleBeyondTheLimitIsNotUsed(t *testing.T) {
-	old := idleConnTimeout
-	idleConnTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { idleConnTimeout = old })
+	oldIdle, oldReserve := serverIdle, idleReserve
+	serverIdle, idleReserve = 650*time.Millisecond, 500*time.Millisecond // a limit of 150 ms
+	t.Cleanup(func() { serverIdle, idleReserve = oldIdle, oldReserve })
 	l := newLab(t, 0, 0)
 	c := l.client()
 	get := func() {
@@ -354,9 +354,9 @@ func TestAConnectionIdleBeyondTheLimitIsNotUsed(t *testing.T) {
 // news of the close. A request sent 270 ms after the answer arrived reaches the server 300 ms after it answered, a
 // moment after it closed, and the client does not know yet. The client's limit (150 ms) is below: it never sends it.
 func TestServerClosesJustBeforeARequest(t *testing.T) {
-	old := idleConnTimeout
-	idleConnTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { idleConnTimeout = old })
+	oldIdle, oldReserve := serverIdle, idleReserve
+	serverIdle, idleReserve = 300*time.Millisecond, 150*time.Millisecond // a limit of 150 ms
+	t.Cleanup(func() { serverIdle, idleReserve = oldIdle, oldReserve })
 	l := newLab(t, 300*time.Millisecond, 30*time.Millisecond)
 	c := l.client()
 	if _, err := c.ClusterTasks(context.Background()); err != nil {
