@@ -178,22 +178,31 @@ func (k *kind) guestBrokerRetry(ctx context.Context, client *proxmox.Client, req
 // The node is the one the API names for the guest. Only when the API fails does the node that the page shows
 // stand in, so that a person can still end an upload; a start that is not under way there ends nothing.
 func (k *kind) guestBrokerCancel(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
-	params, err := actionParams(request.Input)
+	node, err := k.guestCancelNode(ctx, client, request)
 	if err != nil {
 		return resourcev2.Value{}, err
+	}
+	return brokerCancel(request.Route.Connection, node)
+}
+
+// guestCancelNode is the node a guest's cancel ends the start on.
+func (k *kind) guestCancelNode(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (string, error) {
+	params, err := actionParams(request.Input)
+	if err != nil {
+		return "", err
 	}
 	g, _, apiErr := k.guestOnNode(ctx, client, request)
 	if apiErr == nil {
-		return brokerCancel(request.Route.Connection, g.Node)
+		return g.Node, nil
 	}
 	node, err := stringParam(params, "node", false)
 	if err != nil {
-		return resourcev2.Value{}, err
+		return "", err
 	}
 	if node == "" {
-		return resourcev2.Value{}, apiErr
+		return "", apiErr
 	}
-	return brokerCancel(request.Route.Connection, node)
+	return node, nil
 }
 
 // guestHostView is the Host view of a guest on its node.

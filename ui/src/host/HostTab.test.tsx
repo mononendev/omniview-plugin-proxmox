@@ -138,4 +138,13 @@ describe('the Host tab while the broker starts', () => {
     expect(screen.getByText(/Nothing starts it again until you ask/)).toBeInTheDocument();
     vi.useRealTimers();
   });
+
+  it('shows the upload on a guest page at once, with no click, and nothing that reads like a failure', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ available: false, broker: { state: 'starting', phase: 'uploading', bytesSent: 1_240_000, bytesTotal: 6_200_000, secondsLeft: 40 } }));
+    render(<HostTab entry={vm} />);
+    await settle();
+    expect(screen.getAllByText('Uploading the broker: 1.2 of 6.2 MB, about 40 s left').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(screen.queryByText(/No host view|not available|no data|did not start/i)).not.toBeInTheDocument();
+  });
 });

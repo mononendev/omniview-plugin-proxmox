@@ -181,4 +181,14 @@ describe('a start that waits for the person', () => {
     });
     expect(screen.getByText('You removed it from the node. Nothing starts it again until you ask.')).toBeInTheDocument();
   });
+
+  it('shows the upload at once on a node page with nothing that reads like a failure', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(uploading(1_240_000));
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getAllByText(/Uploading the broker: 1\.2 of 6\.2 MB/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/No live values|not available|no data|did not start/i)).not.toBeInTheDocument();
+  });
 });

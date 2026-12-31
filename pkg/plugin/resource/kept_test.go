@@ -3,6 +3,8 @@ package resource
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
 // copies counts the broker programs kept in a node's home.
@@ -234,5 +237,52 @@ func TestAFailedRemovalDoesNotLeaveTheNodeStopped(t *testing.T) {
 	m, _ := nodeaccess.Lookup("lab")
 	if m.Stopped("pve1") != "" {
 		t.Fatalf("a failed removal left the node %q", m.Stopped("pve1"))
+	}
+}
+
+func cancelRequest(t *testing.T, id string, input map[string]any) resourcev2.ActionRequest {
+	t.Helper()
+	in, err := resourcev2.ValueFromNative(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resourcev2.ActionRequest{Route: resourcev2.AccessRoute{Connection: "c"}, Reference: ref(typeVM, id), Action: actionBrokerCancel, Input: in}
+}
+
+// A guest's cancel ends the start on the node that the API names for the guest, whatever node the page says: a guest
+// that has moved, or a crafted name, must not end the start of another node.
+func TestAGuestCancelTakesTheNodeTheAPINames(t *testing.T) {
+	_, client := newFakePVE(t)
+	node, err := vms.guestCancelNode(ctx, client, cancelRequest(t, "qemu/100", map[string]any{"node": "pve1"}))
+	if err != nil || node != "pve2" {
+		t.Fatalf("node %q, %v; the API says pve2", node, err)
+	}
+}
+
+// Only when the API fails does the page's node stand in, so that a person can still end an upload.
+func TestAGuestCancelTakesTheNodeOfThePageWhenTheAPIFails(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	gone, err := proxmox.NewClient(proxmox.Cluster{ID: "c", URL: srv.URL, TokenID: "root@pam!t", TokenSecret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	node, err := vms.guestCancelNode(ctx, gone, cancelRequest(t, "qemu/100", map[string]any{"node": "pve1"}))
+	if err != nil || node != "pve1" {
+		t.Fatalf("node %q, %v; the page says pve1", node, err)
+	}
+}
+
+// With the API failing and no name, the failure of the API is the answer; nothing is guessed.
+func TestAGuestCancelWithoutAnyNodeFailsWithTheAPIsError(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	gone, err := proxmox.NewClient(proxmox.Cluster{ID: "c", URL: srv.URL, TokenID: "root@pam!t", TokenSecret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+	node, err := vms.guestCancelNode(ctx, gone, cancelRequest(t, "qemu/100", map[string]any{}))
+	if err == nil || node != "" {
+		t.Fatalf("node %q, %v", node, err)
 	}
 }
