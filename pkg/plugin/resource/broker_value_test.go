@@ -126,3 +126,18 @@ func TestTheTimeLeftIsShownLateAndRounded(t *testing.T) {
 		}
 	}
 }
+
+// After a removal that leaves the copy, because another program or computer uses it, the answer says so; when the
+// copy is gone it does not.
+func TestARemovalThatLeavesTheCopyIsSaidSo(t *testing.T) {
+	stays := nodebroker.Status{State: nodebroker.Idle, Kept: nodebroker.Kept{State: nodebroker.KeptKept, Version: "v0.4.0", Size: 1}}
+	if brokerFields(stays, true, nodeaccess.StopRemoved, 0)["usedByOthers"] != true {
+		t.Fatal("not said")
+	}
+	if _, there := brokerFields(nodebroker.Status{State: nodebroker.Idle, Kept: nodebroker.Kept{State: nodebroker.KeptNone}}, true, nodeaccess.StopRemoved, 0)["usedByOthers"]; there {
+		t.Fatal("said although the copy is gone")
+	}
+	if _, there := brokerFields(stays, true, nodeaccess.StopCanceled, 0)["usedByOthers"]; there {
+		t.Fatal("said after a cancel")
+	}
+}

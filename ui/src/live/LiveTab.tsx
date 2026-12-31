@@ -1,8 +1,9 @@
 import { DataTable, LineChart, Notice, SectionCard, Stack, StatStrip, type DataTableColumn, type LineChartSeries, type StatItem } from '@omniviewdev/kit';
 import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewdev/runtime/ui/v2';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { retryWords, TryAgain } from '../broker/retry';
+import { useBrokerChanged } from '../broker/events';
 import { Canceled, KeptLine, Starting } from '../broker/start';
 import { stopsPolling } from '../broker/state';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
@@ -55,7 +56,9 @@ export function useLive(entry: Entry): LiveRead {
       window.clearTimeout(timer);
     };
   }, [target, kind, round]);
-  return { ...read, again: () => setRound((n) => n + 1) };
+  const again = useCallback(() => setRound((n) => n + 1), []);
+  useBrokerChanged(again);
+  return { ...read, again };
 }
 
 const rate = (value: number | undefined): string | undefined => (value === undefined ? undefined : `${formatBytes(value)}/s`);

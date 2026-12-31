@@ -89,4 +89,30 @@ describe('the broker kept on the node', () => {
     expect(screen.getByText(/is not private to the SSH account\. Nothing was removed\./)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove from the node' })).toBeInTheDocument();
   });
+
+  it('says that the copy stays because others use it, and not "you removed it" beside "kept"', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: true, kept: KEPT } }));
+    await open();
+    vi.mocked(runtime.runAction).mockResolvedValue({ status: 'ok', value: answer({ broker: { state: 'idle', canceled: true, stopped: 'removed', usedByOthers: true, kept: KEPT } }) });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
+    const sentence = 'This plugin no longer uses the copy on the node. It stays, because another program or computer uses it.';
+    expect(screen.getAllByText(new RegExp(sentence.replace('.', '\\.'))).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/You removed it/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+  });
+
+  it('tells the other pages at once when the removal worked', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: true, kept: KEPT } }));
+    await open();
+    const heard = vi.fn();
+    const stop = (() => {
+      window.addEventListener('omniview-proxmox-broker-changed', heard);
+      return () => window.removeEventListener('omniview-proxmox-broker-changed', heard);
+    })();
+    vi.mocked(runtime.runAction).mockResolvedValue({ status: 'ok', value: answer({ broker: { state: 'idle', canceled: true, stopped: 'removed', kept: { state: 'none' } } }) });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
+    stop();
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
 });

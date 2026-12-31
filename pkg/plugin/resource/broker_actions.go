@@ -171,6 +171,10 @@ func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopRe
 		delete(kept, "notKeptBecause")
 	}
 	out["kept"] = kept
+	if stopped == nodeaccess.StopRemoved && (status.Kept.State == nodebroker.KeptKept || status.Kept.State == nodebroker.KeptForeignVersion) {
+		// The removal took this installation's reference, and the copy stays: another program or computer uses it.
+		out["usedByOthers"] = true
+	}
 	return out
 }
 

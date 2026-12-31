@@ -191,4 +191,14 @@ describe('a start that waits for the person', () => {
     expect(screen.getAllByText(/Uploading the broker: 1\.2 of 6\.2 MB/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/No live values|not available|no data|did not start/i)).not.toBeInTheDocument();
   });
+
+  it('does not say "Broker kept on the node" beside the sentence that the copy stays for others', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ available: false, broker: { state: 'idle', canceled: true, stopped: 'removed', usedByOthers: true, kept: { state: 'kept', version: 'v0.4.0', size: 1 } } }));
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText(/It stays, because another program or computer uses it\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
+  });
 });

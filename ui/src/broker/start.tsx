@@ -6,7 +6,7 @@ import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 
 import { TryAgain } from './retry';
-import { keptWords, startingWords, uploadShare, type BrokerView } from './state';
+import { keptWords, startingWords, USED_BY_OTHERS, uploadShare, type BrokerView } from './state';
 
 /**
  * A start of the broker that takes a while: over a slow link its upload alone is minutes. The page keeps asking while the plugin holds the start, shows what arrived on the node, and lets a person cancel it; leaving
@@ -49,8 +49,10 @@ export function Starting({ entry, broker, onCanceled }: { readonly entry: Entry;
 /** A person canceled the start, or removed the broker: nothing starts it again until they ask. */
 export function Canceled({ entry, broker, onRetried }: { readonly entry: Entry; readonly broker: BrokerView; readonly onRetried: () => void }) {
   const why =
-    broker.stopped === 'removed'
-      ? 'You removed it from the node. Nothing starts it again until you ask.'
+    broker.stopped === 'removed' && broker.usedByOthers
+      ? `${USED_BY_OTHERS} Nothing starts the broker again until you ask.`
+      : broker.stopped === 'removed'
+        ? 'You removed it from the node. Nothing starts it again until you ask.'
       : broker.stopped === 'removing'
         ? 'It is being removed from the node. Nothing starts it again until you ask.'
         : 'You canceled its start. Nothing starts it again until you ask.';
@@ -66,6 +68,7 @@ export function Canceled({ entry, broker, onRetried }: { readonly entry: Entry; 
 
 /** What the node keeps of the broker, when it is known, in one line. */
 export function KeptLine({ broker }: { readonly broker: BrokerView }) {
-  const words = keptWords(broker.kept);
+  // After a removal that left the copy, the sentence of the stopped notice says it; this line would contradict it.
+  const words = broker.usedByOthers ? undefined : keptWords(broker.kept);
   return words === undefined ? null : <Text tone="muted">{words}</Text>;
 }

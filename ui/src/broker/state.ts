@@ -23,6 +23,8 @@ export type BrokerView = {
   readonly keepBroker: boolean;
   /** A person canceled the start, or removed the broker; nothing starts it until they ask. */
   readonly canceled: boolean;
+  /** After a removal the copy stays, because another program or computer uses it. */
+  readonly usedByOthers: boolean;
   /** Why: `canceled`, `removing` or `removed`. */
   readonly stopped: string;
   readonly needsRetry: boolean;
@@ -60,6 +62,7 @@ export function brokerOf(value: unknown): BrokerView {
     version: text(b.version),
     keepBroker: b.keepBroker === true,
     canceled: b.canceled === true,
+    usedByOthers: b.usedByOthers === true,
     stopped: text(b.stopped),
     needsRetry: b.needsRetry === true,
     retryAt: retryAt === '' ? undefined : retryAt,
@@ -99,6 +102,8 @@ export function uploadShare(b: BrokerView): number | 'indeterminate' {
 }
 
 /** What the node keeps, in one sentence; none while it is not known. */
+export const USED_BY_OTHERS = 'This plugin no longer uses the copy on the node. It stays, because another program or computer uses it.';
+
 export function keptWords(k: Kept): string | undefined {
   switch (k.state) {
     case 'kept':

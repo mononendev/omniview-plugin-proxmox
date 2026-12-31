@@ -218,8 +218,8 @@ Ceph plugin reads this plugin's cluster file too.
   after the broker ends: not the program, not a cache, not a service, timer or entry anywhere.
   With `keep_broker: true` on a Linux node, the broker stays in `$HOME/.systems-broker-kept-v1`
   of the SSH account (mode 0700, one executable per SHA-256, one small reference file per program
-  and installation, no secret in it), so that the next start takes about 12 to 15 seconds over the
-  slow link instead of 1 to 2 minutes. It is used only after its owner, rights, size and SHA-256 match the
+  and installation, no secret in it), so that the next start is quicker: over a link of 800 ms and 0.9 Mbit/s the broker
+  starts in 12 to 15 seconds, and the Live tab shows data after 30 to 40 seconds, instead of 1 to 2 minutes of upload. It is used only after its owner, rights, size and SHA-256 match the
   program that starts it; a newer version replaces it in the same start, and installations of this
   and the Ceph plugin share an equal version. Nothing runs between starts: no service, no timer, no
   cron entry, no profile change. The node's **SSH host key** dialog says "Broker kept on the node"

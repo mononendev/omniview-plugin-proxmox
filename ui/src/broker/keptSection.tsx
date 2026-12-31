@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react';
 import { PLUGIN_ID } from '../constants';
 import type { Entry } from '../data/entries';
 
-import { brokerOf, keptWords, removable, type BrokerView } from './state';
+import { announceBrokerChange } from './events';
+import { brokerOf, keptWords, removable, USED_BY_OTHERS, type BrokerView } from './state';
 
 export type KeptTarget = { readonly route: Entry['record']['route']; readonly reference: Entry['record']['record']['reference'] };
 
@@ -50,7 +51,13 @@ export function KeptSection({ target }: { readonly target: KeptTarget }) {
     if (outcome.status === 'ok') {
       const broker = brokerOf((valueToJSON(outcome.value) as Record<string, unknown>).broker);
       setRead({ state: 'ready', broker });
-      setMessage({ tone: 'success', text: `${keptWords(broker.kept) ?? 'Removed from the node.'}. You removed it: the broker stays stopped on this node until you press Try again on a page that needs it.` });
+      setMessage({
+        tone: 'success',
+        text: broker.usedByOthers
+          ? `${USED_BY_OTHERS} The broker stays stopped on this node until you press Try again on a page that needs it.`
+          : `${keptWords(broker.kept) ?? 'Removed from the node.'}. You removed it: the broker stays stopped on this node until you press Try again on a page that needs it.`,
+      });
+      announceBrokerChange();
     } else if (outcome.status === 'error') {
       setMessage({ tone: 'error', text: outcome.message });
     }
@@ -58,7 +65,7 @@ export function KeptSection({ target }: { readonly target: KeptTarget }) {
   };
 
   if (read.state === 'loading') return <Notice tone="info" live="status">Asking the node what it keeps of the broker…</Notice>;
-  const words = keptWords(read.broker.kept);
+  const words = read.broker.usedByOthers ? USED_BY_OTHERS : keptWords(read.broker.kept);
   const leftOver = !read.broker.keepBroker && removable(read.broker.kept);
   return (
     <Stack gap={8}>
@@ -66,7 +73,7 @@ export function KeptSection({ target }: { readonly target: KeptTarget }) {
       {read.failure === undefined ? null : <Notice tone="warning" title="The node could not be asked">{read.failure}</Notice>}
       {leftOver ? <Notice tone="info">keep_broker is not set, so nothing new is kept on the node; the copy there is left from an earlier time.</Notice> : null}
       <Stack direction="row" gap={8} align="center">
-        {removable(read.broker.kept) ? (
+        {removable(read.broker.kept) && !read.broker.usedByOthers ? (
           <Button size="row" icon="trash" {...(busy ? { disabledReason: 'Working…' } : {})} onClick={() => void remove()}>
             Remove from the node
           </Button>

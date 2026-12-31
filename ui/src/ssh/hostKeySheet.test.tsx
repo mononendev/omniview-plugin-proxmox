@@ -1,5 +1,5 @@
 import * as runtime from '@omniviewdev/runtime/ui/v2';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RESOURCE_KEYS } from '../constants';
@@ -155,5 +155,18 @@ describe('the SSH host key dialog', () => {
     expect(await screen.findByText('root@192.0.2.11:22')).toBeInTheDocument();
     expect(calledActions()).toEqual(['ssh-state']);
     expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+  });
+
+  it('reads the state again when a removal from the node was announced, so that it does not say Running', async () => {
+    vi.mocked(runtime.callAction).mockImplementation(async ({ request }) => {
+      if (request.action === 'broker-kept') return answer({ broker: { state: 'ready', kept: { state: 'unknown' } } });
+      return answer({ ...idle, broker: { state: calledActions().filter((a) => a === 'ssh-state').length > 1 ? 'idle' : 'ready' } });
+    });
+    render(<HostKeySheet entry={node} onClose={vi.fn()} />);
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    await act(async () => {
+      window.dispatchEvent(new Event('omniview-proxmox-broker-changed'));
+    });
+    expect(await screen.findByText('Not running; starts when a view needs it')).toBeInTheDocument();
   });
 });

@@ -147,4 +147,28 @@ describe('the Host tab while the broker starts', () => {
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
     expect(screen.queryByText(/No host view|not available|no data|did not start/i)).not.toBeInTheDocument();
   });
+
+  it('reads again when a removal from the node was announced, so that it does not keep saying "kept"', async () => {
+    vi.mocked(runtime.callAction)
+      .mockResolvedValueOnce(answer({ available: true, shown: 0, matched: 0, processes: [], broker: { state: 'ready', kept: { state: 'kept', version: 'v0.4.0', size: 15_823_008 } } }))
+      .mockResolvedValue(answer({ available: false, broker: { state: 'idle', canceled: true, stopped: 'removed', kept: { state: 'none' } } }));
+    render(<HostTab entry={node} />);
+    await settle();
+    expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
+    await act(async () => {
+      window.dispatchEvent(new Event('omniview-proxmox-broker-changed'));
+    });
+    await settle();
+    expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
+    expect(screen.getByText('You removed it from the node. Nothing starts it again until you ask.')).toBeInTheDocument();
+  });
+
+  it('says that the copy stays because others use it, in the words of both plugins', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ available: false, broker: { state: 'idle', canceled: true, stopped: 'removed', usedByOthers: true, kept: { state: 'kept', version: 'v0.4.0', size: 1 } } }));
+    render(<HostTab entry={node} />);
+    await settle();
+    expect(screen.getByText(/This plugin no longer uses the copy on the node\. It stays, because another program or computer uses it\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/You removed it/)).not.toBeInTheDocument();
+  });
 });

@@ -3,6 +3,7 @@ import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewde
 import { useCallback, useEffect, useState } from 'react';
 
 import { retryWords, TryAgain } from '../broker/retry';
+import { useBrokerChanged } from '../broker/events';
 import { Canceled, KeptLine, Starting } from '../broker/start';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
@@ -97,6 +98,7 @@ function useHostRead(entry: Entry, action: string, input: Record<string, string 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, round, tick]);
   const refresh = useCallback(() => setRound((n) => n + 1), []);
+  useBrokerChanged(refresh);
   if (done?.key !== key) return { busy: true, refresh };
   return { answer: done.answer, error: done.error, busy: done.round !== round, refresh };
 }
