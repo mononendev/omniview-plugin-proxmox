@@ -184,7 +184,7 @@ func removalOutcome(ctx context.Context, err error) nodeaccess.Outcome {
 // brokerValue is the state of the node's broker, for the pages. It starts nothing and asks the node nothing.
 func brokerValue(m *nodeaccess.Access, node string) map[string]any {
 	status := m.Brokers.Status(node)
-	return brokerFields(status, m.KeepBroker(), m.Stopped(node), m.UploadSeen(node, status.State == nodebroker.Starting && status.Phase == nodebroker.PhaseUploading, status.BytesSent))
+	return brokerFields(status, m.KeepBroker(), m.Stopped(node), m.UploadSeen(node, status.State == nodebroker.Starting && status.Phase == nodebroker.PhaseUploading))
 }
 
 // brokerFields is status as the pages read it; keep is the option, stopped why a person keeps the broker stopped.
@@ -274,26 +274,30 @@ const (
 	estimateShare = 0.05
 )
 
-// timeLeft is the time left of an upload in seconds, rounded so that it does not jump: whole seconds below 30,
+// timeLeft is the time left of an upload in seconds, rounded so that it does not jump: up to the next 5 s below 30,
 // steps of 10 s from 30 s on (the pages show minutes from 90 s on). It is not given before estimateAfter and
-// estimateShare.
+// estimateShare, nor above 15 minutes.
 func timeLeft(status nodebroker.Status, seen nodeaccess.UploadSeen) (int64, bool) {
-	// The rate is the bytes confirmed on the node since a page first saw the upload, over the time since: the rate of
-	// the library is of the last seconds only and jumps. The same rule is in the Ceph plugin.
-	gained := status.BytesSent - seen.Base
-	if seen.Age < estimateAfter || gained <= 0 || status.BytesTotal <= status.BytesSent ||
+	// The rate is all the bytes that arrived on the node over the time since the upload began. The first megabytes go
+	// into the buffers of the link at once and arrive late, so a rate that starts after them, or the library's rate of
+	// the last seconds, is far off. The same rule is in the Ceph plugin.
+	if seen.Age < estimateAfter || status.BytesSent <= 0 || status.BytesTotal <= status.BytesSent ||
 		float64(status.BytesSent) < estimateShare*float64(status.BytesTotal) {
 		return 0, false
 	}
-	rate := float64(gained) / seen.Age.Seconds()
+	rate := float64(status.BytesSent) / seen.Age.Seconds()
 	seconds := int64(math.Ceil(float64(status.BytesTotal-status.BytesSent) / rate))
 	// An upload ends at 15 minutes at the latest, so a time beyond that is the noise of a rate near zero. The same
 	// limit is in the Ceph plugin.
 	if seconds > maxTimeLeft {
 		return 0, false
 	}
+	// Whole 10 s from 30 s on; below that up to the next 5 s, so that the last seconds, which run slower than the
+	// average, never show a time far too short.
 	if seconds >= 30 {
 		seconds = (seconds + 5) / 10 * 10
+	} else {
+		seconds = (seconds + 4) / 5 * 5
 	}
 	return seconds, true
 }

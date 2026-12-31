@@ -107,49 +107,68 @@ func TestOddProgressAndAStaleReasonAreNotShown(t *testing.T) {
 // The first estimates of an upload are far off: none before 10 s of upload and 5 % sent, and then rounded so that
 // it does not jump. The same rule is in the Ceph plugin.
 func TestTheTimeLeftIsShownLateAndRounded(t *testing.T) {
-	// at is the answer when the upload was first seen with `base` bytes, `age` ago, and `sent` of `total` arrived.
-	at := func(sent, total, base int64, age time.Duration) (any, bool) {
-		out := brokerFields(nodebroker.Status{State: nodebroker.Starting, Phase: nodebroker.PhaseUploading, BytesSent: sent, BytesTotal: total, Rate: 1e9}, false, "", nodeaccess.UploadSeen{Age: age, Base: base})
+	// at is the answer when `sent` of `total` bytes arrived `age` after the upload began.
+	at := func(sent, total int64, age time.Duration) (any, bool) {
+		out := brokerFields(nodebroker.Status{State: nodebroker.Starting, Phase: nodebroker.PhaseUploading, BytesSent: sent, BytesTotal: total, Rate: 1e9}, false, "", nodeaccess.UploadSeen{Age: age})
 		v, there := out["secondsLeft"]
 		return v, there
 	}
 	const total = 6_400_000
-	if _, there := at(1_000_000, total, 0, 9*time.Second); there {
+	if _, there := at(1_000_000, total, 9*time.Second); there {
 		t.Fatal("an estimate before 10 s of upload")
 	}
-	if _, there := at(total/20-1, total, 0, time.Minute); there {
+	if _, there := at(total/20-1, total, time.Minute); there {
 		t.Fatal("an estimate before 5 % was sent")
 	}
-	if _, there := at(total/20+10, total, total/20+10, time.Minute); there {
-		t.Fatal("an estimate although no byte arrived since the first sight")
+	if _, there := at(0, total, time.Minute); there {
+		t.Fatal("an estimate without a byte")
 	}
 	// 320 000 bytes in 10 s are 32 000 B/s: 6 080 000 bytes are 190 s.
-	if v, there := at(total/20, total, 0, 10*time.Second); !there || v != int64(190) {
+	if v, there := at(total/20, total, 10*time.Second); !there || v != int64(190) {
 		t.Fatalf("at the edges: %v %v", v, there)
 	}
-	// The rate is the bytes since the first sight over the time since, not the library's rate of the last seconds:
-	// a burst in the library's own figure (here 1e9) changes nothing.
-	if v, _ := at(2_000_000, total, 1_000_000, 20*time.Second); v != int64(90) {
-		t.Fatalf("rate from the first sight: %v", v)
-	}
-	// A rate near zero gives a time that no upload can take: it ends at 15 minutes at the latest.
-	if _, there := at(1_000_001, 6_400_000, 1_000_000, 10*time.Second); there {
-		t.Fatal("a time left beyond 15 minutes")
-	}
-	if v, there := at(1_020_000, 1_020_000+900_000, 0, 1020*time.Second); !there || v != int64(900) {
-		t.Fatalf("15 minutes left: %v %v", v, there)
-	}
-	if _, there := at(1_020_000, 1_020_000+901_000, 0, 1020*time.Second); there {
-		t.Fatal("a time left above 15 minutes")
-	}
+	// The library's own rate (here 1e9) changes nothing.
 	for _, c := range []struct {
 		left int64
 		want int64
-	}{{7, 7}, {29, 29}, {30, 30}, {34, 30}, {35, 40}, {68, 70}, {94, 90}, {96, 100}, {212, 210}} {
-		// 1000 B/s from the first sight at 1 000 000 bytes, 20 s: sent = 1 020 000.
+	}{{1, 5}, {5, 5}, {7, 10}, {29, 30}, {30, 30}, {34, 30}, {35, 40}, {68, 70}, {94, 90}, {96, 100}, {212, 210}} {
+		// 1000 B/s over 1020 s: sent = 1 020 000.
 		const sent = 1_020_000
-		if v, _ := at(sent, sent+c.left*1000, 0, 1020*time.Second); v != c.want {
+		if v, _ := at(sent, sent+c.left*1000, 1020*time.Second); v != c.want {
 			t.Errorf("%d s left shown as %v, want %d", c.left, v, c.want)
+		}
+	}
+	if v, there := at(1_020_000, 1_020_000+900_000, 1020*time.Second); !there || v != int64(900) {
+		t.Fatalf("15 minutes left: %v %v", v, there)
+	}
+	if _, there := at(1_020_000, 1_020_000+901_000, 1020*time.Second); there {
+		t.Fatal("a time left above 15 minutes")
+	}
+}
+
+// Samples of a real upload over 0.9 Mbit/s with 800 ms (the upload began at 14:14:55; 6.4 MB): the time shown is within
+// a factor of 1.5 of the time that was really left. The first megabytes go into the buffers of the link at once and
+// arrive late, so a rate that starts after them showed 11 minutes with 55 s to go.
+func TestTheTimeLeftOfARealUploadIsWithinAFactorOf1AndAHalf(t *testing.T) {
+	const total = 6_400_000
+	for _, c := range []struct {
+		at      string
+		age     time.Duration
+		sentMB  float64
+		realSec float64
+	}{
+		{"14:15:28", 33, 2.1, 55}, {"14:15:35", 40, 2.4, 48}, {"14:15:41", 46, 3.0, 42}, {"14:15:45", 50, 3.6, 38},
+		{"14:15:52", 57, 4.3, 31}, {"14:15:58", 63, 4.8, 25}, {"14:16:04", 69, 5.3, 19}, {"14:16:11", 76, 5.8, 12}, {"14:16:17", 82, 6.3, 6},
+	} {
+		out := brokerFields(nodebroker.Status{State: nodebroker.Starting, Phase: nodebroker.PhaseUploading, BytesSent: int64(c.sentMB * 1e6), BytesTotal: total}, false, "",
+			nodeaccess.UploadSeen{Age: c.age * time.Second})
+		shown, there := out["secondsLeft"].(int64)
+		if !there {
+			t.Errorf("%s: no time left", c.at)
+			continue
+		}
+		if factor := max(float64(shown)/c.realSec, c.realSec/float64(shown)); factor > 1.5 {
+			t.Errorf("%s: shown %d s, really %v s (factor %.2f)", c.at, shown, c.realSec, factor)
 		}
 	}
 }

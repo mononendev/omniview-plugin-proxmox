@@ -67,7 +67,7 @@ export function KeptSection({ target, node }: { readonly target: KeptTarget; rea
           : broker.stopped === 'removed_unchecked'
           ? 'Removed from the node. The check afterwards got no answer, so what the node keeps is not known; ask the node again. The broker stays stopped on this node until you press Try again on a page that needs it.'
           : broker.usedByOthers
-          ? `${USED_BY_OTHERS} The broker stays stopped on this node until you press Try again on a page that needs it.`
+          ? 'Removed this plugin’s reference. The broker stays stopped on this node until you press Try again on a page that needs it.'
           : `${keptWords(broker.kept) ?? 'Removed from the node.'}. You removed it: the broker stays stopped on this node until you press Try again on a page that needs it.`,
       });
       // The dialog that removed it has the answer of the removal; the others ask again.

@@ -547,30 +547,36 @@ func TestARemovalThatWorkedButWasNotCheckedKeepsTheNodeStopped(t *testing.T) {
 }
 
 // The age of an upload counts from the first page that saw it, and starts again after a pause.
-func TestTheAgeOfAnUploadCountsFromTheFirstPageThatSawItWithTheBytesThen(t *testing.T) {
+func TestTheAgeOfAnUploadCountsFromTheWatcherThatSawItBeforeAnyPage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		node := newNode(10 * time.Minute)
 		life, stop := context.WithCancel(context.Background())
 		defer stop()
 		s := newStarter(node, life, StartWait, ViewGrace)
+		// The only page asks once and leaves; the watcher goes on, so the age does not depend on later pages.
 		if err := ask(s); !errors.Is(err, ErrStarting) {
 			t.Fatal(err)
 		}
-		if seen := s.uploadSeen("pve1", true, 500); seen != (UploadSeen{Base: 500}) {
-			t.Fatalf("first sight: %+v", seen)
+		// The ask waited StartWait, then 20 s went by: the upload began at the start, before the page's wait.
+		time.Sleep(20 * time.Second)
+		seen := s.uploadSeen("pve1", true)
+		if want := StartWait + 20*time.Second; seen.Age < want-watchEvery || seen.Age > want+watchEvery {
+			t.Fatalf("after %v: %+v", want, seen)
 		}
-		time.Sleep(12 * time.Second)
-		if seen := s.uploadSeen("pve1", true, 90_000); seen != (UploadSeen{Age: 12 * time.Second, Base: 500}) {
-			t.Fatalf("after 12 s: %+v", seen)
-		}
-		if seen := s.uploadSeen("pve1", false, 0); seen != (UploadSeen{}) {
+		if seen := s.uploadSeen("pve1", false); seen != (UploadSeen{}) {
 			t.Fatalf("not uploading: %+v", seen)
 		}
-		time.Sleep(5 * time.Second)
-		if seen := s.uploadSeen("pve1", true, 7); seen != (UploadSeen{Base: 7}) {
-			t.Fatalf("a new upload: %+v", seen)
-		}
 	})
+}
+
+// The watcher does not invent an upload: before the first look there is no age, and a node that was never asked for has none.
+func TestThereIsNoAgeWithoutAWatcher(t *testing.T) {
+	life, stop := context.WithCancel(context.Background())
+	defer stop()
+	s := newStarter(newNode(time.Second), life, StartWait, ViewGrace)
+	if seen := s.uploadSeen("pve1", true); seen != (UploadSeen{}) {
+		t.Fatalf("%+v", seen)
+	}
 }
 
 // A removal that ran out of time, with the outcome not known, keeps the node stopped, and a check that answers turns it

@@ -93,10 +93,8 @@ type held struct {
 	reason  StopReason
 	// removing is closed when the removal that is running ends; Retry waits for it.
 	removing chan struct{}
-	// uploadSince is when a page first saw this start upload, and uploadBase the bytes that had arrived then; zero when
-	// it does not.
+	// uploadSince is when the watcher of the start first saw it upload; zero when it does not.
 	uploadSince time.Time
-	uploadBase  int64
 	// holding: a goroutine waits for the start, so that a page that leaves does not end it.
 	holding bool
 	hold    context.Context
@@ -182,6 +180,7 @@ func (s *starter) hold(h *held, node string) {
 	h.holding, h.hold = true, ctx
 	timer := time.AfterFunc(s.grace, release)
 	h.timer = timer
+	go s.watch(ctx, node)
 	go func() {
 		lease, err := s.src.Acquire(ctx, node)
 		if err == nil && lease != nil {
@@ -304,28 +303,50 @@ func (s *starter) stopped(node string) StopReason {
 	return ""
 }
 
-// UploadSeen is what pages have seen of the upload of a start: for how long, and the bytes that had arrived when the
-// first of them saw it. The rate of an upload is the bytes confirmed since then over that time.
+// UploadSeen is how long a start has been uploading: since the plugin's own watcher of the start first saw the upload
+// phase, which the library gives no time for. It is seen up to watchEvery late, so the age is up to that short, and the
+// rate of the upload (all bytes that arrived over this age) up to that much too high, which shows a time left that
+// much too short at worst. Zero when the start does not upload now.
 type UploadSeen struct {
-	Age  time.Duration
-	Base int64
+	Age time.Duration
 }
 
-// uploadSeen is what pages have seen of node's upload, or zero when it is not uploading now. sent is the bytes that
-// arrived on the node. A page that comes later sees a shorter age, which only delays the estimate.
-func (s *starter) uploadSeen(node string, uploading bool, sent int64) UploadSeen {
+// watchEvery is how often the watcher of a start looks at its phase.
+const watchEvery = 500 * time.Millisecond
+
+// watch looks at node's start while it is held, and notes when its upload begins, whether or not a page is open.
+func (s *starter) watch(ctx context.Context, node string) {
+	tick := time.NewTicker(watchEvery)
+	defer tick.Stop()
+	for {
+		status := s.src.Status(node)
+		uploading := status.State == nodebroker.Starting && status.Phase == nodebroker.PhaseUploading
+		s.mu.Lock()
+		if h := s.nodes[node]; h != nil {
+			switch {
+			case !uploading:
+				h.uploadSince = time.Time{}
+			case h.uploadSince.IsZero():
+				h.uploadSince = time.Now()
+			}
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// uploadSeen is how long node's upload has been seen, or zero when it is not uploading now or the watcher has not
+// seen it yet.
+func (s *starter) uploadSeen(node string, uploading bool) UploadSeen {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.nodes[node]
-	if h == nil {
+	if h == nil || !uploading || h.uploadSince.IsZero() {
 		return UploadSeen{}
 	}
-	if !uploading {
-		h.uploadSince = time.Time{}
-		return UploadSeen{}
-	}
-	if h.uploadSince.IsZero() {
-		h.uploadSince, h.uploadBase = time.Now(), sent
-	}
-	return UploadSeen{Age: time.Since(h.uploadSince), Base: h.uploadBase}
+	return UploadSeen{Age: time.Since(h.uploadSince)}
 }

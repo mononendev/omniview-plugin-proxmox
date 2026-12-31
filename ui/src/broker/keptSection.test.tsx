@@ -100,7 +100,8 @@ describe('the broker kept on the node', () => {
     vi.mocked(runtime.runAction).mockResolvedValue({ status: 'ok', value: answer({ broker: { state: 'idle', canceled: true, stopped: 'removed', usedByOthers: true, kept: KEPT } }) });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
     const sentence = 'This plugin no longer uses the copy on the node. It stays, because another program or computer uses it.';
-    expect(screen.getAllByText(new RegExp(sentence.replace('.', '\\.'))).length).toBeGreaterThan(0);
+    // Once in the dialog: the line above the buttons says it, the green result does not say it again.
+    expect(screen.getAllByText(new RegExp(sentence.replace('.', '\\.')))).toHaveLength(1);
     expect(screen.queryByText(/You removed it/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();

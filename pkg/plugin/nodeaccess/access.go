@@ -125,8 +125,8 @@ func (a *Access) Retry(node string) { a.starts.retry(node) }
 func (a *Access) Stopped(node string) StopReason { return a.starts.stopped(node) }
 
 // UploadSeen is what pages have seen of node's upload; zero when it is not uploading.
-func (a *Access) UploadSeen(node string, uploading bool, sent int64) UploadSeen {
-	return a.starts.uploadSeen(node, uploading, sent)
+func (a *Access) UploadSeen(node string, uploading bool) UploadSeen {
+	return a.starts.uploadSeen(node, uploading)
 }
 
 // KeepBroker reports whether the cluster's ssh section asks the broker to stay on the nodes between starts.
