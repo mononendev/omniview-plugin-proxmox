@@ -119,7 +119,7 @@ describe('a start that waits for the person', () => {
       if (request.action === 'broker-cancel') return answer({ broker: { state: 'idle', canceled: true } });
       return answer({ available: false, broker: { state: 'idle', canceled: true } });
     });
-    await act(async () => screen.getByRole('button', { name: 'Cancel' }).click());
+    await act(async () => screen.getByRole('button', { name: 'Cancel the broker upload' }).click());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_MS * 10);
     });
@@ -168,7 +168,7 @@ describe('a start that waits for the person', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    await act(async () => screen.getByRole('button', { name: 'Cancel' }).click());
+    await act(async () => screen.getByRole('button', { name: 'Cancel the broker upload' }).click());
     const cancel = vi.mocked(runtime.callAction).mock.calls.map(([options]) => options.request).find((request) => request.action === 'broker-cancel');
     expect(runtime.valueToJSON(cancel!.input)).toEqual({ node: 'pve1' });
   });

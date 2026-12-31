@@ -62,8 +62,19 @@ func newBrokerNode(t *testing.T) brokerNode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := filepath.Join(t.TempDir(), "home")
+	base := t.TempDir()
+	// The library trusts a home only when every directory above it is private to the account, whatever the umask of
+	// the test run: TempDir makes its numbered directory with 0777 less the umask, so the modes are set here.
+	for dir := base; dir != filepath.Dir(filepath.Dir(base)); dir = filepath.Dir(dir) {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Join(base, "home")
 	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// The node's shell, and the plugin's own cache for the broker, live below the node's home.

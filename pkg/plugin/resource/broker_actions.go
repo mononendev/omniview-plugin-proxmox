@@ -115,7 +115,10 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 	if !ok {
 		return resourcev2.Value{}, notStarted()
 	}
-	ctx, cancel := context.WithTimeout(ctx, removeKeptTimeout)
+	// The removal does not end with the page that asked it: a person who leaves in the middle would leave a removal that
+	// is not known. Its own time bounds it. When that time ends, the old removal script can still run on the node while
+	// the person presses Try again; the harm is bounded: the broker is uploaded once more.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeKeptTimeout)
 	defer cancel()
 	// Only a removal that worked keeps the node stopped; a failed one puts the state back as it was.
 	err := m.Remove(node, func() (nodeaccess.Outcome, error) {

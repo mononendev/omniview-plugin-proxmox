@@ -39,7 +39,7 @@ export function Starting({ entry, broker, onCanceled, silentSeconds }: { readonl
       <ProgressBar label="Broker upload" value={uploadShare(broker)} valueText={words} />
       <Stack direction="row" gap={8} align="center">
         <Button size="row" variant="ghost" icon="ban" {...(busy ? { disabledReason: 'Asking…' } : {})} onClick={() => void cancel()}>
-          Cancel
+          Cancel the broker upload
         </Button>
       </Stack>
       {error === undefined ? null : <Notice tone="error">{error}</Notice>}

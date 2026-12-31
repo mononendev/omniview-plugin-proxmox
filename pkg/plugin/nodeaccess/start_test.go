@@ -572,3 +572,35 @@ func TestTheAgeOfAnUploadCountsFromTheFirstPageThatSawIt(t *testing.T) {
 		}
 	})
 }
+
+// A removal that ran out of time, with the outcome not known, keeps the node stopped, and a check that answers turns it
+// into a plain stop: the check cannot tell whether this installation's reference was taken.
+func TestARemovalOfUnknownOutcomeKeepsTheNodeStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(time.Second)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) && err != nil {
+			t.Fatal(err)
+		}
+		late := errors.New("out of time")
+		if err := s.remove("pve1", func() (Outcome, error) { return RemovalUnknown, late }); err != late {
+			t.Fatalf("%v", err)
+		}
+		if s.stopped("pve1") != StopRemovalUnknown {
+			t.Fatalf("%q", s.stopped("pve1"))
+		}
+		if err := ask(s); !errors.Is(err, ErrCanceled) {
+			t.Fatalf("a page after it got %v", err)
+		}
+		s.checked("pve1")
+		if s.stopped("pve1") != StopStopped {
+			t.Fatalf("after a check: %q", s.stopped("pve1"))
+		}
+		s.retry("pve1")
+		if s.stopped("pve1") != "" {
+			t.Fatalf("after Try again: %q", s.stopped("pve1"))
+		}
+	})
+}

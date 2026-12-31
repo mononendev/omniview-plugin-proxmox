@@ -145,7 +145,7 @@ describe('the Host tab while the broker starts', () => {
     render(<HostTab entry={vm} />);
     await settle();
     expect(screen.getAllByText('Uploading the broker: 1.2 of 6.2 MB, about 40 s left').length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel the broker upload' })).toBeInTheDocument();
     expect(screen.queryByText(/No host view|not available|no data|did not start/i)).not.toBeInTheDocument();
   });
 
@@ -190,7 +190,7 @@ describe('the Host tab while the broker starts', () => {
     });
     expect(screen.getAllByText(/Uploading the broker: 2\.2 of 6\.4 MB; no answer from the node for \d+ s/).length).toBeGreaterThan(0);
     expect(screen.queryByText('The operation exceeded its deadline.')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel the broker upload' })).toBeInTheDocument();
     broken = false;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(START_POLL_MS * 2);

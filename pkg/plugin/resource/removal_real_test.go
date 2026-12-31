@@ -147,3 +147,39 @@ func TestARemovalThatRunsOutOfTimeIsNotKnownAndStaysStopped(t *testing.T) {
 		t.Fatalf("after a check: %v", checked)
 	}
 }
+
+// A home that the group may write is refused by the library, rightly. A person with such a home and keep_broker: true
+// gets no kept copy and no failure of the check: the node says it cannot tell, and the pages show nothing kept.
+func TestAGroupWritableHomeKeepsNothingAndFailsNothing(t *testing.T) {
+	n, _ := newKeptNode(t)
+	if err := os.Chmod(n.home, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	answer := runSSHActionOK(t, "lab", actionBrokerKept)
+	if answer["failure"] != nil {
+		t.Fatalf("the check failed: %v", answer["failure"])
+	}
+	if state := keptOf(t, answer)["state"]; state != "unknown" {
+		t.Fatalf("a group-writable home shows the state %v", state)
+	}
+}
+
+// With the real broker, the same home does not stop a start: it runs without a kept copy, and says why.
+func TestAStartInAGroupWritableHomeRunsWithoutAKeptCopy(t *testing.T) {
+	n := newBrokerNode(t)
+	if err := os.Chmod(n.home, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	p := n.cluster(t, "{enabled: true, keep_broker: true}")
+	answer := readWhenStarted(t, sdkClient(t, p), ref(typeNode, "node/pve1"), actionLive)
+	if answer["available"] != true {
+		t.Fatalf("no values: %v", answer["broker"])
+	}
+	kept := answer["broker"].(map[string]any)["kept"].(map[string]any)
+	if kept["state"] == "kept" || kept["notKeptBecause"] == nil {
+		t.Fatalf("%v", kept)
+	}
+	if copies(t, n.home) != 0 {
+		t.Fatal("a copy was kept in a home the group can write")
+	}
+}
