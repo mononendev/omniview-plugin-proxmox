@@ -493,6 +493,13 @@ func (k *kind) ClassifyError(err error) error {
 			Err: err, Code: "UNAVAILABLE", Title: "Proxmox API busy", Message: message,
 			Suggestions: []string{"Try again in a moment."},
 		}
+	case isWrite && proxmox.WriteNotRun(err) && !errors.As(err, &apiErr):
+		// No connection could be made: nothing of the request was sent.
+		_, class, _ := proxmox.ClassifyError(err)
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "UNAVAILABLE", Title: "Proxmox API not reached",
+			Message: "Proxmox VE was not asked to " + writeErr.what + ": no connection to its API could be made (" + class + "). Nothing was changed.",
+		}
 	case errors.As(err, &cephErr):
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "UNAVAILABLE", Title: "Ceph unavailable", Message: err.Error(),

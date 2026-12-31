@@ -288,6 +288,7 @@ func (c *Client) dialTerminal(
 func (c *Client) websocketHTTPClient() *http.Client {
 	transport := c.shared.pool.transport.Clone()
 	transport.DialContext = plainDialer.DialContext
+	transport.DialTLSContext = nil
 	// A console lives as long as the person keeps it: no idle limit and no bound on the connections, which are not
 	// the pool's.
 	transport.IdleConnTimeout = 0

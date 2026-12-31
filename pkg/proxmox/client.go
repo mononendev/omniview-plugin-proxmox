@@ -36,8 +36,9 @@ const (
 	ResourceTypeStorage ResourceType = "storage"
 )
 
-// Entry is one native API object. Raw is the unmodified object; ID is the
-// field of it that identifies the object within its kind.
+// Entry is one native API object. Raw is the object as the API gave it, but for the list in a storage's content,
+// which the API gives in no fixed order and which is sorted (sortedContent); ID is the field of it that identifies
+// the object within its kind.
 type Entry struct {
 	ID  string
 	Raw json.RawMessage
@@ -207,9 +208,39 @@ func (c *Client) fetchResources(ctx context.Context, typ ResourceType) ([]Cluste
 		if err := json.Unmarshal(r, &head); err != nil {
 			return nil, fmt.Errorf("decode cluster resource: %w", err)
 		}
+		if head.Type == "storage" {
+			r = sortedContent(r)
+		}
 		out = append(out, ClusterResource{Entry: Entry{ID: head.ID, Raw: r}, Type: head.Type})
 	}
 	return out, nil
+}
+
+// sortedContent gives a storage entry with the list in its "content" ("iso,backup,vztmpl") in sorted order, and its
+// members in the order of their names. pveproxy gives the list in a different order from one read to the next, and
+// an entry that differs in bytes is a change to every source that compares them. An entry without a content
+// string is returned as it is.
+func sortedContent(raw json.RawMessage) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return raw
+	}
+	var content string
+	if json.Unmarshal(obj["content"], &content) != nil {
+		return raw
+	}
+	parts := strings.Split(content, ",")
+	slices.Sort(parts)
+	sorted, err := json.Marshal(strings.Join(parts, ","))
+	if err != nil {
+		return raw
+	}
+	obj["content"] = sorted
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // usedResourceType says whether the plugin lists entries of the type of /cluster/resources. An entry of such a
@@ -368,7 +399,6 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 	if err != nil {
 		return 0, 0, err
 	}
-	track.answered(resp.Header)
 	defer func() { _ = resp.Body.Close() }()
 	status = resp.StatusCode
 	counted := &countingReader{r: resp.Body}
@@ -487,8 +517,9 @@ func ProxmoxAnswered(err error) bool {
 // of the write decides.
 func WriteNotRun(err error) bool {
 	var apiErr *APIError
-	// A write that never got a slot was never sent.
-	return errors.As(err, &apiErr) && apiErr.NotRun || isBusy(err)
+	// A write that never got a slot, or a connection, was never sent.
+	var unsent *notSentError
+	return errors.As(err, &apiErr) && apiErr.NotRun || isBusy(err) || errors.As(err, &unsent)
 }
 
 // IsStatus reports whether err is an APIError with the given HTTP status.

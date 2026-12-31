@@ -2,6 +2,8 @@ package proxmox
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -297,25 +300,29 @@ func slowDial(t *testing.T, rtt time.Duration) {
 	t.Cleanup(func() { plainDialer = old })
 }
 
-// A person's action at 0.5, 2, 4 and 6 s after a poll round, at a round trip of 200 ms and of 800 ms: never more
-// round trips than a0d9483 (3 while its connection lived, 5 on a new one), and no request meets a connection that
-// the server closed. At 800 ms the limit is 3.7 s: a request at 3.5 s reuses the connection, one at 4.2 s does not.
+// A person's action some time after a poll round, at two round trips: never more round trips than a0d9483 (3 while
+// its connection lived, 5 on a new one), and no request meets a connection that the server closed. The times are a
+// fifth of the real ones (the server closes at 1 s, not 5 s; round trips of 40 and 160 ms are 200 and 800 ms), which
+// keeps their proportions: the limit is 0.86 s at 40 ms (4.3 s of the real 200 ms) and 0.74 s at 160 ms (3.7 s).
 func TestAnActionAtAnyGapNeverCostsMoreThanBefore(t *testing.T) {
+	oldIdle, oldReserve := serverIdle, idleReserve
+	serverIdle, idleReserve = time.Second, 100*time.Millisecond
+	t.Cleanup(func() { serverIdle, idleReserve = oldIdle, oldReserve })
 	for _, tc := range []struct {
 		rtt  time.Duration
 		gap  time.Duration
 		want int // most round trips
 	}{
-		{200 * time.Millisecond, 500 * time.Millisecond, 3},
-		{200 * time.Millisecond, 2 * time.Second, 3},
-		{200 * time.Millisecond, 4 * time.Second, 3},
-		{200 * time.Millisecond, 6 * time.Second, 5},
-		{800 * time.Millisecond, 3500 * time.Millisecond, 3},
-		{800 * time.Millisecond, 4200 * time.Millisecond, 5},
+		{40 * time.Millisecond, 100 * time.Millisecond, 3},
+		{40 * time.Millisecond, 400 * time.Millisecond, 3},
+		{40 * time.Millisecond, 700 * time.Millisecond, 3},
+		{40 * time.Millisecond, 1200 * time.Millisecond, 5},
+		{160 * time.Millisecond, 600 * time.Millisecond, 3},
+		{160 * time.Millisecond, 900 * time.Millisecond, 5},
 	} {
 		t.Run(fmt.Sprint(tc.rtt, "/", tc.gap), func(t *testing.T) {
 			slowDial(t, tc.rtt)
-			l := newLab(t, 5*time.Second, tc.rtt/2)
+			l := newLab(t, time.Second, tc.rtt/2)
 			l.handler = listHandler
 			c := l.client()
 			pollRound(c)
@@ -332,10 +339,10 @@ func TestAnActionAtAnyGapNeverCostsMoreThanBefore(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _, _, rt1 := l.numbers()
-			t.Logf("ROUNDTRIPS action rtt=%v gap=%v roundtrips=%d stale=%d", tc.rtt, tc.gap, rt1-rt0, l.stale)
 			l.mu.Lock()
 			stale := l.stale
 			l.mu.Unlock()
+			t.Logf("ROUNDTRIPS action rtt=%v gap=%v roundtrips=%d stale=%d", tc.rtt, tc.gap, rt1-rt0, stale)
 			if rt1-rt0 > tc.want || stale != 0 {
 				t.Fatalf("%d round trips (most %d), %d requests met a closed connection", rt1-rt0, tc.want, stale)
 			}
@@ -374,38 +381,8 @@ func TestALargeWriteIsSentOnce(t *testing.T) {
 	}
 }
 
-// A server that says how long it keeps an idle connection is believed: with "timeout=3" the connection is reused
-// after 1.5 s, which the default of 1 s would not allow.
-func TestTheServersKeepAliveHeaderSetsTheLimit(t *testing.T) {
-	oldIdle, oldReserve := serverIdle, idleReserve
-	serverIdle, idleReserve = time.Second, 100*time.Millisecond
-	t.Cleanup(func() { serverIdle, idleReserve = oldIdle, oldReserve })
-	for _, header := range []string{"", "timeout=3, max=100"} {
-		l := newLab(t, 0, 0)
-		l.handler = func(w http.ResponseWriter, r *http.Request) {
-			if header != "" {
-				w.Header().Set("Keep-Alive", header)
-			}
-			_, _ = io.WriteString(w, `{"data":[]}`)
-		}
-		c := l.client()
-		for range 2 {
-			if _, err := c.ClusterTasks(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(1500 * time.Millisecond)
-		}
-		want := 2
-		if header != "" {
-			want = 1
-		}
-		if _, conns, _, _ := l.numbers(); conns != want {
-			t.Fatalf("keep-alive %q: %d connections, want %d", header, conns, want)
-		}
-	}
-}
-
-// The transport speaks HTTP/1.1 even to a server that offers HTTP/2: the idle rule is about one request at a time.
+// The pool speaks HTTP/1.1 even to a server that offers HTTP/2 and to a TLS configuration that asks for it: the
+// idle rule is about one request at a time on a connection.
 func TestTheClientSpeaksHTTP11(t *testing.T) {
 	var proto atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -415,68 +392,199 @@ func TestTheClientSpeaksHTTP11(t *testing.T) {
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
 	defer srv.Close()
-	c, err := NewClient(Cluster{ID: "c", URL: srv.URL, TokenID: "root@pam!t", TokenSecret: "h2", InsecureSkipVerify: true})
+	p := newPool(&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}})
+	resp, err := p.http.Get(srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	if _, err := c.ClusterTasks(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if proto.Load() != 1 {
-		t.Fatalf("the server saw HTTP/%d", proto.Load())
+	_ = resp.Body.Close()
+	if proto.Load() != 1 || resp.ProtoMajor != 1 {
+		t.Fatalf("the server saw HTTP/%d, the client HTTP/%d", proto.Load(), resp.ProtoMajor)
 	}
 }
 
-// A Ceph read that finds the API busy ends at once: another node would wait for the same slots.
+// A Ceph read that finds the API busy ends at once: another node would wait for the same slots. Were it tried on
+// the next nodes, the last word would be that of all of them (a CephUnavailableError). Nothing here depends on speed.
 func TestACephReadStopsAtABusyPool(t *testing.T) {
 	old := slotWait
-	slotWait = 300 * time.Millisecond
+	slotWait = time.Millisecond
 	t.Cleanup(func() { slotWait = old })
 	l := newLab(t, 0, 0)
-	release := make(chan struct{})
-	var once sync.Once
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	l.handler = func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/disks/list"):
-			<-release
-		case r.URL.Path == "/api2/json/cluster/resources":
-			_, _ = io.WriteString(w, `{"data":[{"id":"node/a","type":"node","node":"a","status":"online"},{"id":"node/b","type":"node","node":"b","status":"online"},{"id":"node/c","type":"node","node":"c","status":"online"}]}`)
+		_, _ = io.WriteString(w, `{"data":[{"id":"node/a","type":"node","node":"a","status":"online"},{"id":"node/b","type":"node","node":"b","status":"online"},{"id":"node/c","type":"node","node":"c","status":"online"}]}`)
+	}
+	c := l.client()
+	for range backgroundSlots { // every background slot is held
+		release, err := c.shared.pool.acquire(context.Background(), classBackground)
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer release()
+	}
+	_, err := c.CephPools(context.Background())
+	var unavailable *CephUnavailableError
+	if !IsBusy(err) || errors.As(err, &unavailable) {
+		t.Fatalf("%v; want the busy error itself, not a Ceph error that holds one per node", err)
+	}
+}
+
+// A connection that no request took (its request found another one free first) closes at its limit, not later: the
+// server closes it then, and a write on it would be lost.
+func TestAConnectionNoRequestTookClosesAtItsLimit(t *testing.T) {
+	oldIdle, oldReserve := serverIdle, idleReserve
+	serverIdle, idleReserve = 1200*time.Millisecond, 100*time.Millisecond // a limit of 1.1 s
+	t.Cleanup(func() { serverIdle, idleReserve = oldIdle, oldReserve })
+	l := newLab(t, 0, 0)
+	c := l.client()
+	conn, err := c.shared.pool.dialTLS(context.Background(), "tcp", l.srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	time.Sleep(1700 * time.Millisecond)
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("an unused connection was still open after its limit: %v", err)
+	}
+}
+
+// A slow request is not cut because another request that used the connection before it gave it back: the
+// connection is idle only when no request uses it. Six readers pass connections to each other while four slow
+// writes (350 ms, over the limit of 200 ms) run: every write that arrives is reported as done.
+func TestASlowRequestIsNotCutWhenAnotherOneGivesTheConnectionBack(t *testing.T) {
+	oldIdle, oldReserve := serverIdle, idleReserve
+	serverIdle, idleReserve = 300*time.Millisecond, 100*time.Millisecond // a limit of 200 ms
+	t.Cleanup(func() { serverIdle, idleReserve = oldIdle, oldReserve })
+	l := newLab(t, 0, 0)
+	var arrived atomic.Int32
+	l.handler = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			arrived.Add(1)
+			time.Sleep(350 * time.Millisecond)
+		}
+		_, _ = io.WriteString(w, `{"data":"UPID:a"}`)
+	}
+	c := l.client()
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 6 {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = c.get(context.Background(), "/cluster/tasks", nil, nil)
+				}
+			}
+		})
+	}
+	var failed atomic.Int32
+	var first atomic.Value
+	var writers sync.WaitGroup
+	for range 4 {
+		writers.Go(func() {
+			for range 6 {
+				if err := c.post(context.Background(), TaskWrite, "/nodes/a/qemu/1/status/start", nil, nil); err != nil {
+					failed.Add(1)
+					first.CompareAndSwap(nil, err.Error())
+				}
+			}
+		})
+	}
+	writers.Wait()
+	close(stop)
+	readers.Wait()
+	if failed.Load() != 0 {
+		t.Fatalf("%d of %d writes that arrived were reported as failed: %v", failed.Load(), arrived.Load(), first.Load())
+	}
+}
+
+// A connection that the server drops while it is made is not a write that may have run: nothing was sent.
+func TestAWriteThatFoundNoConnectionWasNotRun(t *testing.T) {
+	l := newLab(t, 0, 0)
+	l.mu.Lock()
+	l.dropAll = true
+	l.mu.Unlock()
+	c := l.client()
+	err := c.post(context.Background(), TaskWrite, "/nodes/a/qemu/1/status/start", nil, nil)
+	if err == nil || !WriteNotRun(err) || IsBusy(err) {
+		t.Fatalf("%v, not run %v", err, WriteNotRun(err))
+	}
+	if l.byPath["POST /api2/json/nodes/a/qemu/1/status/start"] != 0 {
+		t.Fatal("the write reached the server")
+	}
+}
+
+// A burst of 40 connections at once does not make the server drop any: a pool makes at most maxDials at once, so
+// of the 30 that this server takes unanswered, no more than 16 are pending.
+func TestABurstOfActionsMakesNoMoreThanSixteenConnectionsAtOnce(t *testing.T) {
+	l := newLab(t, 5*time.Second, 20*time.Millisecond)
+	l.mu.Lock()
+	l.pendingMax = 30
+	l.mu.Unlock()
+	l.handler = func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(50 * time.Millisecond)
+		_, _ = io.WriteString(w, `{"data":"UPID:a"}`)
 	}
 	c := l.client()
 	var wg sync.WaitGroup
-	for range backgroundSlots {
-		wg.Go(func() { _ = c.get(context.Background(), "/nodes/x/disks/list", nil, nil) })
+	var failed atomic.Int32
+	for range 40 {
+		wg.Go(func() {
+			if err := c.post(context.Background(), TaskWrite, "/nodes/a/qemu/1/status/start", nil, nil); err != nil {
+				failed.Add(1)
+			}
+		})
 	}
-	time.Sleep(100 * time.Millisecond)
-	start := time.Now()
-	_, err := c.CephPools(context.Background())
-	took := time.Since(start)
-	var unavailable *CephUnavailableError
-	if !IsBusy(err) || errors.As(err, &unavailable) && len(unavailable.Errs) > 1 || took > 500*time.Millisecond {
-		t.Fatalf("after %v: %v; want busy after one wait, not one per node", took, err)
-	}
-	once.Do(func() { close(release) })
 	wg.Wait()
+	l.mu.Lock()
+	drops := l.drops
+	l.mu.Unlock()
+	if failed.Load() != 0 || drops != 0 {
+		t.Fatalf("%d of 40 actions failed, %d connections dropped", failed.Load(), drops)
+	}
 }
 
-func TestCephNoAnswer(t *testing.T) {
-	answered := &APIError{StatusCode: 500, Reason: "binary not installed: /usr/bin/ceph-mon", proxmoxBody: true}
-	for _, tc := range []struct {
-		name string
-		errs []error
-		want bool
-	}{
-		{"lost connection", []error{io.ErrUnexpectedEOF}, true},
-		{"595 of the proxy", []error{&APIError{StatusCode: 595, Reason: "no route to host", proxmoxBody: true}}, true},
-		{"timeout and a node that answered", []error{context.DeadlineExceeded, answered}, false},
-		{"a node that answered", []error{answered}, false},
-		{"no node online", nil, false},
-	} {
-		if got := (&CephUnavailableError{Errs: tc.errs}).NoAnswer(); got != tc.want {
-			t.Errorf("%s: %v", tc.name, got)
+// A request that waits for a connection stops waiting when it is cancelled.
+func TestACancelEndsTheWaitForAConnection(t *testing.T) {
+	l := newLab(t, 0, 0)
+	c := l.client()
+	for range maxDials {
+		c.shared.pool.dials <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := c.get(ctx, "/cluster/tasks", nil, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Fatalf("%v after %v", err, time.Since(start))
+	}
+}
+
+// A storage's content comes in any order from the server and is the same entry each time.
+func TestAStoragesContentHasOneOrder(t *testing.T) {
+	l := newLab(t, 0, 0)
+	var order atomic.Int32
+	l.handler = func(w http.ResponseWriter, r *http.Request) {
+		content := []string{"iso,vztmpl,backup", "backup,iso,vztmpl", "vztmpl,backup,iso"}[order.Add(1)%3]
+		_, _ = io.WriteString(w, `{"data":[{"id":"storage/a/s","type":"storage","storage":"s","node":"a","content":"`+content+`","shared":0}]}`)
+	}
+	c := l.client()
+	var first json.RawMessage
+	for range 3 {
+		c.shared.resources.invalidate()
+		got, err := c.RecentClusterResources(context.Background(), ResourceTypeStorage)
+		if err != nil || len(got) != 1 {
+			t.Fatal(got, err)
 		}
+		if first == nil {
+			first = got[0].Raw
+		} else if string(first) != string(got[0].Raw) {
+			t.Fatalf("%s\n%s", first, got[0].Raw)
+		}
+	}
+	if !strings.Contains(string(first), `"content":"backup,iso,vztmpl"`) {
+		t.Fatalf("%s", first)
 	}
 }

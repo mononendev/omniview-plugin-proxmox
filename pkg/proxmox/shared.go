@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"runtime"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -96,21 +94,29 @@ func isBusy(err error) bool {
 	return errors.As(err, &busy)
 }
 
+// notSentError is a failure to make a connection: nothing of any request was written. A write that fails so was
+// never sent.
+type notSentError struct{ err error }
+
+func (e *notSentError) Error() string { return e.err.Error() }
+func (e *notSentError) Unwrap() error { return e.err }
+
 // idleConn is a connection to the API that closes itself before the server does: when nothing has used it for
-// the limit that its connect time and the server's keep-alive leave. The transport then never offers it to a
-// request, so a request is never written to a connection that is about to be closed, whatever its body.
+// the limit that its connect time leaves. The transport then never offers it to a request, so a request is never
+// written to a connection that is about to be closed, whatever its body.
 type idleConn struct {
 	net.Conn
-	rtt time.Duration
-
-	mu     sync.Mutex
+	rtt    time.Duration
 	server time.Duration
-	last   time.Time
-	busy   bool
-	// claimed is whether a request has taken the connection since it was dialed.
-	claimed bool
-	closed  bool
-	timer   *time.Timer
+
+	mu   sync.Mutex
+	last time.Time
+	// busy counts the requests that use the connection: it is idle only when none does. The transport puts a
+	// connection back as soon as its answer is read, so a second request can take it while the first has not
+	// given it back yet.
+	busy   int
+	closed bool
+	timer  *time.Timer
 }
 
 func (c *idleConn) Read(p []byte) (int, error) {
@@ -140,29 +146,32 @@ func (c *idleConn) Close() error {
 	return c.Conn.Close()
 }
 
-// use marks the connection as taken by a request: it is not idle until release.
+func (c *idleConn) limit() time.Duration { return idleLimit(c.server, c.rtt) }
+
+// use marks the connection as taken by one more request.
 func (c *idleConn) use() {
 	c.mu.Lock()
-	c.busy, c.claimed = true, true
+	c.busy++
 	if c.timer != nil {
 		c.timer.Stop()
 	}
 	c.mu.Unlock()
 }
 
-// release marks the connection as idle from the last byte that crossed it.
+// release gives the connection back from one request; it is idle again, from the last byte that crossed it, when
+// no request is left.
 func (c *idleConn) release() {
 	c.mu.Lock()
-	c.busy = false
-	c.armLocked()
+	if c.busy > 0 {
+		c.busy--
+	}
+	if c.busy == 0 && !c.closed {
+		c.resetLocked(max(0, c.limit()-time.Since(c.last)))
+	}
 	c.mu.Unlock()
 }
 
-func (c *idleConn) armLocked() {
-	if c.closed {
-		return
-	}
-	d := max(0, idleLimit(c.server, c.rtt)-time.Since(c.last))
+func (c *idleConn) resetLocked(d time.Duration) {
 	if c.timer == nil {
 		c.timer = time.AfterFunc(d, c.expire)
 		return
@@ -172,16 +181,12 @@ func (c *idleConn) armLocked() {
 
 func (c *idleConn) expire() {
 	c.mu.Lock()
-	if !c.claimed {
-		// No request took the connection within dialGrace: it is idle from now on.
-		c.claimed, c.busy = true, false
-	}
-	if c.busy || c.closed {
+	if c.busy > 0 || c.closed {
 		c.mu.Unlock()
 		return
 	}
-	if time.Since(c.last) < idleLimit(c.server, c.rtt) {
-		c.armLocked()
+	if idle := time.Since(c.last); idle < c.limit() {
+		c.resetLocked(c.limit() - idle)
 		c.mu.Unlock()
 		return
 	}
@@ -190,35 +195,75 @@ func (c *idleConn) expire() {
 	_ = c.Conn.Close()
 }
 
-// keepAlive takes the server's own idle limit from a Keep-Alive header ("timeout=30, max=100").
-func (c *idleConn) keepAlive(h http.Header) {
-	for part := range strings.SplitSeq(h.Get("Keep-Alive"), ",") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(part), "timeout="); ok {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				c.mu.Lock()
-				c.server = time.Duration(n) * time.Second
-				c.mu.Unlock()
-			}
-		}
-	}
+// dialHandoff is how long a new connection may wait for the request that dialed it, whatever its limit: the
+// transport hands it over at once. One that no request takes (its request found an idle connection first) is
+// closed at its limit after that.
+const dialHandoff = time.Second
+
+// newIdleConn wraps a connection that is ready for requests, whose connect took rtt: its limit runs from now.
+func newIdleConn(conn net.Conn, rtt time.Duration) *idleConn {
+	c := &idleConn{Conn: conn, rtt: rtt, server: serverIdle, last: time.Now()}
+	c.arm()
+	return c
 }
 
-// dialIdle dials and measures the round trip as the time of the TCP connect.
+func (c *idleConn) arm() {
+	c.mu.Lock()
+	c.last = time.Now()
+	c.resetLocked(max(c.limit(), dialHandoff))
+	c.mu.Unlock()
+}
+
+// maxDials bounds the connections that a pool makes at once, handshakes included: pveproxy drops connections
+// when too many are waiting for their first request (4 of 64 at once on a real one).
+const maxDials = 16
+
+// dialIdle dials a connection that no TLS follows here (the one to a proxy) and measures the round trip as the
+// time of the TCP connect.
 func dialIdle(ctx context.Context, network, addr string) (net.Conn, error) {
 	start := time.Now()
 	conn, err := plainDialer.DialContext(ctx, network, addr)
 	if err != nil {
-		return nil, err
+		return nil, &notSentError{err}
 	}
-	// The request that dialed takes the connection at once; one that no request takes within dialGrace (its
-	// request found an idle connection first) is idle from then on, and closed in time too.
-	c := &idleConn{Conn: conn, rtt: time.Since(start), server: serverIdle, last: time.Now(), busy: true}
-	c.timer = time.AfterFunc(dialGrace, c.expire)
-	return c, nil
+	return newIdleConn(conn, time.Since(start)), nil
 }
 
-// dialGrace is how long a new connection may wait for the request that dialed it.
-const dialGrace = 30 * time.Second
+// dialTLS makes a connection with its TLS handshake, at most maxDials at once. Its idle limit runs from the end
+// of the handshake. It is checked as the transport would: the certificate always, no session is kept. A failure
+// to make it is a notSentError, and is not tried again here: a retry into the same burst fails the same way.
+func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+	select {
+	case p.dials <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-p.dials }()
+	start := time.Now()
+	raw, err := plainDialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, &notSentError{err}
+	}
+	rtt := time.Since(start)
+	cfg := p.tlsCfg.Clone()
+	if cfg.ServerName == "" {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			host = addr
+		}
+		cfg.ServerName = host
+	}
+	// HTTP/1.1 only, as pveproxy: the idle rule is about one request at a time on a connection.
+	cfg.NextProtos = []string{"http/1.1"}
+	ic := &idleConn{Conn: raw, rtt: rtt, server: serverIdle, last: time.Now()}
+	conn := tls.Client(ic, cfg)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, &notSentError{err}
+	}
+	ic.arm()
+	return conn, nil
+}
 
 var plainDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 
@@ -244,15 +289,6 @@ func (t *connTrack) trace() *httptrace.ClientTrace {
 	}}
 }
 
-// answered takes the keep-alive limit of the server from the answer.
-func (t *connTrack) answered(h http.Header) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if n := len(t.conns); n > 0 {
-		t.conns[n-1].keepAlive(h)
-	}
-}
-
 // done gives the connections back, once the answer is read.
 func (t *connTrack) done() {
 	t.mu.Lock()
@@ -267,6 +303,8 @@ type pool struct {
 	transport *http.Transport
 	http      *http.Client
 	slots     [classes]chan struct{}
+	dials     chan struct{}
+	tlsCfg    *tls.Config
 	// released counts the slots given back, so that a waiter can tell progress from a stall.
 	released [classes]atomic.Uint64
 }
@@ -282,7 +320,8 @@ func newPool(tlsCfg *tls.Config) *pool {
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	// The client has no Timeout: the request's own limit starts once it has a slot.
-	p := &pool{transport: transport, http: &http.Client{Transport: transport}}
+	p := &pool{transport: transport, http: &http.Client{Transport: transport}, dials: make(chan struct{}, maxDials), tlsCfg: tlsCfg}
+	transport.DialTLSContext = p.dialTLS
 	p.slots[classBackground] = make(chan struct{}, backgroundSlots)
 	p.slots[classList] = make(chan struct{}, listSlots)
 	p.slots[classAction] = make(chan struct{}, actionSlots)

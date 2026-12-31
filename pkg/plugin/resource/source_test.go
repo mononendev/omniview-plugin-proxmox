@@ -17,6 +17,7 @@ type recordingSource struct {
 	coverage     resourcev2.SourceCoverage
 	continuity   string
 	changes      [][]resourcev2.SourceChange
+	coverages    []*resourcev2.SourceCoverage
 	reset        string
 }
 
@@ -29,8 +30,9 @@ func (s *recordingSource) EndSnapshot(_ context.Context, coverage resourcev2.Sou
 	s.continuity = continuity
 	return nil
 }
-func (s *recordingSource) Changes(_ context.Context, changes []resourcev2.SourceChange, _ *resourcev2.SourceCoverage) error {
+func (s *recordingSource) Changes(_ context.Context, changes []resourcev2.SourceChange, coverage *resourcev2.SourceCoverage) error {
 	s.changes = append(s.changes, changes)
+	s.coverages = append(s.coverages, coverage)
 	return nil
 }
 func (s *recordingSource) Reset(_ context.Context, reason, _ string) error {
@@ -85,7 +87,7 @@ func TestEmitChangesPreservesSingleRecordLimit(t *testing.T) {
 	p := pollSource{emit: sink}
 	ref := reference(providerID, "a", typeVM, "vm")
 	change := resourcev2.SourceChange{Kind: resourcev2.SourceChangeRemove, Reference: &ref}
-	err := p.emitChanges(context.Background(), []resourcev2.SourceChange{change})
+	err := p.emitChanges(context.Background(), []resourcev2.SourceChange{change}, nil)
 	if resourcev2.ErrorCode(err) != "RESOURCE_LIMIT" || len(sink.changes) != 0 {
 		t.Fatalf("error=%v, changes=%v", err, sink.changes)
 	}

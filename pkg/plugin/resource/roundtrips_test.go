@@ -294,3 +294,103 @@ func TestSkippedPollsEndTheSourceAfterAMinute(t *testing.T) {
 		})
 	}
 }
+
+// A Ceph source that is opened while no node answers opens empty and says so, and does not end each time the host
+// opens it again; the first list that works fills it and says that it is whole; polls that fail for a minute end it.
+func TestACephSourceOpenedWithoutAnAnswerOpensEmptyAndSaysSo(t *testing.T) {
+	old := staleLimit
+	staleLimit = 150 * time.Millisecond
+	t.Cleanup(func() { staleLimit = old })
+	var down atomic.Bool
+	down.Store(true)
+	k := &kind{typ: "t", label: "T", noun: "t", list: func(context.Context, *proxmox.Client) ([]proxmox.Entry, error) {
+		if down.Load() {
+			return nil, &proxmox.CephUnavailableError{Errs: []error{errors.New("a: connection reset")}}
+		}
+		return []proxmox.Entry{{ID: "a", Raw: []byte(`{"id":"a"}`)}}, nil
+	}}
+	sink := &recordingSource{}
+	p := pollSource{kind: k, emit: sink, maxBatchItems: 10, target: resourcev2.ReadTarget{Type: "t"}, binding: nativeRepresentation()}
+	if err := p.poll(context.Background(), true); err != nil || p.terminal || sink.reset != "" {
+		t.Fatalf("first poll: %v, terminal %v, reset %q", err, p.terminal, sink.reset)
+	}
+	if len(sink.observations) != 0 || sink.coverage.Enumeration != resourcev2.EnumerationUnknown || len(sink.coverage.Limitations) != 1 ||
+		!strings.Contains(sink.coverage.Limitations[0], "No Proxmox node has answered yet") {
+		t.Fatalf("snapshot %d records, coverage %+v", len(sink.observations), sink.coverage)
+	}
+	// Still down: skipped, then ended after the limit.
+	if err := p.poll(context.Background(), false); err != nil || p.terminal {
+		t.Fatalf("second poll: %v, terminal %v", err, p.terminal)
+	}
+	// Up: the list comes with the word that it is whole.
+	down.Store(false)
+	if err := p.poll(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.changes) != 1 || len(sink.changes[0]) != 1 || sink.coverages[0] == nil || sink.coverages[0].Enumeration != resourcev2.EnumerationExhausted {
+		t.Fatalf("changes %v, coverages %v", sink.changes, sink.coverages)
+	}
+	// Down for good: it ends, with the reason.
+	down.Store(true)
+	p.degraded = false
+	for range 3 {
+		time.Sleep(100 * time.Millisecond)
+		_ = p.poll(context.Background(), false)
+	}
+	if !p.terminal || sink.reset != resourcev2.SourceResetSourceInvalidated {
+		t.Fatalf("terminal %v, reset %q", p.terminal, sink.reset)
+	}
+}
+
+// A storage's content in another order is not a change.
+func TestAStoragesContentInAnotherOrderIsNoChange(t *testing.T) {
+	var n atomic.Int32
+	l := newNetLab(t, func(w http.ResponseWriter, r *http.Request) {
+		content := []string{"iso,backup,vztmpl", "vztmpl,iso,backup"}[n.Add(1)%2]
+		_, _ = io.WriteString(w, `{"data":[{"id":"storage/a/s","type":"storage","storage":"s","node":"a","content":"`+content+`"}]}`)
+	})
+	c, err := proxmox.NewClient(l.cluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	k := &kind{typ: "t", label: "T", noun: "t", list: func(ctx context.Context, client *proxmox.Client) ([]proxmox.Entry, error) {
+		all, err := client.ClusterResources(ctx, proxmox.ResourceTypeStorage)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]proxmox.Entry, len(all))
+		for i, e := range all {
+			out[i] = e.Entry
+		}
+		return out, nil
+	}}
+	sink := &recordingSource{}
+	p := pollSource{kind: k, client: c, emit: sink, maxBatchItems: 10, target: resourcev2.ReadTarget{Type: "t"}, binding: nativeRepresentation()}
+	for i := range 4 {
+		if err := p.poll(context.Background(), i == 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(sink.observations) != 1 || len(sink.changes) != 0 {
+		t.Fatalf("%d records, %d change frames; want 1 and none", len(sink.observations), len(sink.changes))
+	}
+}
+
+// A write that could not make its connection says that nothing was changed.
+func TestAWriteWithoutAConnectionSaysNothingWasChanged(t *testing.T) {
+	c, err := proxmox.NewClient(proxmox.Cluster{ID: "c", URL: "https://127.0.0.1:1", TokenID: "root@pam!t", TokenSecret: "refused"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = c.GuestStatusAction(context.Background(), proxmox.GuestRef{ID: "qemu/1", Node: "a"}, "start")
+	if err == nil || !proxmox.WriteNotRun(err) {
+		t.Fatalf("%v, not run %v", err, proxmox.WriteNotRun(err))
+	}
+	got := (&kind{noun: "guest"}).ClassifyError(&writeError{privilege: privConfig, what: "start guest qemu/1", err: err})
+	var opErr *resourcev2.ResourceOperationError
+	if !errors.As(got, &opErr) || !strings.Contains(opErr.Message, "Nothing was changed") || strings.Contains(opErr.Message, "127.0.0.1") {
+		t.Fatalf("%v", got)
+	}
+}

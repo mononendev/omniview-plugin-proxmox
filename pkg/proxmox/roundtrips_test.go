@@ -42,6 +42,13 @@ type lab struct {
 	flights    int
 	stale      int // requests that reached a connection the server had closed
 	handler    http.HandlerFunc
+
+	// pendingMax, when above 0, makes the server drop a new connection while that many have not sent a request
+	// yet, as pveproxy does under a burst of handshakes; dropAll drops every one. drops counts them.
+	pendingMax int
+	dropAll    bool
+	pending    int
+	drops      int
 }
 
 type labConn struct {
@@ -81,7 +88,14 @@ func (l labListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	l.l.mu.Lock()
+	if l.l.dropAll || l.l.pendingMax > 0 && l.l.pending >= l.l.pendingMax {
+		l.l.drops++
+		l.l.mu.Unlock()
+		_ = c.Close()
+		return l.Accept()
+	}
 	l.l.conns++
+	l.l.pending++
 	l.l.mu.Unlock()
 	return &labConn{Conn: c, l: l.l}, nil
 }
@@ -93,6 +107,9 @@ func newLab(t *testing.T, idle, oneWay time.Duration) *lab {
 	l := &lab{t: t, byPath: map[string]int{}}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		l.mu.Lock()
+		if first := r.Context().Value(pendKey{}).(*atomic.Int32).Add(1) == 1; first {
+			l.pending--
+		}
 		l.requests++
 		l.byPath[r.Method+" "+r.URL.Path]++
 		h := l.handler
@@ -106,7 +123,7 @@ func newLab(t *testing.T, idle, oneWay time.Duration) *lab {
 	srv.Listener = labListener{Listener: srv.Listener, l: l}
 	srv.Config.IdleTimeout = idle
 	srv.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
-		return context.WithValue(ctx, connKey{}, new(atomic.Int32))
+		return context.WithValue(context.WithValue(ctx, connKey{}, new(atomic.Int32)), pendKey{}, new(atomic.Int32))
 	}
 	srv.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		l.mu.Lock()
@@ -419,6 +436,8 @@ func TestHundredRequestLimit(t *testing.T) {
 }
 
 type connKey struct{}
+
+type pendKey struct{}
 
 // The server reads a write and drops the connection without answering: the write is sent once and the caller gets
 // the error. The same when the connection is gone before anything was written.
