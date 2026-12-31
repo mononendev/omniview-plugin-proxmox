@@ -21,7 +21,7 @@ import (
 
 	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
 
-	"github.com/mononendev/omniview-plugin-proxmox/pkg/broker"
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess/nodeaccesstest"
 )
 
@@ -55,7 +55,7 @@ type brokerNode struct {
 
 func newBrokerNode(t *testing.T) brokerNode {
 	t.Helper()
-	if err := broker.Source.Bundled(); errors.Is(err, nodebroker.ErrNotBundled) {
+	if err := nodeaccess.Source.Bundled(); errors.Is(err, nodebroker.ErrNotBundled) {
 		t.Skip("this build has no broker; run make broker")
 	}
 	me, err := user.Current()

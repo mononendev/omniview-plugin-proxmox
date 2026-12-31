@@ -143,23 +143,28 @@ func TestARemovalThatLeavesTheCopyIsSaidSo(t *testing.T) {
 	}
 }
 
-// An error of the check after a removal is a removal that worked; every other error of RemoveKept is not.
+// An error of the check after a removal is a removal that worked; every other error of RemoveKept is not, and when
+// the time ended it is not known.
 func TestOnlyTheCheckAfterARemovalMayFailForItToCount(t *testing.T) {
 	kept := func(message string) error {
 		return &sshaccess.Error{Class: nodebroker.ClassKept, Message: message}
 	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
 	for _, c := range []struct {
 		err  error
-		want bool
+		ctx  context.Context
+		want nodeaccess.Outcome
 	}{
-		{kept("Failed while checking the broker kept on pve1. Check the node."), true},
-		{kept("Failed while removing the broker kept on pve1."), false},
-		{kept("The directory that the broker is kept in is not private to the SSH account. Nothing was removed."), false},
-		{&sshaccess.Error{Class: sshaccess.ClassNetwork, Message: "Failed while checking the broker kept on pve1."}, false},
-		{context.DeadlineExceeded, false},
-		{nil, false},
+		{kept("Failed while checking the broker kept on pve1. Check the node."), context.Background(), nodeaccess.Removed},
+		{kept("Failed while removing the broker kept on pve1."), context.Background(), nodeaccess.NotRemoved},
+		{kept("The directory that the broker is kept in is not private to the SSH account. Nothing was removed."), context.Background(), nodeaccess.NotRemoved},
+		{&sshaccess.Error{Class: sshaccess.ClassNetwork, Message: "Failed while checking the broker kept on pve1."}, context.Background(), nodeaccess.NotRemoved},
+		{context.DeadlineExceeded, ended, nodeaccess.RemovalUnknown},
+		{context.DeadlineExceeded, context.Background(), nodeaccess.NotRemoved},
+		{nil, context.Background(), nodeaccess.NotRemoved},
 	} {
-		if got := removalWorked(c.err); got != c.want {
+		if got := removalOutcome(c.ctx, c.err); got != c.want {
 			t.Errorf("%v: %v", c.err, got)
 		}
 	}

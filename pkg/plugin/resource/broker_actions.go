@@ -72,9 +72,10 @@ var brokerRemoveKeptAction = sdkaction.Descriptor{
 const (
 	// checkKeptTimeout bounds the node's answer to a question; it is a few commands.
 	checkKeptTimeout = time.Minute
-	// removeKeptTimeout bounds a removal, which first waits for a broker of ours to stop.
-	removeKeptTimeout = 2 * time.Minute
 )
+
+// removeKeptTimeout bounds a removal, which first waits for a broker of ours to stop. A test shortens it.
+var removeKeptTimeout = 2 * time.Minute
 
 // brokerCancel ends the start of node's broker and answers the broker's state.
 func brokerCancel(connection, node string) (resourcev2.Value, error) {
@@ -97,7 +98,7 @@ func brokerKept(ctx context.Context, connection, node string) (resourcev2.Value,
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkKeptTimeout)
 	defer cancel()
-	if _, err := m.Brokers.CheckKept(ctx, node); err != nil {
+	if _, err := untilDone(ctx, func() (nodebroker.Kept, error) { return m.Brokers.CheckKept(ctx, node) }); err != nil {
 		if failure, ok := errors.AsType[*sshaccess.Error](err); ok {
 			return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node), "failure": failureValue(failure)})
 		}
@@ -117,12 +118,12 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 	ctx, cancel := context.WithTimeout(ctx, removeKeptTimeout)
 	defer cancel()
 	// Only a removal that worked keeps the node stopped; a failed one puts the state back as it was.
-	err := m.Remove(node, func() (bool, error) {
-		_, err := m.Brokers.RemoveKept(ctx, node, nodebroker.RemoveOwn)
-		return removalWorked(err), err
+	err := m.Remove(node, func() (nodeaccess.Outcome, error) {
+		_, err := untilDone(ctx, func() (nodebroker.Kept, error) { return m.Brokers.RemoveKept(ctx, node, nodebroker.RemoveOwn) })
+		return removalOutcome(ctx, err), err
 	})
-	if err != nil && m.Stopped(node) == nodeaccess.StopRemovedUnchecked {
-		// The copy is gone; only the check after it got no answer. What the node keeps is not known now.
+	if stopped := m.Stopped(node); err != nil && (stopped == nodeaccess.StopRemovedUnchecked || stopped == nodeaccess.StopRemovalUnknown) {
+		// The copy is gone, or it is not known; what the node keeps is not known now. The node stays stopped.
 		return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
 	}
 	if errors.Is(err, nodeaccess.ErrRemovalRunning) {
@@ -138,11 +139,43 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
 }
 
-// removalWorked says that an error of RemoveKept is of the check after the removal, which had worked: the library
-// words that check as "checking the broker kept on", and a removal that failed or found a problem words otherwise.
-func removalWorked(err error) bool {
-	failure, ok := errors.AsType[*sshaccess.Error](err)
-	return ok && failure.Class == nodebroker.ClassKept && strings.Contains(failure.Message, "checking the broker kept on")
+// untilDone returns fn's answer, or ctx's error when ctx ends first. The library's calls to a node that stops
+// answering can outlast their context, and a page action must not wait for them; the call ends by itself when its
+// connection does.
+func untilDone[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	type result struct {
+		value T
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		value, err := fn()
+		done <- result{value, err}
+	}()
+	select {
+	case r := <-done:
+		return r.value, r.err
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+}
+
+// removalOutcome says what an error of RemoveKept leaves known. An error of the check after the removal is a removal
+// that worked: the library words that check as "checking the broker kept on", and a removal that failed or found a
+// problem words otherwise. When the time ended, the library gives only the context's error, for the removal and for
+// the check alike, so it is not known if the copy was removed.
+func removalOutcome(ctx context.Context, err error) nodeaccess.Outcome {
+	if err == nil {
+		return nodeaccess.NotRemoved
+	}
+	if failure, ok := errors.AsType[*sshaccess.Error](err); ok && failure.Class == nodebroker.ClassKept && strings.Contains(failure.Message, "checking the broker kept on") {
+		return nodeaccess.Removed
+	}
+	if ctx.Err() != nil {
+		return nodeaccess.RemovalUnknown
+	}
+	return nodeaccess.NotRemoved
 }
 
 // brokerValue is the state of the node's broker, for the pages. It starts nothing and asks the node nothing.
@@ -178,7 +211,7 @@ func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopRe
 		}
 	}
 	kept := keptValue(status.Kept)
-	if stopped == nodeaccess.StopRemovedUnchecked {
+	if stopped == nodeaccess.StopRemovedUnchecked || stopped == nodeaccess.StopRemovalUnknown {
 		// The removal worked and the check after it got no answer: what the node keeps is not known.
 		kept = map[string]any{"state": string(nodebroker.KeptUnknown)}
 	}

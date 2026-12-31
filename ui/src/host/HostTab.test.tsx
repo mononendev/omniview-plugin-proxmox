@@ -229,4 +229,12 @@ describe('the Host tab while the broker starts', () => {
     await act(async () => announceBrokerChange({ connection: 'east', node: 'pve2' }));
     expect(calls()).toEqual(['host-processes']);
   });
+
+  it('says that it is not known if the copy was removed, and keeps the broker stopped', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ available: false, broker: { state: 'idle', canceled: true, stopped: 'removal_unknown', kept: { state: 'unknown' } } }));
+    render(<HostTab entry={node} />);
+    await settle();
+    expect(screen.getByText(/It is not known if the copy was removed from the node/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
 });

@@ -360,7 +360,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 			t.Fatal(err)
 		}
 		failure := errors.New("node unreachable")
-		if err := s.remove("pve1", func() (bool, error) { return false, failure }); err != failure {
+		if err := s.remove("pve1", func() (Outcome, error) { return NotRemoved, failure }); err != failure {
 			t.Fatal(err)
 		}
 		if s.stopped("pve1") != "" {
@@ -371,7 +371,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 		}
 		// A node that a person had stopped stays stopped, for the reason it had.
 		s.cancel("pve1")
-		if err := s.remove("pve1", func() (bool, error) { return false, failure }); err != failure {
+		if err := s.remove("pve1", func() (Outcome, error) { return NotRemoved, failure }); err != failure {
 			t.Fatal(err)
 		}
 		if s.stopped("pve1") != StopCanceled {
@@ -381,7 +381,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 
 		release := make(chan struct{})
 		removed := make(chan error, 1)
-		go func() { removed <- s.remove("pve1", func() (bool, error) { <-release; return true, nil }) }()
+		go func() { removed <- s.remove("pve1", func() (Outcome, error) { <-release; return Removed, nil }) }()
 		synctest.Wait()
 		if s.stopped("pve1") != StopRemoving {
 			t.Fatalf("during the removal: %q", s.stopped("pve1"))
@@ -405,7 +405,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 		if s.stopped("pve1") != "" {
 			t.Fatalf("Retry after the removal left %q", s.stopped("pve1"))
 		}
-		if err := s.remove("pve1", func() (bool, error) { return true, nil }); err != nil {
+		if err := s.remove("pve1", func() (Outcome, error) { return Removed, nil }); err != nil {
 			t.Fatal(err)
 		}
 		if s.stopped("pve1") != StopRemoved {
@@ -475,10 +475,10 @@ func TestASecondRemovalIsRefusedWhileOneRuns(t *testing.T) {
 		s := newStarter(node, life, StartWait, ViewGrace)
 		release := make(chan struct{})
 		first := make(chan error, 1)
-		go func() { first <- s.remove("pve1", func() (bool, error) { <-release; return true, nil }) }()
+		go func() { first <- s.remove("pve1", func() (Outcome, error) { <-release; return Removed, nil }) }()
 		synctest.Wait()
 		ran := false
-		if err := s.remove("pve1", func() (bool, error) { ran = true; return true, nil }); !errors.Is(err, ErrRemovalRunning) || ran {
+		if err := s.remove("pve1", func() (Outcome, error) { ran = true; return Removed, nil }); !errors.Is(err, ErrRemovalRunning) || ran {
 			t.Fatalf("second removal: %v, ran=%v", err, ran)
 		}
 		if s.stopped("pve1") != StopRemoving {
@@ -530,7 +530,7 @@ func TestARemovalThatWorkedButWasNotCheckedKeepsTheNodeStopped(t *testing.T) {
 			t.Fatal(err)
 		}
 		noAnswer := errors.New("no answer to the check")
-		if err := s.remove("pve1", func() (bool, error) { return true, noAnswer }); err != noAnswer {
+		if err := s.remove("pve1", func() (Outcome, error) { return Removed, noAnswer }); err != noAnswer {
 			t.Fatalf("%v", err)
 		}
 		if s.stopped("pve1") != StopRemovedUnchecked {

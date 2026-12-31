@@ -44,6 +44,22 @@ const (
 	// StopRemovedUnchecked: the removal worked, but the check after it got no answer, so what the node keeps is not
 	// known until the next check.
 	StopRemovedUnchecked StopReason = "removed_unchecked"
+	// StopRemovalUnknown: the removal ran out of time, and it is not known if the copy was removed.
+	StopRemovalUnknown StopReason = "removal_unknown"
+	// StopStopped: stopped at the person's request, after a removal whose outcome a later check did not settle.
+	StopStopped StopReason = "stopped"
+)
+
+// Outcome is what a removal knows of itself when it ends with an error.
+type Outcome int
+
+const (
+	// NotRemoved: the removal failed, and nothing changed.
+	NotRemoved Outcome = iota
+	// Removed: the removal itself worked; the error is of the check after it.
+	Removed
+	// RemovalUnknown: the time ran out, and it is not known if the copy was removed.
+	RemovalUnknown
 )
 
 // ErrRemovalRunning is the answer to a removal that is asked while another one runs on the node.
@@ -195,10 +211,10 @@ func (s *starter) cancel(node string) {
 }
 
 // remove runs removal, which deletes the broker from node, with the node stopped: a start would upload it again at
-// once. removal says whether the removal itself worked, also when its error is of the check after it. A removal that
-// worked keeps the node stopped, as removed, or as removed with an unknown state when the check failed; one that
-// failed puts the state back as it was before. A second removal while one runs is refused with ErrRemovalRunning. A retry during the removal waits for its end.
-func (s *starter) remove(node string, removal func() (worked bool, err error)) error {
+// once. removal says what is known when it fails: that the removal itself worked and only the check after it failed,
+// or that the time ran out. A removal that worked keeps the node stopped, as removed, or as removed with an unknown
+// state when the check failed, and one of unknown outcome keeps it stopped too; one that failed puts the state back as it was before. A second removal while one runs is refused with ErrRemovalRunning. A retry during the removal waits for its end.
+func (s *starter) remove(node string, removal func() (Outcome, error)) error {
 	s.mu.Lock()
 	h := s.nodes[node]
 	if h == nil {
@@ -218,7 +234,7 @@ func (s *starter) remove(node string, removal func() (worked bool, err error)) e
 	h.cancel()
 	s.mu.Unlock()
 
-	worked, err := removal()
+	outcome, err := removal()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -227,8 +243,10 @@ func (s *starter) remove(node string, removal func() (worked bool, err error)) e
 	switch {
 	case err == nil:
 		h.stopped, h.reason = true, StopRemoved
-	case worked:
+	case outcome == Removed:
 		h.stopped, h.reason = true, StopRemovedUnchecked
+	case outcome == RemovalUnknown:
+		h.stopped, h.reason = true, StopRemovalUnknown
 	case was:
 		h.reason = wasReason
 	default:
@@ -263,8 +281,14 @@ func (s *starter) retry(node string) {
 func (s *starter) checked(node string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if h := s.nodes[node]; h != nil && h.reason == StopRemovedUnchecked {
+	h := s.nodes[node]
+	switch {
+	case h == nil:
+	case h.reason == StopRemovedUnchecked:
 		h.reason = StopRemoved
+	case h.reason == StopRemovalUnknown:
+		// The check shows what the node keeps, but not whether this installation's reference was taken.
+		h.reason = StopStopped
 	}
 }
 

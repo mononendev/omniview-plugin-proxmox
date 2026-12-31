@@ -20,6 +20,9 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
+// Source is the broker that the plugin embeds; tests replace it with a stand-in that has no program to run.
+var Source = broker.Source
+
 // Access is the SSH of one started connection.
 type Access struct {
 	*sshaccess.Manager
@@ -77,7 +80,7 @@ func New(cluster string, section *sshsection.Section, api StatusSource) (*Access
 	}
 	brokerLog := logging.Default().Named("proxmox.broker").With(logging.String("cluster_id", cluster))
 	brokers := nodebroker.New(&nodebroker.Config{
-		SSH: m, Section: section, Source: broker.Source, Log: slog.New(&logHandler{log: brokerLog}),
+		SSH: m, Section: section, Source: Source, Log: slog.New(&logHandler{log: brokerLog}),
 		Owner: "omniview-proxmox", Cluster: cluster, Texts: brokerTexts, Grants: brokerGrants,
 	})
 	life, cancel := context.WithCancel(context.Background())
@@ -102,9 +105,10 @@ func (a *Access) AcquireBroker(ctx context.Context, node string) (*nodebroker.Le
 // Cancel ends the start of node's broker at once, and nothing starts it again before Retry. Only a person asks it.
 func (a *Access) Cancel(node string) { a.starts.cancel(node) }
 
-// Remove runs removal, which deletes the broker from node, with the node stopped. worked says that the removal itself
-// worked, also when its error is of the check after it. Only a removal that worked keeps the node stopped, until Retry.
-func (a *Access) Remove(node string, removal func() (worked bool, err error)) error {
+// Remove runs removal, which deletes the broker from node, with the node stopped. The outcome of a failed one says what
+// is known: the removal itself worked and only the check after it failed, or the time ran out. Only a removal that
+// worked, or whose outcome is not known, keeps the node stopped, until Retry.
+func (a *Access) Remove(node string, removal func() (Outcome, error)) error {
 	return a.starts.remove(node, removal)
 }
 

@@ -62,7 +62,9 @@ export function KeptSection({ target, node }: { readonly target: KeptTarget; rea
       setRead({ state: 'ready', broker });
       setMessage({
         tone: 'success',
-        text: broker.stopped === 'removed_unchecked'
+        text: broker.stopped === 'removal_unknown'
+          ? 'It is not known if the copy was removed from the node: the node did not answer in time. Ask the node again. The broker stays stopped on this node until you press Try again on a page that needs it.'
+          : broker.stopped === 'removed_unchecked'
           ? 'Removed from the node. The check afterwards got no answer, so what the node keeps is not known; ask the node again. The broker stays stopped on this node until you press Try again on a page that needs it.'
           : broker.usedByOthers
           ? `${USED_BY_OTHERS} The broker stays stopped on this node until you press Try again on a page that needs it.`

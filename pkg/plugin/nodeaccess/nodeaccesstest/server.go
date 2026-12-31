@@ -46,7 +46,38 @@ type Server struct {
 	commands []string
 	sizes    []string
 	closed   bool
+	fate     func(command string) Fate
 	wg       sync.WaitGroup
+}
+
+// Fate is what a command that runs on the node comes to.
+type Fate int
+
+const (
+	// FateRun runs the command with /bin/sh.
+	FateRun Fate = iota
+	// FateFail answers with exit status 1 and no output, without running it.
+	FateFail
+	// FateHang never answers, until the connection ends.
+	FateHang
+)
+
+// OnCommand decides, for each later exec request of a connection that RunCommands made, whether it runs, fails or
+// hangs. It is read at each request, so a test can arm it after the connection is open.
+func (s *Server) OnCommand(fate func(command string) Fate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fate = fate
+}
+
+func (s *Server) fateOf(command string) Fate {
+	s.mu.Lock()
+	fate := s.fate
+	s.mu.Unlock()
+	if fate == nil {
+		return FateRun
+	}
+	return fate(command)
 }
 
 // Start runs a server with a fresh ed25519 host key that accepts the public
@@ -338,6 +369,15 @@ func (s *Server) runSession(conn ssh.Conn, channel ssh.Channel, requests <-chan 
 	case command = <-started:
 	case <-time.After(10 * time.Second):
 		return
+	}
+	switch s.fateOf(command) {
+	case FateFail:
+		exit(channel, 1)
+		return
+	case FateHang:
+		<-waitConn(conn)
+		return
+	case FateRun:
 	}
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = channel, channel, channel.Stderr()

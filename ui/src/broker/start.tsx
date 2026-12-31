@@ -50,7 +50,11 @@ export function Starting({ entry, broker, onCanceled, silentSeconds }: { readonl
 /** A person canceled the start, or removed the broker: nothing starts it again until they ask. */
 export function Canceled({ entry, broker, onRetried }: { readonly entry: Entry; readonly broker: BrokerView; readonly onRetried: () => void }) {
   const why =
-    broker.stopped === 'removed_unchecked'
+    broker.stopped === 'removal_unknown'
+      ? 'It is not known if the copy was removed from the node: the node did not answer in time. Nothing starts the broker again until you ask. Ask the node again to see what it keeps.'
+      : broker.stopped === 'stopped'
+        ? 'The broker is stopped at your request. Nothing starts it again until you ask.'
+        : broker.stopped === 'removed_unchecked'
       ? 'You removed it from the node, but the check afterwards got no answer, so what the node keeps is not known. Nothing starts it again until you ask.'
       : broker.stopped === 'removed' && broker.usedByOthers
       ? `${USED_BY_OTHERS} Nothing starts the broker again until you ask.`
