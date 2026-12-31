@@ -360,7 +360,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 			t.Fatal(err)
 		}
 		failure := errors.New("node unreachable")
-		if err := s.remove("pve1", func() error { return failure }); err != failure {
+		if err := s.remove("pve1", func() (bool, error) { return false, failure }); err != failure {
 			t.Fatal(err)
 		}
 		if s.stopped("pve1") != "" {
@@ -371,7 +371,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 		}
 		// A node that a person had stopped stays stopped, for the reason it had.
 		s.cancel("pve1")
-		if err := s.remove("pve1", func() error { return failure }); err != failure {
+		if err := s.remove("pve1", func() (bool, error) { return false, failure }); err != failure {
 			t.Fatal(err)
 		}
 		if s.stopped("pve1") != StopCanceled {
@@ -381,7 +381,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 
 		release := make(chan struct{})
 		removed := make(chan error, 1)
-		go func() { removed <- s.remove("pve1", func() error { <-release; return nil }) }()
+		go func() { removed <- s.remove("pve1", func() (bool, error) { <-release; return true, nil }) }()
 		synctest.Wait()
 		if s.stopped("pve1") != StopRemoving {
 			t.Fatalf("during the removal: %q", s.stopped("pve1"))
@@ -405,7 +405,7 @@ func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
 		if s.stopped("pve1") != "" {
 			t.Fatalf("Retry after the removal left %q", s.stopped("pve1"))
 		}
-		if err := s.remove("pve1", func() error { return nil }); err != nil {
+		if err := s.remove("pve1", func() (bool, error) { return true, nil }); err != nil {
 			t.Fatal(err)
 		}
 		if s.stopped("pve1") != StopRemoved {
@@ -475,10 +475,10 @@ func TestASecondRemovalIsRefusedWhileOneRuns(t *testing.T) {
 		s := newStarter(node, life, StartWait, ViewGrace)
 		release := make(chan struct{})
 		first := make(chan error, 1)
-		go func() { first <- s.remove("pve1", func() error { <-release; return nil }) }()
+		go func() { first <- s.remove("pve1", func() (bool, error) { <-release; return true, nil }) }()
 		synctest.Wait()
 		ran := false
-		if err := s.remove("pve1", func() error { ran = true; return nil }); !errors.Is(err, ErrRemovalRunning) || ran {
+		if err := s.remove("pve1", func() (bool, error) { ran = true; return true, nil }); !errors.Is(err, ErrRemovalRunning) || ran {
 			t.Fatalf("second removal: %v, ran=%v", err, ran)
 		}
 		if s.stopped("pve1") != StopRemoving {
@@ -514,6 +514,61 @@ func TestACancelNeverStopsARunningBroker(t *testing.T) {
 		}
 		if err := ask(s); err != nil {
 			t.Fatalf("a page after the cancel: %v", err)
+		}
+	})
+}
+
+// A removal that worked but whose check afterwards failed keeps the node stopped, with the state not known, until a
+// check answers. It is not a failed removal: the next view must not upload the broker again.
+func TestARemovalThatWorkedButWasNotCheckedKeepsTheNodeStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(time.Second)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) && err != nil {
+			t.Fatal(err)
+		}
+		noAnswer := errors.New("no answer to the check")
+		if err := s.remove("pve1", func() (bool, error) { return true, noAnswer }); err != noAnswer {
+			t.Fatalf("%v", err)
+		}
+		if s.stopped("pve1") != StopRemovedUnchecked {
+			t.Fatalf("%q", s.stopped("pve1"))
+		}
+		if err := ask(s); !errors.Is(err, ErrCanceled) {
+			t.Fatalf("a page after it got %v", err)
+		}
+		s.checked("pve1")
+		if s.stopped("pve1") != StopRemoved {
+			t.Fatalf("after a check: %q", s.stopped("pve1"))
+		}
+	})
+}
+
+// The age of an upload counts from the first page that saw it, and starts again after a pause.
+func TestTheAgeOfAnUploadCountsFromTheFirstPageThatSawIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(10 * time.Minute)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		if age := s.uploadAge("pve1", true); age != 0 {
+			t.Fatalf("first sight: %v", age)
+		}
+		time.Sleep(12 * time.Second)
+		if age := s.uploadAge("pve1", true); age != 12*time.Second {
+			t.Fatalf("after 12 s: %v", age)
+		}
+		if age := s.uploadAge("pve1", false); age != 0 {
+			t.Fatalf("not uploading: %v", age)
+		}
+		time.Sleep(5 * time.Second)
+		if age := s.uploadAge("pve1", true); age != 0 {
+			t.Fatalf("a new upload: %v", age)
 		}
 	})
 }

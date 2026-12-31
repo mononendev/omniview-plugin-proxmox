@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RESOURCE_KEYS } from '../constants';
+import { announceBrokerChange } from '../broker/events';
 import { entryOf } from '../kinds/testing';
 
 import { HostTab, START_POLL_MS } from './HostTab';
@@ -156,7 +157,7 @@ describe('the Host tab while the broker starts', () => {
     await settle();
     expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
     await act(async () => {
-      window.dispatchEvent(new Event('omniview-proxmox-broker-changed'));
+      announceBrokerChange({ connection: 'east', node: 'pve1' });
     });
     await settle();
     expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
@@ -170,5 +171,62 @@ describe('the Host tab while the broker starts', () => {
     expect(screen.getByText(/This plugin no longer uses the copy on the node\. It stays, because another program or computer uses it\./)).toBeInTheDocument();
     expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
     expect(screen.queryByText(/You removed it/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the last known state of an upload when a question gets no answer, says for how long, and goes on when the link is back', async () => {
+    vi.useFakeTimers();
+    let broken = false;
+    vi.mocked(runtime.callAction).mockImplementation(async () => {
+      if (broken) throw new Error('The operation exceeded its deadline.');
+      return answer({ available: false, broker: { state: 'starting', phase: 'uploading', bytesSent: 2_200_000, bytesTotal: 6_400_000 } });
+    });
+    render(<HostTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    broken = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(START_POLL_MS * 11);
+    });
+    expect(screen.getAllByText(/Uploading the broker: 2\.2 of 6\.4 MB; no answer from the node for \d+ s/).length).toBeGreaterThan(0);
+    expect(screen.queryByText('The operation exceeded its deadline.')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    broken = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(START_POLL_MS * 2);
+    });
+    expect(screen.queryByText(/no answer from the node/)).not.toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it('asks again when the time comes that the backend promised to try again, so that the promise is true', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-31T09:00:00Z'));
+    vi.mocked(runtime.callAction)
+      .mockResolvedValueOnce(answer({ available: false, broker: { state: 'failed', retryAt: '2026-12-31T09:00:30Z' }, failure: { title: 'Connection lost', message: 'The connection to pve1 was lost.', suggestion: 'Try again.' } }))
+      .mockResolvedValue(answer({ available: true, shown: 1, matched: 1, processes: [{ id: '1:2', pid: 1, name: 'systemd', user: '0' }] }));
+    render(<HostTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls()).toEqual(['host-processes']);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_000);
+    });
+    expect(calls()).toEqual(['host-processes']);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(calls()).toEqual(['host-processes', 'host-processes']);
+    expect(screen.getByText('systemd')).toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it('ignores the removal of another node', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ available: true, shown: 0, matched: 0, processes: [] }));
+    render(<HostTab entry={node} />);
+    await settle();
+    await act(async () => announceBrokerChange({ connection: 'east', node: 'pve2' }));
+    expect(calls()).toEqual(['host-processes']);
   });
 });

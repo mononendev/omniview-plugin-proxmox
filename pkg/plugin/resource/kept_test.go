@@ -286,3 +286,36 @@ func TestAGuestCancelWithoutAnyNodeFailsWithTheAPIsError(t *testing.T) {
 		t.Fatalf("node %q, %v", node, err)
 	}
 }
+
+// While the API fails, a guest page that waits for its node's start still gets the state of the start, with its
+// progress. Any other failure of the API stays the failure: a guest the API never named, or a node that does not start.
+func TestAGuestPageGetsTheStartWhileTheAPIFails(t *testing.T) {
+	node := newBrokerNode(t)
+	p := node.cluster(t, "{enabled: true}")
+	c := sdkClient(t, p)
+	request := resourcev2.ActionRequest{Route: resourcev2.AccessRoute{Connection: "lab"}, Reference: ref(typeVM, "qemu/100")}
+	lastNodes.Store("lab/qemu/100", "pve1")
+	if _, ok := startingWithoutAPI(request); ok {
+		t.Fatal("answered before any start")
+	}
+	if answer := callOverSDK(t, c, ref(typeNode, "node/pve1"), actionLive); answer["broker"].(map[string]any)["state"] != "starting" {
+		t.Skipf("the local upload was quicker than the test: %v", answer["broker"])
+	}
+	value, ok := startingWithoutAPI(request)
+	if !ok {
+		t.Fatal("no answer while the node's broker starts")
+	}
+	native, err := resourcev2.NativeFromValue(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := native.(map[string]any)
+	if answer["available"] != false || answer["broker"].(map[string]any)["state"] != "starting" {
+		t.Fatalf("%v", answer)
+	}
+	other := request
+	other.Reference = ref(typeVM, "qemu/999")
+	if _, ok := startingWithoutAPI(other); ok {
+		t.Fatal("answered for a guest the API never named")
+	}
+}

@@ -213,6 +213,9 @@ func (k *kind) guestHostView(ctx context.Context, client *proxmox.Client, reques
 	}
 	g, vmid, err := k.guestOnNode(ctx, client, request)
 	if err != nil {
+		if value, ok := startingWithoutAPI(request); ok {
+			return value, nil
+		}
 		return resourcev2.Value{}, err
 	}
 	guest := hostview.Guest{Type: k.guestType, VMID: vmid}

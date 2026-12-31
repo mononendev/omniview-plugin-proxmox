@@ -12,7 +12,7 @@ import { keptWords, startingWords, USED_BY_OTHERS, uploadShare, type BrokerView 
  * A start of the broker that takes a while: over a slow link its upload alone is minutes. The page keeps asking while the plugin holds the start, shows what arrived on the node, and lets a person cancel it; leaving
  * the page for a moment does not lose the upload.
  */
-export function Starting({ entry, broker, onCanceled }: { readonly entry: Entry; readonly broker: BrokerView; readonly onCanceled: () => void }) {
+export function Starting({ entry, broker, onCanceled, silentSeconds }: { readonly entry: Entry; readonly broker: BrokerView; readonly onCanceled: () => void; readonly silentSeconds?: number | undefined }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   // A guest's page names its node, so that the cancel needs no answer of the API.
@@ -29,7 +29,8 @@ export function Starting({ entry, broker, onCanceled }: { readonly entry: Entry;
       setBusy(false);
     }
   };
-  const words = startingWords(broker);
+  // A question of the page that got no answer is no result: the last known state stays, and says how long the node has been silent.
+  const words = startingWords(broker) + (silentSeconds === undefined ? '' : `; no answer from the node for ${silentSeconds} s`);
   return (
     <Stack gap={8}>
       <Notice tone="info" live="status" title="The broker is starting on the node">
@@ -49,7 +50,9 @@ export function Starting({ entry, broker, onCanceled }: { readonly entry: Entry;
 /** A person canceled the start, or removed the broker: nothing starts it again until they ask. */
 export function Canceled({ entry, broker, onRetried }: { readonly entry: Entry; readonly broker: BrokerView; readonly onRetried: () => void }) {
   const why =
-    broker.stopped === 'removed' && broker.usedByOthers
+    broker.stopped === 'removed_unchecked'
+      ? 'You removed it from the node, but the check afterwards got no answer, so what the node keeps is not known. Nothing starts it again until you ask.'
+      : broker.stopped === 'removed' && broker.usedByOthers
       ? `${USED_BY_OTHERS} Nothing starts the broker again until you ask.`
       : broker.stopped === 'removed'
         ? 'You removed it from the node. Nothing starts it again until you ask.'

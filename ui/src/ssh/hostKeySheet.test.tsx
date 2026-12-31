@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RESOURCE_KEYS } from '../constants';
+import { announceBrokerChange } from '../broker/events';
 import { entryOf } from '../kinds/testing';
 
 import { HostKeySheet } from './hostKeySheet';
@@ -165,7 +166,7 @@ describe('the SSH host key dialog', () => {
     render(<HostKeySheet entry={node} onClose={vi.fn()} />);
     expect(await screen.findByText('Running')).toBeInTheDocument();
     await act(async () => {
-      window.dispatchEvent(new Event('omniview-proxmox-broker-changed'));
+      announceBrokerChange({ connection: 'east', node: 'pve1' });
     });
     expect(await screen.findByText('Not running; starts when a view needs it')).toBeInTheDocument();
   });

@@ -103,6 +103,7 @@ func brokerKept(ctx context.Context, connection, node string) (resourcev2.Value,
 		}
 		return resourcev2.Value{}, err
 	}
+	m.Checked(node)
 	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
 }
 
@@ -116,10 +117,14 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 	ctx, cancel := context.WithTimeout(ctx, removeKeptTimeout)
 	defer cancel()
 	// Only a removal that worked keeps the node stopped; a failed one puts the state back as it was.
-	err := m.Remove(node, func() error {
+	err := m.Remove(node, func() (bool, error) {
 		_, err := m.Brokers.RemoveKept(ctx, node, nodebroker.RemoveOwn)
-		return err
+		return removalWorked(err), err
 	})
+	if err != nil && m.Stopped(node) == nodeaccess.StopRemovedUnchecked {
+		// The copy is gone; only the check after it got no answer. What the node keeps is not known now.
+		return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
+	}
 	if errors.Is(err, nodeaccess.ErrRemovalRunning) {
 		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONFLICT", Title: "Removal running", Err: err,
 			Message: "A removal is already running on this node."}
@@ -131,6 +136,13 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 		return resourcev2.Value{}, operationError(err)
 	}
 	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
+}
+
+// removalWorked says that an error of RemoveKept is of the check after the removal, which had worked: the library
+// words that check as "checking the broker kept on", and a removal that failed or found a problem words otherwise.
+func removalWorked(err error) bool {
+	failure, ok := errors.AsType[*sshaccess.Error](err)
+	return ok && failure.Class == nodebroker.ClassKept && strings.Contains(failure.Message, "checking the broker kept on")
 }
 
 // brokerValue is the state of the node's broker, for the pages. It starts nothing and asks the node nothing.
@@ -166,6 +178,10 @@ func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopRe
 		}
 	}
 	kept := keptValue(status.Kept)
+	if stopped == nodeaccess.StopRemovedUnchecked {
+		// The removal worked and the check after it got no answer: what the node keeps is not known.
+		kept = map[string]any{"state": string(nodebroker.KeptUnknown)}
+	}
 	if stopped == nodeaccess.StopRemoved {
 		// What the last start said about keeping is no longer true.
 		delete(kept, "notKeptBecause")

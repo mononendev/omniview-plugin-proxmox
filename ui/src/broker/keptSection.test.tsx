@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESOURCE_KEYS } from '../constants';
 import { entryOf } from '../kinds/testing';
 
+import { announceBrokerChange } from './events';
 import { KeptSection } from './keptSection';
 
 vi.mock('@omniviewdev/runtime/ui/v2', async (load) => ({ ...(await load<typeof runtime>()), callAction: vi.fn(), runAction: vi.fn() }));
@@ -20,10 +21,13 @@ beforeEach(() => {
   vi.mocked(runtime.callAction).mockReset();
   vi.mocked(runtime.runAction).mockReset();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const open = async () => {
-  render(<KeptSection target={target} />);
+  render(<KeptSection target={target} node="pve1" />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -110,9 +114,44 @@ describe('the broker kept on the node', () => {
       window.addEventListener('omniview-proxmox-broker-changed', heard);
       return () => window.removeEventListener('omniview-proxmox-broker-changed', heard);
     })();
+    const detail = () => (heard.mock.calls[0]![0] as CustomEvent).detail as unknown;
     vi.mocked(runtime.runAction).mockResolvedValue({ status: 'ok', value: answer({ broker: { state: 'idle', canceled: true, stopped: 'removed', kept: { state: 'none' } } }) });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
     stop();
     expect(heard).toHaveBeenCalledTimes(1);
+    expect(detail()).toEqual({ connection: 'east', node: 'pve1' });
+  });
+
+  it('says that the state is not known when the removal worked and the check after it got no answer', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: true, kept: KEPT } }));
+    await open();
+    vi.mocked(runtime.runAction).mockResolvedValue({ status: 'ok', value: answer({ broker: { state: 'idle', canceled: true, stopped: 'removed_unchecked', kept: { state: 'unknown' } } }) });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
+    expect(screen.getByText(/The check afterwards got no answer, so what the node keeps is not known/)).toBeInTheDocument();
+    expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+  });
+
+  it('asks again in a second open dialog of the same node when the first removed the copy, and ignores another node', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: true, kept: KEPT } }));
+    await open();
+    expect(asked()).toEqual(['broker-kept']);
+    await act(async () => announceBrokerChange({ connection: 'east', node: 'pve2' }));
+    await act(async () => announceBrokerChange({ connection: 'west', node: 'pve1' }));
+    expect(asked()).toEqual(['broker-kept']);
+    await act(async () => announceBrokerChange({ connection: 'east', node: 'pve1' }));
+    expect(asked()).toEqual(['broker-kept', 'broker-kept']);
+  });
+
+  it('does not ask while the page is hidden, and asks when it is shown again', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: true, kept: KEPT } }));
+    await open();
+    let visible: DocumentVisibilityState = 'hidden';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible);
+    await act(async () => announceBrokerChange({ connection: 'east', node: 'pve1' }));
+    expect(asked()).toEqual(['broker-kept']);
+    visible = 'visible';
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(asked()).toEqual(['broker-kept', 'broker-kept']);
   });
 });

@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -139,5 +140,44 @@ func TestARemovalThatLeavesTheCopyIsSaidSo(t *testing.T) {
 	}
 	if _, there := brokerFields(stays, true, nodeaccess.StopCanceled, 0)["usedByOthers"]; there {
 		t.Fatal("said after a cancel")
+	}
+}
+
+// An error of the check after a removal is a removal that worked; every other error of RemoveKept is not.
+func TestOnlyTheCheckAfterARemovalMayFailForItToCount(t *testing.T) {
+	kept := func(message string) error {
+		return &sshaccess.Error{Class: nodebroker.ClassKept, Message: message}
+	}
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{kept("Failed while checking the broker kept on pve1. Check the node."), true},
+		{kept("Failed while removing the broker kept on pve1."), false},
+		{kept("The directory that the broker is kept in is not private to the SSH account. Nothing was removed."), false},
+		{&sshaccess.Error{Class: sshaccess.ClassNetwork, Message: "Failed while checking the broker kept on pve1."}, false},
+		{context.DeadlineExceeded, false},
+		{nil, false},
+	} {
+		if got := removalWorked(c.err); got != c.want {
+			t.Errorf("%v: %v", c.err, got)
+		}
+	}
+}
+
+// After a removal whose check got no answer, the pages are told that the state is not known, never what was kept
+// before.
+func TestARemovalThatWasNotCheckedShowsNoKeptState(t *testing.T) {
+	stale := nodebroker.Status{State: nodebroker.Idle, Kept: nodebroker.Kept{State: nodebroker.KeptKept, Version: "v0.4.0", Size: 1}}
+	out := brokerFields(stale, true, nodeaccess.StopRemovedUnchecked, 0)
+	if out["kept"].(map[string]any)["state"] != "unknown" || out["stopped"] != "removed_unchecked" {
+		t.Fatalf("%v", out)
+	}
+	if _, there := out["usedByOthers"]; there {
+		t.Fatal("said that others use the copy without knowing")
+	}
+	foreign := nodebroker.Status{State: nodebroker.Idle, Kept: nodebroker.Kept{State: nodebroker.KeptForeignVersion}}
+	if brokerFields(foreign, true, nodeaccess.StopRemoved, 0)["usedByOthers"] != true {
+		t.Fatal("another version that stays is used by others")
 	}
 }

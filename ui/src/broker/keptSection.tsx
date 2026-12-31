@@ -1,11 +1,11 @@
 import { Button, Notice, Stack, Text } from '@omniviewdev/kit';
 import { callAction, jsonToValue, parseAppError, runAction, valueToJSON } from '@omniviewdev/runtime/ui/v2';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { PLUGIN_ID } from '../constants';
 import type { Entry } from '../data/entries';
 
-import { announceBrokerChange } from './events';
+import { announceBrokerChange, useBrokerChanged } from './events';
 import { brokerOf, keptWords, removable, USED_BY_OTHERS, type BrokerView } from './state';
 
 export type KeptTarget = { readonly route: Entry['record']['route']; readonly reference: Entry['record']['record']['reference'] };
@@ -22,12 +22,21 @@ const failureText = (answer: unknown): string | undefined => {
  * What the node keeps of the broker, in the broker section of the node's page. The node is asked once when a person opens the section, and again when they ask; never by a timer. A copy that lies on the node can be
  * removed by the person, also when `keep_broker` is off and the copy is left from an earlier time. The removal asks for the person's confirmation, and no agent is offered it.
  */
-export function KeptSection({ target }: { readonly target: KeptTarget }) {
+export function KeptSection({ target, node }: { readonly target: KeptTarget; readonly node: string }) {
   const [read, setRead] = useState<Read>({ state: 'loading' });
   const [round, setRound] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ readonly tone: 'error' | 'success'; readonly text: string } | undefined>(undefined);
 
+  // A second open dialog of the node asks again when the first removed the copy.
+  const announcing = useRef(false);
+  useBrokerChanged(
+    target.route.connection,
+    node,
+    useCallback(() => {
+      if (!announcing.current) setRound((n) => n + 1);
+    }, []),
+  );
   useEffect(() => {
     const abort = new AbortController();
     callAction({ pluginID: PLUGIN_ID, request: { route: target.route, action: 'broker-kept', input: jsonToValue({}), reference: target.reference }, signal: abort.signal })
@@ -53,11 +62,16 @@ export function KeptSection({ target }: { readonly target: KeptTarget }) {
       setRead({ state: 'ready', broker });
       setMessage({
         tone: 'success',
-        text: broker.usedByOthers
+        text: broker.stopped === 'removed_unchecked'
+          ? 'Removed from the node. The check afterwards got no answer, so what the node keeps is not known; ask the node again. The broker stays stopped on this node until you press Try again on a page that needs it.'
+          : broker.usedByOthers
           ? `${USED_BY_OTHERS} The broker stays stopped on this node until you press Try again on a page that needs it.`
           : `${keptWords(broker.kept) ?? 'Removed from the node.'}. You removed it: the broker stays stopped on this node until you press Try again on a page that needs it.`,
       });
-      announceBrokerChange();
+      // The dialog that removed it has the answer of the removal; the others ask again.
+      announcing.current = true;
+      announceBrokerChange({ connection: target.route.connection, node });
+      announcing.current = false;
     } else if (outcome.status === 'error') {
       setMessage({ tone: 'error', text: outcome.message });
     }

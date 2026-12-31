@@ -1,6 +1,6 @@
 import { Button, DataTable, Notice, SearchField, SectionCard, SegmentedControl, Stack, StatStrip, TextInput, type DataTableColumn } from '@omniviewdev/kit';
 import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewdev/runtime/ui/v2';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { retryWords, TryAgain } from '../broker/retry';
 import { useBrokerChanged } from '../broker/events';
@@ -64,8 +64,8 @@ export function filterInput(action: string, filters: Filters): Record<string, st
   return input;
 }
 
-type Read = { readonly answer?: unknown; readonly error?: string | undefined; readonly busy: boolean };
-type Done = { readonly key: string; readonly round: number; readonly answer?: unknown; readonly error?: string | undefined };
+type Read = { readonly answer?: unknown; readonly error?: string | undefined; readonly busy: boolean; readonly silentSeconds?: number | undefined };
+type Done = { readonly key: string; readonly round: number; readonly answer?: unknown; readonly error?: string | undefined; readonly silentSince?: number | undefined; readonly silentSeconds?: number | undefined };
 
 /**
  * Reads one view once when it opens and again on Refresh; nothing is watched. An answer belongs to the view and filters it was read for: another view or other filters show "Reading…", never the
@@ -79,28 +79,61 @@ function useHostRead(entry: Entry, action: string, input: Record<string, string 
   const route = entry.record.route;
   const reference = entry.record.record.reference;
   const key = JSON.stringify([action, input]);
+  const last = useRef<Done | undefined>(undefined);
   useEffect(() => {
     const abort = new AbortController();
     let timer: number | undefined;
+    let waitShown: (() => void) | undefined;
+    const later = (ms: number) => {
+      timer = window.setTimeout(() => {
+        // A page that is hidden asks again when it is shown.
+        if (document.visibilityState === 'visible') return setTick((n) => n + 1);
+        waitShown = () => {
+          if (document.visibilityState !== 'visible') return;
+          document.removeEventListener('visibilitychange', waitShown!);
+          setTick((n) => n + 1);
+        };
+        document.addEventListener('visibilitychange', waitShown);
+      }, ms);
+    };
+    const finish = (next: Done) => {
+      last.current = next;
+      setDone(next);
+    };
     callAction({ pluginID: PLUGIN_ID, request: { route, action, input: jsonToValue(input), reference }, signal: abort.signal })
       .then((value) => {
         if (abort.signal.aborted) return;
         const answer = valueToJSON(value);
-        setDone({ key, round, answer });
-        if (unavailableOf(answer)?.broker.state === 'starting') timer = window.setTimeout(() => setTick((n) => n + 1), START_POLL_MS);
+        finish({ key, round, answer });
+        const broker = unavailableOf(answer)?.broker;
+        if (broker?.state === 'starting') later(START_POLL_MS);
+        // The backend promised to try again by itself at this time; a page that is open asks then, so that the promise is true.
+        else if (broker !== undefined && broker.retryAt !== undefined && !broker.needsRetry) later(Math.max(START_POLL_MS, Date.parse(broker.retryAt) - Date.now() + 1000));
       })
-      .catch((failure: unknown) => !abort.signal.aborted && setDone({ key, round, error: parseAppError(failure).detail }));
+      .catch((failure: unknown) => {
+        if (abort.signal.aborted) return;
+        const before = last.current;
+        // A question that failed or came late while the broker starts is no result: the last known state stays, and the page asks again.
+        if (before?.key === key && unavailableOf(before.answer)?.broker.state === 'starting') {
+          const since = before.silentSince ?? Date.now();
+          finish({ ...before, round, error: parseAppError(failure).detail, silentSince: since, silentSeconds: Math.max(1, Math.round((Date.now() - since) / 1000)) });
+          later(START_POLL_MS);
+          return;
+        }
+        finish({ key, round, error: parseAppError(failure).detail });
+      });
     return () => {
       abort.abort();
       window.clearTimeout(timer);
+      if (waitShown !== undefined) document.removeEventListener('visibilitychange', waitShown);
     };
-    // The view reads the object the page names, again on Refresh, another view or other filters, and while the broker starts.
+    // The view reads the object the page names, again on Refresh, another view or other filters, while the broker starts and when its retry time comes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, round, tick]);
   const refresh = useCallback(() => setRound((n) => n + 1), []);
-  useBrokerChanged(refresh);
+  useBrokerChanged(route.connection, String(entry.data.node ?? ''), refresh);
   if (done?.key !== key) return { busy: true, refresh };
-  return { answer: done.answer, error: done.error, busy: done.round !== round, refresh };
+  return { answer: done.answer, error: done.error, busy: done.round !== round, silentSeconds: done.silentSeconds, refresh };
 }
 
 const text = (value: string | number | undefined): string => (value === undefined || value === '' ? '—' : String(value));
@@ -186,7 +219,7 @@ const CPU_WORDS =
 function Preamble({ read, entry, again }: { readonly read: Read; readonly entry: Entry; readonly again: () => void }): React.ReactNode | undefined {
   if (read.answer === undefined) return <Notice tone={read.error === undefined ? 'info' : 'error'} live="status">{read.error ?? 'Reading from the node’s systems broker…'}</Notice>;
   const unavailable = unavailableOf(read.answer);
-  if (unavailable?.broker.state === 'starting') return <Starting entry={entry} broker={unavailable.broker} onCanceled={again} />;
+  if (unavailable?.broker.state === 'starting') return <Starting entry={entry} broker={unavailable.broker} onCanceled={again} silentSeconds={read.error === undefined ? undefined : read.silentSeconds} />;
   if (unavailable?.broker.canceled === true) return <Canceled entry={entry} broker={unavailable.broker} onRetried={again} />;
   if (unavailable !== undefined) {
     return (

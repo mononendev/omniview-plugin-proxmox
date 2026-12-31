@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
@@ -155,6 +156,7 @@ func (k *kind) guestOnNode(ctx context.Context, client *proxmox.Client, request 
 	if err != nil {
 		return g, 0, err
 	}
+	lastNodes.Store(request.Route.Connection+"/"+request.Reference.Address.ID, g.Node)
 	_, id, _ := strings.Cut(g.ID, "/")
 	vmid, err := strconv.Atoi(id)
 	if err != nil {
@@ -163,10 +165,34 @@ func (k *kind) guestOnNode(ctx context.Context, client *proxmox.Client, request 
 	return g, vmid, nil
 }
 
+// lastNodes is the node that the API last named for each guest, by connection and guest ID.
+var lastNodes sync.Map
+
+// startingWithoutAPI answers a guest's read while the API fails, when the broker of the node that the API last named
+// for the guest is starting: its state, with the progress, does not depend on the API, and a page that keeps asking
+// keeps the start held. Any other failure of the API stays the answer.
+func startingWithoutAPI(request resourcev2.ActionRequest) (resourcev2.Value, bool) {
+	node, ok := lastNodes.Load(request.Route.Connection + "/" + request.Reference.Address.ID)
+	m, found := nodeaccess.Lookup(request.Route.Connection)
+	if !ok || !found {
+		return resourcev2.Value{}, false
+	}
+	name := node.(string)
+	if m.Brokers.Status(name).State != nodebroker.Starting {
+		return resourcev2.Value{}, false
+	}
+	m.Keep(name)
+	value, err := resourcev2.ValueFromNative(map[string]any{"available": false, "broker": brokerValue(m, name)})
+	return value, err == nil
+}
+
 // guestLive reads the values of a guest's control group on its node.
 func (k *kind) guestLive(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
 	g, vmid, err := k.guestOnNode(ctx, client, request)
 	if err != nil {
+		if value, ok := startingWithoutAPI(request); ok {
+			return value, nil
+		}
 		return resourcev2.Value{}, err
 	}
 	path, err := live.GroupPath(k.guestType, vmid)

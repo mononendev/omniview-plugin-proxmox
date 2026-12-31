@@ -18,7 +18,7 @@ export const POLL_MS = 2_000;
 /** The types with a Live tab. */
 export const LIVE_TYPES: ReadonlySet<string> = new Set([RESOURCE_KEYS.node, RESOURCE_KEYS.virtualMachine, RESOURCE_KEYS.container]);
 
-type LiveRead = { readonly answer?: LiveAnswer | undefined; readonly error?: string | undefined; readonly history: LiveHistory; readonly again?: () => void };
+type LiveRead = { readonly answer?: LiveAnswer | undefined; readonly error?: string | undefined; readonly silentSince?: number | undefined; readonly silentSeconds?: number | undefined; readonly history: LiveHistory; readonly again?: () => void };
 
 /**
  * Polls the `live` action every 2 s while the tab is open and the window visible. It stops when the broker is off or not bundled, since nothing changes until the configuration does, and when a failed start
@@ -45,7 +45,10 @@ export function useLive(entry: Entry): LiveRead {
           if (answer.kind === 'none' && stopsPolling(answer.broker)) return;
         } catch (failure) {
           if (abort.signal.aborted) return;
-          setRead((previous) => ({ ...previous, error: parseAppError(failure).detail }));
+          setRead((previous) => {
+            const since = previous.silentSince ?? Date.now();
+            return { ...previous, error: parseAppError(failure).detail, silentSince: since, silentSeconds: Math.max(1, Math.round((Date.now() - since) / 1000)) };
+          });
         }
       }
       timer = window.setTimeout(() => void poll(), POLL_MS);
@@ -57,7 +60,7 @@ export function useLive(entry: Entry): LiveRead {
     };
   }, [target, kind, round]);
   const again = useCallback(() => setRound((n) => n + 1), []);
-  useBrokerChanged(again);
+  useBrokerChanged(target.route.connection, String(entry.data.node ?? ''), again);
   return { ...read, again };
 }
 
@@ -78,7 +81,7 @@ function chart(history: LiveHistory, lines: ReadonlyArray<{ readonly key: string
  * beside the Metrics tab's RRD history and never joined with it; the charts hold only the samples since the tab opened, and a new broker run starts them again.
  */
 export function LiveTab({ entry }: { readonly entry: Entry }) {
-  const { answer, error, history, again } = useLive(entry);
+  const { answer, error, history, again, silentSeconds } = useLive(entry);
   const head = <Notice tone="info">Live samples from the node’s systems broker every 2 s, since you opened this tab, at the node’s time. They are not the Proxmox RRD history of the Metrics tab.</Notice>;
   let body;
   if (answer === undefined) {
@@ -87,7 +90,7 @@ export function LiveTab({ entry }: { readonly entry: Entry }) {
     body = (
       <Stack gap={8}>
         {answer.broker.state === 'starting' ? (
-          <Starting entry={entry} broker={answer.broker} onCanceled={() => again?.()} />
+          <Starting entry={entry} broker={answer.broker} onCanceled={() => again?.()} silentSeconds={error === undefined ? undefined : silentSeconds} />
         ) : answer.broker.canceled ? (
           <Canceled entry={entry} broker={answer.broker} onRetried={() => again?.()} />
         ) : (
@@ -112,7 +115,7 @@ export function LiveTab({ entry }: { readonly entry: Entry }) {
   return (
     <Stack gap={12} pad={12}>
       {head}
-      {error !== undefined && answer !== undefined ? <Notice tone="warning" title="The last read failed">{error}</Notice> : null}
+      {error !== undefined && answer !== undefined && !(answer.kind === 'none' && answer.broker.state === 'starting') ? <Notice tone="warning" title="The last read failed">{error}</Notice> : null}
       {body}
     </Stack>
   );

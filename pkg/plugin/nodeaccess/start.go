@@ -41,6 +41,9 @@ const (
 	StopRemoving StopReason = "removing"
 	// StopRemoved: the person removed the broker from the node.
 	StopRemoved StopReason = "removed"
+	// StopRemovedUnchecked: the removal worked, but the check after it got no answer, so what the node keeps is not
+	// known until the next check.
+	StopRemovedUnchecked StopReason = "removed_unchecked"
 )
 
 // ErrRemovalRunning is the answer to a removal that is asked while another one runs on the node.
@@ -192,9 +195,10 @@ func (s *starter) cancel(node string) {
 }
 
 // remove runs removal, which deletes the broker from node, with the node stopped: a start would upload it again at
-// once. Only a removal that succeeds keeps the node stopped, as removed; one that fails puts the state back as it
-// was before. A second removal while one runs is refused with ErrRemovalRunning. A retry during the removal waits for its end.
-func (s *starter) remove(node string, removal func() error) error {
+// once. removal says whether the removal itself worked, also when its error is of the check after it. A removal that
+// worked keeps the node stopped, as removed, or as removed with an unknown state when the check failed; one that
+// failed puts the state back as it was before. A second removal while one runs is refused with ErrRemovalRunning. A retry during the removal waits for its end.
+func (s *starter) remove(node string, removal func() (worked bool, err error)) error {
 	s.mu.Lock()
 	h := s.nodes[node]
 	if h == nil {
@@ -214,7 +218,7 @@ func (s *starter) remove(node string, removal func() error) error {
 	h.cancel()
 	s.mu.Unlock()
 
-	err := removal()
+	worked, err := removal()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -223,6 +227,8 @@ func (s *starter) remove(node string, removal func() error) error {
 	switch {
 	case err == nil:
 		h.stopped, h.reason = true, StopRemoved
+	case worked:
+		h.stopped, h.reason = true, StopRemovedUnchecked
 	case was:
 		h.reason = wasReason
 	default:
@@ -251,6 +257,15 @@ func (s *starter) retry(node string) {
 	}
 	s.mu.Unlock()
 	s.src.Retry(node)
+}
+
+// checked says that the node answered a check, which ends the unknown state of a removal.
+func (s *starter) checked(node string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.nodes[node]; h != nil && h.reason == StopRemovedUnchecked {
+		h.reason = StopRemoved
+	}
 }
 
 // stopped says why a person keeps the node's broker stopped, or "" when nobody does.

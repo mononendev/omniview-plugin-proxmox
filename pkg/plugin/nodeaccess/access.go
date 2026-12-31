@@ -102,11 +102,17 @@ func (a *Access) AcquireBroker(ctx context.Context, node string) (*nodebroker.Le
 // Cancel ends the start of node's broker at once, and nothing starts it again before Retry. Only a person asks it.
 func (a *Access) Cancel(node string) { a.starts.cancel(node) }
 
-// Remove runs removal, which deletes the broker from node, with the node stopped. Only a removal that succeeds
-// keeps it stopped, until Retry.
-func (a *Access) Remove(node string, removal func() error) error {
+// Remove runs removal, which deletes the broker from node, with the node stopped. worked says that the removal itself
+// worked, also when its error is of the check after it. Only a removal that worked keeps the node stopped, until Retry.
+func (a *Access) Remove(node string, removal func() (worked bool, err error)) error {
 	return a.starts.remove(node, removal)
 }
+
+// Checked says that the node answered what it keeps of the broker.
+func (a *Access) Checked(node string) { a.starts.checked(node) }
+
+// Keep renews the hold on node's start for a page that asks while its other answers fail.
+func (a *Access) Keep(node string) { a.starts.touch(node) }
 
 // Retry forgets a failed, canceled or removed start of node's broker, so that the next page starts it at once.
 // During a removal it waits for it.
