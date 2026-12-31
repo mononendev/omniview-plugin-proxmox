@@ -1,6 +1,7 @@
 package proxmox
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
@@ -35,8 +37,9 @@ const (
 	ResourceTypeStorage ResourceType = "storage"
 )
 
-// Entry is one native API object. Raw is the unmodified object; ID is the
-// field of it that identifies the object within its kind.
+// Entry is one native API object. Raw is the object as the API gave it, but for the list in a storage's content,
+// which the API gives in no fixed order and which is sorted (sortedContent); ID is the field of it that identifies
+// the object within its kind.
 type Entry struct {
 	ID  string
 	Raw json.RawMessage
@@ -105,7 +108,9 @@ type Client struct {
 	// console holds the optional user login for console sessions, which
 	// PVE does not open for API tokens.
 	console consoleLogin
-	http    *http.Client
+	// shared holds the connections and the shared reads of this API identity; ref gives it back on Close.
+	shared  *apiShared
+	ref     *clientRef
 	ceph    cephRoute
 	storage guestDetailCache
 	health  healthCache
@@ -123,6 +128,7 @@ func NewClient(c Cluster) (*Client, error) {
 	}
 
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: c.InsecureSkipVerify} //nolint:gosec // explicit per-cluster opt-in
+	var caPEM []byte
 	if c.CAFile != "" {
 		path, err := ExpandPath(c.CAFile)
 		if err != nil {
@@ -137,41 +143,65 @@ func NewClient(c Cluster) (*Client, error) {
 			return nil, fmt.Errorf("cluster %q: ca_file contains no PEM certificates", c.ID)
 		}
 		tlsCfg.RootCAs = pool
+		caPEM = pem
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = tlsCfg
-
-	return &Client{
+	// Last, so that a client that fails to build holds no reference. No session cache: every connection verifies
+	// the server's certificate, as it always did.
+	client := &Client{
 		ClusterID: c.ID,
 		base:      base,
 		auth:      "PVEAPIToken=" + c.TokenID + "=" + c.TokenSecret,
 		tokenID:   c.TokenID,
 		console:   consoleLoginFor(c),
-		http:      &http.Client{Transport: transport, Timeout: requestTimeout},
-	}, nil
+		shared:    acquireShared(keyOf(c, caPEM), tlsCfg),
+	}
+	client.ref = newClientRef(client, client.shared)
+	return client, nil
 }
 
-// Close releases idle connections.
+// Close gives back the client's share of the connections; the last client of an API identity closes them.
 func (c *Client) Close() {
-	c.http.CloseIdleConnections()
+	if c.ref != nil {
+		c.ref.release()
+	}
 }
 
 // Version returns the API server version; it doubles as the auth check.
 func (c *Client) Version(ctx context.Context) (Version, error) {
 	var v Version
-	err := c.get(ctx, "/version", nil, &v)
+	// The check of a connection is not a background read: it must not wait behind one.
+	err := c.get(forAction(ctx), "/version", nil, &v)
 	return v, err
 }
 
-// ClusterResources lists cluster-wide resources of one type.
+// ClusterResources lists cluster-wide resources of one type, read now.
 func (c *Client) ClusterResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
+	return c.fetchResources(ctx, typ)
+}
+
+// fetchResources reads /cluster/resources; an empty typ asks for every type.
+func (c *Client) fetchResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
 	var raw []json.RawMessage
-	if err := c.get(ctx, "/cluster/resources", url.Values{"type": {string(typ)}}, &raw); err != nil {
+	var query url.Values
+	if typ != "" {
+		query = url.Values{"type": {string(typ)}}
+	}
+	if err := c.get(ctx, "/cluster/resources", query, &raw); err != nil {
 		return nil, err
 	}
 	out := make([]ClusterResource, 0, len(raw))
 	for _, r := range raw {
+		if typ == "" {
+			// The list of every type also holds entries the plugin has no use for (pools, SDN zones, networks):
+			// one of them that does not decode is not a failure of the lists it has no part in.
+			var kind struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(r, &kind) == nil && !usedResourceType(kind.Type) {
+				continue
+			}
+		}
 		var head struct {
 			ID   string `json:"id"`
 			Type string `json:"type"`
@@ -179,9 +209,63 @@ func (c *Client) ClusterResources(ctx context.Context, typ ResourceType) ([]Clus
 		if err := json.Unmarshal(r, &head); err != nil {
 			return nil, fmt.Errorf("decode cluster resource: %w", err)
 		}
+		if head.Type == "storage" {
+			r = sortedContent(r)
+		}
 		out = append(out, ClusterResource{Entry: Entry{ID: head.ID, Raw: r}, Type: head.Type})
 	}
 	return out, nil
+}
+
+// sortedContent gives a storage entry with the list in its "content" ("iso,backup,vztmpl") in sorted order. pveproxy
+// gives the list in a different order from one read to the next, and an entry that differs in bytes is a change to
+// every source that compares them. Only the bytes of that one value change: the rest of the entry stays as the
+// API wrote it, and an entry whose content is sorted already, or is no string, is returned as it is.
+func sortedContent(raw json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return raw
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return raw
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return raw
+		}
+		if key != "content" {
+			continue
+		}
+		var content string
+		if json.Unmarshal(value, &content) != nil {
+			return raw
+		}
+		parts := strings.Split(content, ",")
+		if slices.IsSorted(parts) {
+			return raw
+		}
+		slices.Sort(parts)
+		sorted, err := json.Marshal(strings.Join(parts, ","))
+		if err != nil {
+			return raw
+		}
+		end := int(dec.InputOffset())
+		start := end - len(value)
+		return slices.Concat(raw[:start:start], sorted, raw[end:])
+	}
+	return raw
+}
+
+// usedResourceType says whether the plugin lists entries of the type of /cluster/resources. An entry of such a
+// type that does not decode is an error, as it always was; any other is left out.
+func usedResourceType(t string) bool {
+	switch t {
+	case "node", "storage", "qemu", "lxc":
+		return true
+	}
+	return false
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) error {
@@ -234,6 +318,12 @@ func (c *Client) authorizeToken(req *http.Request) {
 // span, a log line and metrics per call; none carries a body, header, query
 // or provider error text.
 func (c *Client) send(ctx context.Context, authorize func(*http.Request), kind WriteKind, method, path string, query, form url.Values, into any) error {
+	if method != http.MethodGet {
+		// A read that began before the write must not be used after it, and one that begins while it runs may see
+		// either state: neither is shared.
+		c.shared.resources.invalidate()
+		defer c.shared.resources.invalidate()
+	}
 	route := apiRoute(path)
 	attrs := []attribute.KeyValue{
 		attribute.String("http.request.method", method),
@@ -286,6 +376,24 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 	}
 	u.RawQuery = query.Encode()
 
+	// The same connections serve every request; the class only bounds how many of its requests run at once, so
+	// that slow background reads cannot hold up the list, an action or the connection check.
+	p := c.shared.pool
+	cl := classBackground
+	switch {
+	case method != http.MethodGet || isAction(ctx):
+		cl = classAction
+	case path == "/cluster/resources":
+		cl = classList
+	}
+	release, err := p.acquire(ctx, cl)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
@@ -300,7 +408,9 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	resp, err := c.http.Do(req)
+	var track connTrack
+	defer track.done()
+	resp, err := p.http.Do(req.WithContext(httptrace.WithClientTrace(ctx, track.trace())))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -422,7 +532,9 @@ func ProxmoxAnswered(err error) bool {
 // of the write decides.
 func WriteNotRun(err error) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.NotRun
+	// A write that never got a slot, or a connection, was never sent.
+	var unsent *notSentError
+	return errors.As(err, &apiErr) && apiErr.NotRun || isBusy(err) || errors.As(err, &unsent)
 }
 
 // IsStatus reports whether err is an APIError with the given HTTP status.

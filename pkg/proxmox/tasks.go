@@ -14,7 +14,7 @@ import (
 )
 
 // taskPollInterval is how often WaitTask reads a task's status.
-const taskPollInterval = time.Second
+var taskPollInterval = time.Second
 
 // TaskError is a Proxmox task that finished with a failure exit status.
 type TaskError struct {
@@ -65,7 +65,7 @@ func (c *Client) WaitTask(ctx context.Context, node, upid string) (err error) {
 			ExitStatus string `json:"exitstatus"`
 		}
 		polls++
-		if err := c.get(ctx, path, nil, &status); err != nil {
+		if err := c.get(forAction(ctx), path, nil, &status); err != nil {
 			switch {
 			case errors.Is(err, context.DeadlineExceeded):
 				exitClass = "timeout"
@@ -76,6 +76,8 @@ func (c *Client) WaitTask(ctx context.Context, node, upid string) (err error) {
 		}
 		pkgLogger().Debugw(ctx, "proxmox task poll", "node", node, "task_type", taskType, "poll", polls, "state", pollState(status.Status))
 		if status.Status == "stopped" {
+			// The task changed what the lists show: no list read that began before is current.
+			c.shared.resources.invalidate()
 			if status.ExitStatus == "OK" {
 				exitClass = "ok"
 				return nil

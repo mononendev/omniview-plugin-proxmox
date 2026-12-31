@@ -35,6 +35,8 @@ func ClassifyError(err error) (outcome, class string, status int) {
 	var network net.Error
 	var urlError *url.Error
 	switch {
+	case isBusy(err):
+		return "failure", "busy", 0
 	case errors.Is(err, ErrConsoleLogin), errors.Is(err, ErrConsoleTFA):
 		return "failure", "console_auth", 0
 	case errors.Is(err, ErrTerminalHandshake):

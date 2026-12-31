@@ -822,18 +822,16 @@ func pollAll(t *testing.T, client *proxmox.Client, kinds ...string) map[string]m
 }
 
 // The sources of every kind poll at the same moments, and share one read of
-// each /cluster/resources type: what the facts of one kind read of another
-// is that same read.
+// /cluster/resources, which holds every type: what the facts of one kind
+// read of another is that same read.
 func TestPolledSourcesShareOneReadOfEachType(t *testing.T) {
 	s := newScene([]sceneNode{onlineNode("pve1"), onlineNode("pve2")},
 		[]sceneStorage{{node: "pve1", name: "local", status: "available"}},
 		[]sceneGuest{vm(100, "pve1", "running"), ct(200, "pve2", "running")})
 	client := s.client(t)
 	pollAll(t, client, typeNode, typeStorage, typeVM, typeContainer)
-	for _, typ := range []string{"node", "storage", "vm"} {
-		if got := s.reads("/cluster/resources?type=" + typ); got != 1 {
-			t.Errorf("/cluster/resources?type=%s read %d times", typ, got)
-		}
+	if got := s.reads("/cluster/resources"); got != 1 {
+		t.Errorf("/cluster/resources read %d times", got)
 	}
 	// The polls of every kind fall on the same moments.
 	a, b := time.Date(2026, 12, 28, 20, 0, 1, 0, time.UTC), time.Date(2026, 12, 28, 20, 0, 9, 500e6, time.UTC)

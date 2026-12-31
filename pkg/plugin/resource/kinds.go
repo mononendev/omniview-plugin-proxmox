@@ -484,6 +484,29 @@ func (k *kind) ClassifyError(err error) error {
 			Message:     "The Proxmox API token lacks permission to read " + k.noun + " objects.",
 			Suggestions: []string{"Grant the token PVEAuditor on /."},
 		}
+	case proxmox.IsBusy(err):
+		message := "Requests to the Proxmox API are still waiting for an answer; this one was not sent."
+		if isWrite {
+			message = "Proxmox VE was not asked to " + writeErr.what + ": requests to its API are still waiting for an answer. Nothing was changed."
+		}
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "UNAVAILABLE", Title: "Proxmox API busy", Message: message,
+			Suggestions: []string{"Try again in a moment."},
+		}
+	case isWrite && proxmox.WriteNotRun(err) && !errors.As(err, &apiErr):
+		// No connection could be made: nothing of the request was sent.
+		_, class, _ := proxmox.ClassifyError(err)
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "UNAVAILABLE", Title: "Proxmox API not reached",
+			Message: "Proxmox VE was not asked to " + writeErr.what + ": no connection to its API could be made (" + class + "). Nothing was changed.",
+		}
+	case errors.As(err, &cephErr) && cephErr.NoAnswer():
+		// Not Ceph's word: no node said anything. Retryable, like a busy API.
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "UNAVAILABLE", Title: "Ceph not answered yet",
+			Message:     "No Proxmox node has answered a Ceph read yet. That says nothing of Ceph itself.",
+			Suggestions: []string{"Try again in a moment."},
+		}
 	case errors.As(err, &cephErr):
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "UNAVAILABLE", Title: "Ceph unavailable", Message: err.Error(),

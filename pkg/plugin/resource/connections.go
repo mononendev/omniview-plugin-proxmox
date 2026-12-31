@@ -337,6 +337,10 @@ func classifyConnectionError(err error) connectionFailure {
 		certInvalid x509.CertificateInvalidError
 	)
 	switch {
+	case proxmox.IsBusy(err):
+		// Pending says nothing of the server: the host asks again.
+		return connectionFailure{types.ConnectionStatusPending, "BUSY", "Busy",
+			"Requests of Omniview to the Proxmox API are still waiting for an answer; the cluster was not asked."}
 	case proxmox.IsStatus(err, http.StatusUnauthorized):
 		return connectionFailure{types.ConnectionStatusUnauthorized, "UNAUTHORIZED", "Unauthorized",
 			"The API token was rejected. Check token_id and token_secret."}

@@ -272,7 +272,7 @@ func guestNodes(ctx context.Context, client *proxmox.Client, targets []sdkmetric
 	if !need {
 		return nil, nil
 	}
-	guests, err := client.ClusterResources(ctx, proxmox.ResourceTypeVM)
+	guests, err := client.RecentClusterResources(ctx, proxmox.ResourceTypeVM)
 	if err != nil {
 		return nil, &lookupError{op: "locate the guests", cause: err}
 	}

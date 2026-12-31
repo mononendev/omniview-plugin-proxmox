@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
@@ -207,13 +209,32 @@ func deriveNodes(ctx context.Context, client *proxmox.Client, entries []proxmox.
 		}
 	}
 	c := cluster{client: client, nodes: heads}
+	online := len(c.onlineNodes())
+	// The reads of each node's parts wait for nothing else: they run beside the cluster's own reads, a few at a
+	// time: the rest of the background slots stay for the other reads.
+	parts := make([]derived, len(heads))
+	var reading sync.WaitGroup
+	slots := make(chan struct{}, proxmox.NodePartReads)
+	for i, n := range heads {
+		if !n.online() {
+			continue
+		}
+		parts[i] = derived{}
+		reading.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer reading.Done()
+			defer func() { <-slots }()
+			deriveNodeParts(ctx, client, n.Node, online, parts[i])
+		}()
+	}
 	quorum, quorumErr := client.ClusterQuorum(ctx)
 	var lrm map[string]int64
 	if slices.ContainsFunc(heads, func(n nodeHead) bool { return !n.online() }) {
 		lrm, _ = client.LRMReports(ctx)
 	}
 	memory, allGuests, memoryOK := guestMemoryByNode(ctx, c)
-	online := len(c.onlineNodes())
+	reading.Wait()
 	// A node that is not back cannot be told before the cluster is: after a
 	// shutdown of the whole cluster, the last report of an LRM is hours old.
 	// The boot is on the node's clock, as the LRM's reports are; where the
@@ -266,9 +287,7 @@ func deriveNodes(ctx context.Context, client *proxmox.Client, entries []proxmox.
 		if memoryOK && (allGuests || n.MaxMem > 0 && memory[n.Node] > n.MaxMem) {
 			d[factGuestMemory] = resourcev2.NumberFact(float64(memory[n.Node]))
 		}
-		if n.online() {
-			deriveNodeParts(ctx, client, n.Node, online, d)
-		}
+		maps.Copy(d, parts[i])
 		d.set(&entries[i])
 	}
 	return nil

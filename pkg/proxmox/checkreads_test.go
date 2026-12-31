@@ -38,6 +38,10 @@ func (f *fakePVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.asked[key]++
 	answer, ok := f.answers[key]
+	if key == "/cluster/resources" {
+		// Without a type the list holds every type: the typed lists joined.
+		answer, ok = f.resourcesOf("node", "storage", "vm")
+	}
 	f.mu.Unlock()
 	if !ok {
 		http.Error(w, "Permission check failed", http.StatusForbidden)
@@ -80,6 +84,19 @@ func taskList(answer any, q url.Values) any {
 		out = out[:limit]
 	}
 	return out
+}
+
+// resourcesOf joins the typed /cluster/resources answers into the untyped one; the caller holds the lock.
+func (f *fakePVE) resourcesOf(types ...string) (any, bool) {
+	all := []map[string]any{}
+	found := false
+	for _, typ := range types {
+		if list, ok := f.answers["/cluster/resources?type="+typ].([]map[string]any); ok {
+			found = true
+			all = append(all, list...)
+		}
+	}
+	return all, found
 }
 
 func (f *fakePVE) count(key string) int {
@@ -674,8 +691,8 @@ func TestBootStartOnTheNodesClockAndDelay(t *testing.T) {
 }
 
 // Two sources poll at once and the read of the first fails: the second, which
-// waited for it, reads itself instead of taking the failure.
-func TestASourceThatWaitedOnAFailedSharedReadReadsItself(t *testing.T) {
+// waited for that read, has its error; a source that polls later reads again.
+func TestASourceThatWaitedOnAFailedSharedReadHasItsError(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
@@ -698,14 +715,16 @@ func TestASourceThatWaitedOnAFailedSharedReadReadsItself(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if errs[0] == nil || errs[1] != nil || calls.Load() != 2 {
-		t.Fatalf("first %v, second %v, %d reads; want the second to read itself", errs[0], errs[1], calls.Load())
+	if errs[0] == nil || errs[1] == nil || calls.Load() != 1 {
+		t.Fatalf("first %v, second %v, %d reads; want one read and its error for both", errs[0], errs[1], calls.Load())
+	}
+	if _, err := c.RecentClusterResources(context.Background(), ResourceTypeNode); err != nil || calls.Load() != 2 {
+		t.Fatalf("a later source: %v after %d reads; want a new read, not the kept error", err, calls.Load())
 	}
 }
 
 // A failed shared read of /cluster/resources is not kept: the next source
-// that polls reads it again. A source that stops does not wait for a read that
-// another one holds.
+// that polls reads it again.
 func TestASharedReadThatFailedIsNotKept(t *testing.T) {
 	f, c, k := fakeClient(t, map[string]any{})
 	setClock(c, k)
@@ -719,21 +738,4 @@ func TestASharedReadThatFailedIsNotKept(t *testing.T) {
 		t.Fatalf("the read after a failure: %v, %v", all, err)
 	}
 
-	e := c.health.entry("resources/vm")
-	if err := e.acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	defer e.release()
-	stopped, cancel := context.WithCancel(context.Background())
-	cancel()
-	done := make(chan error, 1)
-	go func() { _, err := c.RecentClusterResources(stopped, ResourceTypeVM); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("a stopped source read")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a stopped source waits for the lock")
-	}
 }
