@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RESOURCE_KEYS } from '../constants';
 import { entryOf } from '../kinds/testing';
 
-import { HostTab } from './HostTab';
+import { HostTab, START_POLL_MS } from './HostTab';
 import { drivesOf, processesOf, socketsOf } from './model';
 
 vi.mock('@omniviewdev/runtime/ui/v2', async (load) => ({ ...(await load<typeof runtime>()), callAction: vi.fn() }));
@@ -88,5 +88,54 @@ describe('the host model', () => {
     expect(processesOf([{ id: '1:2', pid: 1, name: 'systemd' }])[0]?.guest).toBeUndefined();
     const [drive] = drivesOf([{ name: 'sda', drive: { model: 'X', serial: 'S1' }, slot: { shelf: 'LSI 500a', label: 'Slot 04', fault: true } }]);
     expect(drive).toMatchObject({ drive: 'X S1', shelf: 'LSI 500a', slot: 'Slot 04', fault: true });
+  });
+});
+
+describe('the Host tab while the broker starts', () => {
+  it('shows the upload, asks again every 2 s while it goes on, and then shows the rows', async () => {
+    vi.useFakeTimers();
+    let sent = 0;
+    vi.mocked(runtime.callAction).mockImplementation(async () => {
+      sent += 1_240_000;
+      return sent < 6_200_000
+        ? answer({ available: false, broker: { state: 'starting', phase: 'uploading', bytesSent: sent, bytesTotal: 6_200_000, secondsLeft: 8 } })
+        : answer({ available: true, shown: 1, matched: 1, processes: [{ id: '1:2', pid: 1, name: 'systemd', user: '0' }], broker: { state: 'ready', kept: { state: 'kept', version: 'v0.4.0', size: 15_823_008 } } });
+    });
+    render(<HostTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getAllByText('Uploading the broker: 1.2 of 6.2 MB, about 8 s left').length).toBeGreaterThan(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(START_POLL_MS);
+    });
+    expect(screen.getAllByText('Uploading the broker: 2.5 of 6.2 MB, about 8 s left').length).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(START_POLL_MS);
+      });
+    }
+    expect(screen.getByText('systemd')).toBeInTheDocument();
+    expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
+    expect(calls()).toEqual(['host-processes', 'host-processes', 'host-processes', 'host-processes', 'host-processes']);
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(START_POLL_MS);
+      });
+    }
+    expect(calls().length).toBe(5);
+    vi.useRealTimers();
+  });
+
+  it('does not ask again after the person canceled, and asks the backend to start only when they say so', async () => {
+    vi.useFakeTimers();
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ available: false, broker: { state: 'idle', canceled: true } }));
+    render(<HostTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(START_POLL_MS * 10);
+    });
+    expect(calls()).toEqual(['host-processes']);
+    expect(screen.getByText(/Nothing starts it again until you ask/)).toBeInTheDocument();
+    vi.useRealTimers();
   });
 });

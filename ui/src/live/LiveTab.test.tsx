@@ -20,6 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('the Live tab', () => {
@@ -77,5 +78,87 @@ describe('a start that waits for the person', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(calls()).toEqual(['live', 'broker-retry', 'live']);
+  });
+
+  const uploading = (sent: number) =>
+    answer({ available: false, broker: { state: 'starting', phase: 'uploading', bytesSent: sent, bytesTotal: 6_200_000, secondsLeft: Math.round((6_200_000 - sent) / 62_000) } });
+
+  it('shows the progress of an upload that takes minutes, keeps asking while it goes on, also hidden, and then shows the values', async () => {
+    let sent = 0;
+    let visible: DocumentVisibilityState = 'visible';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visible);
+    vi.mocked(runtime.callAction).mockImplementation(async () => {
+      sent = Math.min(sent + 124_000, 6_200_000);
+      return sent < 6_200_000 ? uploading(sent) : answer({ available: true, instance: 'a', time: '2026-12-27T17:00:00Z', cpu: { used: 0.5 }, memory: {}, pressure: {}, disks: [], network: [] });
+    });
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText('Uploading the broker: 0.1 of 6.2 MB, about 98 s left', { selector: '[role=status], [role=status] *' })).toBeInTheDocument();
+    // An upload of 100 s: a minute of it with the window hidden; the page does not stop asking for a start that goes on.
+    visible = 'hidden';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 30);
+    });
+    expect(calls().length).toBe(31);
+    visible = 'visible';
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 30);
+    });
+    expect(screen.getByText('50%')).toBeInTheDocument();
+  });
+
+  it('cancels the start when a person asks, and does not ask again before they say so', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(uploading(1_000_000));
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    vi.mocked(runtime.callAction).mockImplementation(async ({ request }) => {
+      if (request.action === 'broker-cancel') return answer({ broker: { state: 'idle', canceled: true } });
+      return answer({ available: false, broker: { state: 'idle', canceled: true } });
+    });
+    await act(async () => screen.getByRole('button', { name: 'Cancel' }).click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 10);
+    });
+    expect(calls()).toEqual(['live', 'broker-cancel', 'live']);
+    expect(screen.getByText(/Nothing starts it again until you ask/)).toBeInTheDocument();
+    await act(async () => screen.getByRole('button', { name: 'Try again' }).click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls().slice(-2)).toEqual(['broker-retry', 'live']);
+  });
+
+  it('shows the reason of a failed upload as the library worded it, and waits for the person after two', async () => {
+    const reason = 'No byte of the broker arrived on pve1 for 30 s; 2.1 of 6.2 MB were sent in 3 min.';
+    vi.mocked(runtime.callAction).mockImplementation(async ({ request }) => {
+      if (request.action === 'broker-retry') return answer({ broker: { state: 'idle' } });
+      return answer({ available: false, broker: { state: 'failed', needsRetry: true }, failure: { title: 'Broker upload stalled', message: reason, suggestion: 'Check the link.' } });
+    });
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 10);
+    });
+    expect(calls()).toEqual(['live']);
+    expect(screen.getByText(`${reason} Check the link. This would fail again the same way: it is not tried again until you ask.`)).toBeInTheDocument();
+    await act(async () => screen.getByRole('button', { name: 'Try again' }).click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls()).toEqual(['live', 'broker-retry', 'live']);
+  });
+
+  it('shows what the node keeps of the broker above the values', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(
+      answer({ available: true, instance: 'a', time: '2026-12-27T17:00:00Z', cpu: { used: 0.5 }, memory: {}, pressure: {}, disks: [], network: [], broker: { state: 'ready', kept: { state: 'kept', version: 'v0.4.0', size: 15_823_008 } } }),
+    );
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
   });
 });

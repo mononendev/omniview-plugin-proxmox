@@ -1,6 +1,7 @@
 // What the node's host views answer (`host-processes`, `host-services`, `host-sockets`, `host-drives`, and a guest's `host-view`), read into rows. The backend names a process by its PID together with
 // its start token and reads its guest from that same record's control group; this file only picks fields. A missing value stays missing.
 
+import { brokerOf, type BrokerView } from '../broker/state';
 import { numberOf } from '../utils/format';
 
 type Json = Readonly<Record<string, unknown>>;
@@ -161,7 +162,7 @@ export function threadsOf(value: unknown): { readonly note?: string | undefined;
 }
 
 /** Why there are no rows: the broker is off, not bundled or did not start. */
-export function unavailableOf(answer: unknown): { readonly state: string; readonly title: string; readonly message: string; readonly needsRetry: boolean; readonly retryAt?: string | undefined } | undefined {
+export function unavailableOf(answer: unknown): { readonly state: string; readonly title: string; readonly message: string; readonly needsRetry: boolean; readonly retryAt?: string | undefined; readonly broker: BrokerView } | undefined {
   const a = object(answer);
   if (a.available === true) return undefined;
   const failure = object(a.failure);
@@ -172,5 +173,11 @@ export function unavailableOf(answer: unknown): { readonly state: string; readon
     message: [text(failure.message), text(failure.suggestion)].filter(Boolean).join(' '),
     needsRetry: broker.needsRetry === true,
     retryAt: optionalText(broker.retryAt),
+    broker: brokerOf(a.broker),
   };
+}
+
+/** The broker of an answer that has rows: what the node keeps of it, for the line under the filters. */
+export function brokerOfAnswer(answer: unknown): BrokerView {
+  return brokerOf(object(answer).broker);
 }

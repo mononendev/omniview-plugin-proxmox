@@ -2,6 +2,7 @@ import { FormActions, KeyValue, Notice, Sheet, Stack, Text, type KeyValueRow } f
 import { callAction, jsonToValue, parseAppError, runAction, valueToJSON } from '@omniviewdev/runtime/ui/v2';
 import { useEffect, useState } from 'react';
 
+import { KeptSection } from '../broker/keptSection';
 import { PLUGIN_ID } from '../constants';
 import type { Entry } from '../data/entries';
 
@@ -94,6 +95,7 @@ export function HostKeySheet({ entry, onClose }: HostKeySheetProps) {
       <Stack gap={12}>
         {ssh.endpoint?.note ? <Notice tone="warning">{ssh.endpoint.note}</Notice> : null}
         <KeyValue rows={reach} />
+        {ssh.broker.state === 'off' || ssh.broker.state === 'not_bundled' ? null : <KeptSection target={target} />}
         {shown === undefined ? null : (
           <KeyValue
             rows={[

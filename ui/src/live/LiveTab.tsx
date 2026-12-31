@@ -3,6 +3,8 @@ import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewde
 import { useEffect, useState } from 'react';
 
 import { retryWords, TryAgain } from '../broker/retry';
+import { Canceled, KeptLine, Starting } from '../broker/start';
+import { stopsPolling } from '../broker/state';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { formatBytes, formatPercent } from '../utils/format';
@@ -29,14 +31,17 @@ export function useLive(entry: Entry): LiveRead {
   useEffect(() => {
     const abort = new AbortController();
     let timer: number | undefined;
+    // While the broker starts the page keeps asking, also when its window is hidden: the plugin holds a start for a person who left only for a moment, and asking is what says that someone still wants it.
+    let starting = false;
     const poll = async () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' || starting) {
         try {
           const value = await callAction({ pluginID: PLUGIN_ID, request: { route: target.route, action: 'live', input: jsonToValue({}), reference: target.reference }, signal: abort.signal });
           if (abort.signal.aborted) return;
           const answer = liveOf(valueToJSON(value), kind);
           setRead((previous) => ({ answer, history: answer.kind === 'none' ? previous.history : appendSample(previous.history, answer) }));
-          if (answer.kind === 'none' && (answer.brokerState === 'off' || answer.brokerState === 'not_bundled' || answer.needsRetry)) return;
+          starting = answer.kind === 'none' && answer.broker.state === 'starting';
+          if (answer.kind === 'none' && stopsPolling(answer.broker)) return;
         } catch (failure) {
           if (abort.signal.aborted) return;
           setRead((previous) => ({ ...previous, error: parseAppError(failure).detail }));
@@ -78,14 +83,28 @@ export function LiveTab({ entry }: { readonly entry: Entry }) {
   } else if (answer.kind === 'none') {
     body = (
       <Stack gap={8}>
-        <Notice tone={answer.brokerState === 'off' ? 'info' : 'warning'} title={answer.failure?.title ?? 'No live values'}>
-          {NO_VALUES[answer.brokerState] ?? [answer.failure?.message, answer.failure?.suggestion, retryWords(answer.retryAt, answer.needsRetry)].filter(Boolean).join(' ')}
-        </Notice>
-        {answer.brokerState === 'failed' && again !== undefined ? <TryAgain entry={entry} onRetried={again} /> : null}
+        {answer.broker.state === 'starting' ? (
+          <Starting entry={entry} broker={answer.broker} onCanceled={() => again?.()} />
+        ) : answer.broker.canceled ? (
+          <Canceled entry={entry} onRetried={() => again?.()} />
+        ) : (
+          <>
+            <Notice tone={answer.brokerState === 'off' ? 'info' : 'warning'} title={answer.failure?.title ?? 'No live values'}>
+              {NO_VALUES[answer.brokerState] ?? [answer.failure?.message, answer.failure?.suggestion, retryWords(answer.retryAt, answer.needsRetry)].filter(Boolean).join(' ')}
+            </Notice>
+            {answer.brokerState === 'failed' && again !== undefined ? <TryAgain entry={entry} onRetried={again} /> : null}
+          </>
+        )}
+        <KeptLine broker={answer.broker} />
       </Stack>
     );
   } else {
-    body = answer.kind === 'node' ? <NodeValues live={answer} history={history} /> : <GuestValues live={answer} history={history} />;
+    body = (
+      <Stack gap={12}>
+        <KeptLine broker={answer.broker} />
+        {answer.kind === 'node' ? <NodeValues live={answer} history={history} /> : <GuestValues live={answer} history={history} />}
+      </Stack>
+    );
   }
   return (
     <Stack gap={12} pad={12}>

@@ -3,11 +3,12 @@ import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewde
 import { useCallback, useEffect, useState } from 'react';
 
 import { retryWords, TryAgain } from '../broker/retry';
+import { Canceled, KeptLine, Starting } from '../broker/start';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 import { formatBytes } from '../utils/format';
 
-import { drivesOf, headerOf, interfacesOf, processesOf, servicesOf, socketsOf, threadsOf, unavailableOf, type DriveRow, type InterfaceRow, type ProcessRow, type ServiceRow, type SocketRow, type ThreadRow } from './model';
+import { brokerOfAnswer, drivesOf, headerOf, interfacesOf, processesOf, servicesOf, socketsOf, threadsOf, unavailableOf, type DriveRow, type InterfaceRow, type ProcessRow, type ServiceRow, type SocketRow, type ThreadRow } from './model';
 
 /** The types with a Host tab: a node's views and a guest's Host view. */
 export const HOST_TYPES: ReadonlySet<string> = new Set([RESOURCE_KEYS.node, RESOURCE_KEYS.virtualMachine, RESOURCE_KEYS.container]);
@@ -24,6 +25,9 @@ const NODE_VIEWS = [
   { value: 'host-sockets', label: 'Sockets' },
   { value: 'host-drives', label: 'Disks and drives' },
 ] as const;
+
+/** How often a view asks again while the broker starts. */
+export const START_POLL_MS = 2_000;
 
 /** A view's filters as typed: a name, a PID, a guest (qemu/300, lxc/201 or a VMID) and a state. */
 export type Filters = { readonly name: string; readonly pid: string; readonly guest: string; readonly state: string };
@@ -68,19 +72,30 @@ type Done = { readonly key: string; readonly round: number; readonly answer?: un
  */
 function useHostRead(entry: Entry, action: string, input: Record<string, string | number>): Read & { readonly refresh: () => void } {
   const [round, setRound] = useState(0);
+  // While the broker starts, which takes minutes over a slow link, the view asks again every 2 s: the answer carries the progress, and asking keeps the plugin's hold on the start.
+  const [tick, setTick] = useState(0);
   const [done, setDone] = useState<Done | undefined>(undefined);
   const route = entry.record.route;
   const reference = entry.record.record.reference;
   const key = JSON.stringify([action, input]);
   useEffect(() => {
     const abort = new AbortController();
+    let timer: number | undefined;
     callAction({ pluginID: PLUGIN_ID, request: { route, action, input: jsonToValue(input), reference }, signal: abort.signal })
-      .then((value) => !abort.signal.aborted && setDone({ key, round, answer: valueToJSON(value) }))
+      .then((value) => {
+        if (abort.signal.aborted) return;
+        const answer = valueToJSON(value);
+        setDone({ key, round, answer });
+        if (unavailableOf(answer)?.broker.state === 'starting') timer = window.setTimeout(() => setTick((n) => n + 1), START_POLL_MS);
+      })
       .catch((failure: unknown) => !abort.signal.aborted && setDone({ key, round, error: parseAppError(failure).detail }));
-    return () => abort.abort();
-    // The view reads the object the page names, again only on Refresh, another view or other filters.
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+    };
+    // The view reads the object the page names, again on Refresh, another view or other filters, and while the broker starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, round]);
+  }, [key, round, tick]);
   const refresh = useCallback(() => setRound((n) => n + 1), []);
   if (done?.key !== key) return { busy: true, refresh };
   return { answer: done.answer, error: done.error, busy: done.round !== round, refresh };
@@ -169,6 +184,8 @@ const CPU_WORDS =
 function Preamble({ read, entry, again }: { readonly read: Read; readonly entry: Entry; readonly again: () => void }): React.ReactNode | undefined {
   if (read.answer === undefined) return <Notice tone={read.error === undefined ? 'info' : 'error'} live="status">{read.error ?? 'Reading from the node’s systems broker…'}</Notice>;
   const unavailable = unavailableOf(read.answer);
+  if (unavailable?.broker.state === 'starting') return <Starting entry={entry} broker={unavailable.broker} onCanceled={again} />;
+  if (unavailable?.broker.canceled === true) return <Canceled entry={entry} onRetried={again} />;
   if (unavailable !== undefined) {
     return (
       <Stack gap={8}>
@@ -176,6 +193,7 @@ function Preamble({ read, entry, again }: { readonly read: Read; readonly entry:
           {NO_VIEW[unavailable.state] ?? [unavailable.message, retryWords(unavailable.retryAt, unavailable.needsRetry)].filter(Boolean).join(' ')}
         </Notice>
         {unavailable.state === 'failed' ? <TryAgain entry={entry} onRetried={again} /> : null}
+        <KeptLine broker={unavailable.broker} />
       </Stack>
     );
   }
@@ -334,6 +352,7 @@ export function HostTab({ entry }: { readonly entry: Entry }) {
       {preamble ?? (
         <>
           {read.error === undefined ? null : <Notice tone="error">{read.error}</Notice>}
+          <KeptLine broker={brokerOfAnswer(read.answer)} />
           <Limits answer={read.answer} action={action} />
           {node ? <NodeView action={action} answer={read.answer} /> : <GuestView answer={read.answer} />}
         </>

@@ -1,0 +1,86 @@
+import * as runtime from '@omniviewdev/runtime/ui/v2';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { RESOURCE_KEYS } from '../constants';
+import { entryOf } from '../kinds/testing';
+
+import { KeptSection } from './keptSection';
+
+vi.mock('@omniviewdev/runtime/ui/v2', async (load) => ({ ...(await load<typeof runtime>()), callAction: vi.fn(), runAction: vi.fn() }));
+
+const node = entryOf(RESOURCE_KEYS.node, 'node/pve1', { node: 'pve1', status: 'online' });
+const target = { route: node.record.route, reference: node.record.record.reference };
+const answer = (value: unknown) => runtime.jsonToValue(value as Parameters<typeof runtime.jsonToValue>[0]);
+const asked = () => vi.mocked(runtime.callAction).mock.calls.map(([options]) => options.request.action);
+const KEPT = { state: 'kept', version: 'v0.4.0', size: 15_823_008, checkedSecondsAgo: 0 };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.mocked(runtime.callAction).mockReset();
+  vi.mocked(runtime.runAction).mockReset();
+});
+afterEach(() => vi.useRealTimers());
+
+const open = async () => {
+  render(<KeptSection target={target} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+};
+
+describe('the broker kept on the node', () => {
+  it('asks the node when the section opens and again only when the person asks, never by a timer', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: true, kept: KEPT } }));
+    await open();
+    expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+    });
+    expect(asked()).toEqual(['broker-kept']);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Ask the node again' })));
+    expect(asked()).toEqual(['broker-kept', 'broker-kept']);
+  });
+
+  it('offers the removal for a copy that is left over with the option off, and removes it only after the host confirmed', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: false, kept: KEPT } }));
+    await open();
+    expect(screen.getByText(/keep_broker is not set, so nothing new is kept on the node; the copy there is left from an earlier time/)).toBeInTheDocument();
+    vi.mocked(runtime.runAction).mockResolvedValue({ status: 'cancelled' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
+    expect(screen.getByRole('button', { name: 'Remove from the node' })).toBeInTheDocument();
+    expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
+    vi.mocked(runtime.runAction).mockResolvedValue({ status: 'ok', value: answer({ broker: { state: 'idle', canceled: true, kept: { state: 'none', checkedSecondsAgo: 0 } } }) });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
+    expect(vi.mocked(runtime.runAction).mock.calls.map(([options]) => options.request.action)).toEqual(['broker-remove-kept', 'broker-remove-kept']);
+    expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Not kept on the node\. The broker is stopped/)).toBeInTheDocument();
+  });
+
+  it('offers no removal where nothing is kept, and offers it where another version lies', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer({ broker: { state: 'idle', keepBroker: true, kept: { state: 'none', checkedSecondsAgo: 0 } } }));
+    await open();
+    expect(screen.getByText('Not kept on the node')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer({ broker: { state: 'idle', keepBroker: true, kept: { state: 'foreign_version', checkedSecondsAgo: 0 } } }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Ask the node again' })));
+    expect(screen.getByText('Another version of the broker is on the node')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove from the node' })).toBeInTheDocument();
+  });
+
+  it('shows why the node could not be asked, and the true reason a removal failed', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(
+      answer({ broker: { state: 'idle', kept: { state: 'unknown' } }, failure: { title: 'Host key not approved', message: 'The key of pve1 is not trusted yet.', suggestion: 'Approve it first.' } }),
+    );
+    await open();
+    expect(screen.getByText('Host key not approved: The key of pve1 is not trusted yet.: Approve it first.')).toBeInTheDocument();
+    expect(screen.getByText('The node did not say what it keeps of the broker.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', kept: KEPT } }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Ask the node again' })));
+    vi.mocked(runtime.runAction).mockResolvedValue({ status: 'error', code: 'UNAVAILABLE', message: 'The directory that the broker is kept in is not private to the SSH account. Nothing was removed.' });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
+    expect(screen.getByText(/is not private to the SSH account\. Nothing was removed\./)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove from the node' })).toBeInTheDocument();
+  });
+});

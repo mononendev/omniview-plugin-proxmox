@@ -46,7 +46,8 @@ describe('live answers', () => {
   });
 
   it('says why there are no values', () => {
-    expect(liveOf({ available: false, broker: { state: 'failed', retryAt: '2026-12-27T18:00:05Z' }, failure: { title: 'Broker did not start', message: 'm', suggestion: 's' } }, 'node')).toEqual({
+    const answer = liveOf({ available: false, broker: { state: 'failed', retryAt: '2026-12-27T18:00:05Z' }, failure: { title: 'Broker did not start', message: 'm', suggestion: 's' } }, 'node');
+    expect(answer).toMatchObject({
       kind: 'none',
       brokerState: 'failed',
       failure: { title: 'Broker did not start', message: 'm', suggestion: 's' },
