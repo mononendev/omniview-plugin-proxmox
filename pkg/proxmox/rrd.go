@@ -63,7 +63,16 @@ func (c *Client) GuestRRD(ctx context.Context, node, guestType string, vmid int,
 	return c.rrd(ctx, fmt.Sprintf("/nodes/%s/%s/%d/rrddata", url.PathEscape(node), guestType, vmid), frame)
 }
 
+// rrd shares the read of a path and timeframe among the callers of a moment: the current and the range query of
+// a page, and the signal round, ask for the same samples at once. The samples are read-only.
 func (c *Client) rrd(ctx context.Context, path string, frame RRDTimeframe) ([]RRDPoint, error) {
+	now := c.health.clock()
+	return c.shared.rrd.do(ctx, path+"?"+string(frame), now, now, func(ctx context.Context) ([]RRDPoint, error) {
+		return c.readRRD(ctx, path, frame)
+	})
+}
+
+func (c *Client) readRRD(ctx context.Context, path string, frame RRDTimeframe) ([]RRDPoint, error) {
 	var raw []map[string]json.RawMessage
 	q := url.Values{"timeframe": {string(frame)}, "cf": {"AVERAGE"}}
 	if err := c.get(ctx, path, q, &raw); err != nil {

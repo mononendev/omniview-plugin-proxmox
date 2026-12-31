@@ -14,6 +14,11 @@ import (
 	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
 )
 
+// trimArray is the inside of a JSON array.
+func trimArray(s string) string {
+	return strings.Trim(strings.TrimSpace(s), "[]")
+}
+
 // TestDeclaredEdgesResolveToListedResources reads every declared extractor
 // field path from the enumerated bodies, as the host's graph indexer does,
 // and checks each extracted ID is the ID of an enumerated resource of the
@@ -42,7 +47,12 @@ func TestDeclaredEdgesResolveToListedResources(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := configs[r.URL.Path]
 		if r.URL.Path == "/api2/json/cluster/resources" {
-			body, ok = byType[r.URL.Query().Get("type")]
+			typ := r.URL.Query().Get("type")
+			body, ok = byType[typ]
+			if typ == "" {
+				// Without a type the list holds every type: the three arrays joined.
+				body, ok = "["+strings.Join([]string{trimArray(byType["node"]), trimArray(byType["storage"]), trimArray(byType["vm"])}, ",")+"]", true
+			}
 		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)

@@ -170,6 +170,11 @@ func noCephPVE(extra http.HandlerFunc) http.HandlerFunc {
 		switch {
 		case r.URL.Path == "/api2/json/version":
 			_, _ = w.Write([]byte(`{"data":{"version":"8.2","release":"8.2","repoid":"x"}}`))
+		case r.URL.Path == "/api2/json/cluster/resources" && r.URL.Query().Get("type") == "":
+			_, _ = w.Write([]byte(`{"data":[{"id":"node/pve1","type":"node","node":"pve1","status":"online"},` +
+				`{"id":"qemu/100","type":"qemu","vmid":100,"node":"pve1"},` +
+				`{"id":"qemu/101","type":"qemu","vmid":101,"node":"pve1"},` +
+				`{"id":"qemu/102","type":"qemu","vmid":102,"node":"pve1","maxmem":18446744073709551615}]}`))
 		case r.URL.Path == "/api2/json/cluster/resources" && r.URL.Query().Get("type") == "vm":
 			_, _ = w.Write([]byte(`{"data":[` +
 				`{"id":"qemu/100","type":"qemu","vmid":100,"node":"pve1"},` +

@@ -103,6 +103,12 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				return finish(err, false)
 			}
 			span.AddEvent("version")
+			// The cluster's identifier does not wait for the Ceph probe: both start now.
+			quorumRead := make(chan proxmox.Quorum, 1)
+			go func() {
+				quorum, _ := client.ClusterQuorum(ctx)
+				quorumRead <- quorum
+			}()
 			hasCeph, err := probeCeph(ctx, client)
 			if err != nil {
 				return finish(err, false)
@@ -125,7 +131,7 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			nodeaccess.Register(conn.ID, m)
 			// The cluster's identifier needs Sys.Audit on /: a token without it
 			// connects all the same, and its findings are the connection's own.
-			quorum, _ := client.ClusterQuorum(ctx)
+			quorum := <-quorumRead
 			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph, clusterID: quorum.ClusterID})
 			return finish(nil, hasCeph)
 		},

@@ -286,11 +286,11 @@ func (c *Client) dialTerminal(
 // websocketHTTPClient shares the API client's TLS settings but speaks
 // HTTP/1.1 only: the websocket upgrade does not exist in HTTP/2.
 func (c *Client) websocketHTTPClient() *http.Client {
-	base, ok := c.http.Transport.(*http.Transport)
-	if !ok {
-		return c.http
-	}
-	transport := base.Clone()
+	transport := c.shared.action.transport.Clone()
+	// A console lives as long as the person keeps it: no idle limit and no bound on the connections, which are not
+	// the pool's.
+	transport.IdleConnTimeout = 0
+	transport.MaxConnsPerHost = 0
 	transport.ForceAttemptHTTP2 = false
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	if transport.TLSClientConfig != nil {

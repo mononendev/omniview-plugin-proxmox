@@ -81,12 +81,35 @@ func (r *recordedPVE) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	r.asked = append(r.asked, key)
 	answer, ok := r.answers[key]
+	if key == "/cluster/resources" {
+		// Without a type the list holds every type: the typed lists joined.
+		answer, ok = r.resourcesOf("node", "storage", "vm")
+	}
 	r.mu.Unlock()
 	if !ok {
 		http.Error(w, "Permission check failed", http.StatusForbidden)
 		return
 	}
 	_, _ = w.Write([]byte(`{"data":` + string(answer) + `}`))
+}
+
+// resourcesOf joins the typed /cluster/resources answers into the untyped one; the caller holds the lock.
+func (r *recordedPVE) resourcesOf(types ...string) (json.RawMessage, bool) {
+	var all []json.RawMessage
+	found := false
+	for _, typ := range types {
+		raw, ok := r.answers["/cluster/resources?type="+typ]
+		if !ok {
+			continue
+		}
+		found = true
+		var part []json.RawMessage
+		if err := json.Unmarshal(raw, &part); err == nil {
+			all = append(all, part...)
+		}
+	}
+	out, _ := json.Marshal(all)
+	return out, found
 }
 
 // mustField is one member of a JSON object.

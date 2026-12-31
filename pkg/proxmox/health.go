@@ -123,7 +123,12 @@ type cacheEntry struct {
 
 // Now is the time of the client's checks: the clock that SetClock gave, or the
 // system's.
-func (c *Client) Now() time.Time { return c.health.clock() }
+func (c *Client) Now() time.Time {
+	if c == nil {
+		return time.Now()
+	}
+	return c.health.clock()
+}
 
 // SetClock makes the reads of the checks see the time that now gives: a test
 // replays recorded answers at the time they were recorded.
@@ -212,15 +217,38 @@ func cacheRead[T any](ctx context.Context, c *Client, key string, ttl time.Durat
 	return value, err
 }
 
-// RecentClusterResources is ClusterResources read at most every nine seconds:
-// what the facts of one kind read of the others, which their own sources read
-// every ten.
-// A failed read is not kept: the sources that share it each poll it again,
-// as they would alone, also one that waited for it.
+// RecentClusterResources is ClusterResources of one type from the one read of
+// the whole list that the readers of a moment share: a poll round (WithRound)
+// shares what began no earlier than shareWindow before the round, any other
+// caller what is running or began no earlier than shareWindow before it. One
+// request serves the nodes, storages and guests that the sources of a round
+// list. A write drops the read, and a read that began before it is not used
+// after it. A failed read is not kept: only those that waited for it share
+// its error.
 func (c *Client) RecentClusterResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
-	return cacheRead(ctx, c, "resources/"+string(typ), 9*time.Second, time.Time{}, false, func(ctx context.Context) ([]ClusterResource, error) {
-		return c.ClusterResources(ctx, typ)
+	now := c.health.clock()
+	ref, ok := roundStart(ctx)
+	if !ok {
+		ref = now
+	}
+	all, err := c.shared.resources.do(ctx, "all", now, ref, func(ctx context.Context) ([]ClusterResource, error) {
+		return c.fetchResources(ctx, "")
 	})
+	if err != nil {
+		return nil, err
+	}
+	return resourcesOfType(all, typ), nil
+}
+
+// resourcesOfType keeps the entries that GET /cluster/resources?type=typ lists.
+func resourcesOfType(all []ClusterResource, typ ResourceType) []ClusterResource {
+	out := make([]ClusterResource, 0, len(all))
+	for _, e := range all {
+		if typ == ResourceTypeVM && (e.Type == "qemu" || e.Type == "lxc") || string(typ) == e.Type {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // Permissions are the privileges of the token by ACL path, as

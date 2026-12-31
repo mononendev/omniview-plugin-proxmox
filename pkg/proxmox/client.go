@@ -105,7 +105,9 @@ type Client struct {
 	// console holds the optional user login for console sessions, which
 	// PVE does not open for API tokens.
 	console consoleLogin
-	http    *http.Client
+	// shared holds the connections and the shared reads of this API identity; ref gives it back on Close.
+	shared  *apiShared
+	ref     *clientRef
 	ceph    cephRoute
 	storage guestDetailCache
 	health  healthCache
@@ -123,6 +125,7 @@ func NewClient(c Cluster) (*Client, error) {
 	}
 
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: c.InsecureSkipVerify} //nolint:gosec // explicit per-cluster opt-in
+	var caPEM []byte
 	if c.CAFile != "" {
 		path, err := ExpandPath(c.CAFile)
 		if err != nil {
@@ -137,24 +140,28 @@ func NewClient(c Cluster) (*Client, error) {
 			return nil, fmt.Errorf("cluster %q: ca_file contains no PEM certificates", c.ID)
 		}
 		tlsCfg.RootCAs = pool
+		caPEM = pem
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = tlsCfg
-
-	return &Client{
+	// Last, so that a client that fails to build holds no reference. No session cache: every connection verifies
+	// the server's certificate, as it always did.
+	client := &Client{
 		ClusterID: c.ID,
 		base:      base,
 		auth:      "PVEAPIToken=" + c.TokenID + "=" + c.TokenSecret,
 		tokenID:   c.TokenID,
 		console:   consoleLoginFor(c),
-		http:      &http.Client{Transport: transport, Timeout: requestTimeout},
-	}, nil
+		shared:    acquireShared(keyOf(c, caPEM), tlsCfg),
+	}
+	client.ref = newClientRef(client, client.shared)
+	return client, nil
 }
 
-// Close releases idle connections.
+// Close gives back the client's share of the connections; the last client of an API identity closes them.
 func (c *Client) Close() {
-	c.http.CloseIdleConnections()
+	if c.ref != nil {
+		c.ref.release()
+	}
 }
 
 // Version returns the API server version; it doubles as the auth check.
@@ -164,10 +171,19 @@ func (c *Client) Version(ctx context.Context) (Version, error) {
 	return v, err
 }
 
-// ClusterResources lists cluster-wide resources of one type.
+// ClusterResources lists cluster-wide resources of one type, read now.
 func (c *Client) ClusterResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
+	return c.fetchResources(ctx, typ)
+}
+
+// fetchResources reads /cluster/resources; an empty typ asks for every type.
+func (c *Client) fetchResources(ctx context.Context, typ ResourceType) ([]ClusterResource, error) {
 	var raw []json.RawMessage
-	if err := c.get(ctx, "/cluster/resources", url.Values{"type": {string(typ)}}, &raw); err != nil {
+	var query url.Values
+	if typ != "" {
+		query = url.Values{"type": {string(typ)}}
+	}
+	if err := c.get(ctx, "/cluster/resources", query, &raw); err != nil {
 		return nil, err
 	}
 	out := make([]ClusterResource, 0, len(raw))
@@ -234,6 +250,12 @@ func (c *Client) authorizeToken(req *http.Request) {
 // span, a log line and metrics per call; none carries a body, header, query
 // or provider error text.
 func (c *Client) send(ctx context.Context, authorize func(*http.Request), kind WriteKind, method, path string, query, form url.Values, into any) error {
+	if method != http.MethodGet {
+		// A read that began before the write must not be used after it, and one that begins while it runs may see
+		// either state: neither is shared.
+		c.shared.resources.invalidate()
+		defer c.shared.resources.invalidate()
+	}
 	route := apiRoute(path)
 	attrs := []attribute.KeyValue{
 		attribute.String("http.request.method", method),
@@ -286,6 +308,20 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 	}
 	u.RawQuery = query.Encode()
 
+	// A person's action, a write or a read that belongs to one has its own connections: four slow reads of the
+	// background cannot hold it up.
+	p := c.shared.background
+	if method != http.MethodGet || isAction(ctx) {
+		p = c.shared.action
+	}
+	release, err := p.acquire(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
@@ -300,7 +336,7 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	resp, err := c.http.Do(req)
+	resp, err := p.http.Do(req)
 	if err != nil {
 		return 0, 0, err
 	}

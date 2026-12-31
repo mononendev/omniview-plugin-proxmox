@@ -52,10 +52,13 @@ func nextPoll(now time.Time) time.Duration {
 
 type polledKey struct{}
 
-// polled marks the reads of a source's poll: they share one read of each
-// /cluster/resources type (RecentClusterResources). A Get or a list that a
-// person asked for reads it again.
-func polled(ctx context.Context) context.Context { return context.WithValue(ctx, polledKey{}, true) }
+// polled marks the reads of a source's poll as one round that began now: they
+// share the one read of /cluster/resources that the sources of the round
+// start (RecentClusterResources). A Get or a list that a person asked for
+// reads it again.
+func polled(ctx context.Context, client *proxmox.Client) context.Context {
+	return proxmox.WithRound(context.WithValue(ctx, polledKey{}, true), client.Now())
+}
 
 // clusterResources is ClusterResources, shared by the sources that poll at
 // once.
@@ -131,7 +134,7 @@ func (p *pollSource) poll(ctx context.Context, initial bool) error {
 }
 
 func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
-	entries, err := p.kind.fetch(polled(ctx), p.client)
+	entries, err := p.kind.fetch(polled(ctx, p.client), p.client)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

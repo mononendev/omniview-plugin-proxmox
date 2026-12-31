@@ -56,7 +56,7 @@ func (c *Client) FindGuest(ctx context.Context, id string) (GuestRef, error) {
 	if !ok || vmid == "" || (typ != "qemu" && typ != "lxc") {
 		return GuestRef{}, &GuestNotFoundError{ID: id}
 	}
-	all, err := c.ClusterResources(ctx, ResourceTypeVM)
+	all, err := c.ClusterResources(forAction(ctx), ResourceTypeVM)
 	if err != nil {
 		return GuestRef{}, err
 	}
@@ -143,7 +143,7 @@ func (c *Client) HARequestedState(ctx context.Context, g GuestRef) (state string
 	var resource struct {
 		State string `json:"state"`
 	}
-	err = c.get(ctx, "/cluster/ha/resources/"+url.PathEscape(sid), nil, &resource)
+	err = c.get(forAction(ctx), "/cluster/ha/resources/"+url.PathEscape(sid), nil, &resource)
 	var apiErr *APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusInternalServerError && strings.HasPrefix(apiErr.Reason, "no such resource"):
@@ -179,7 +179,7 @@ func (c *Client) ActiveTasks(ctx context.Context, g GuestRef) ([]Task, error) {
 // /cluster/resources, which can be some seconds old.
 func (c *Client) GuestState(ctx context.Context, g GuestRef) (GuestState, error) {
 	var state GuestState
-	err := c.get(ctx, g.path("/status/current"), nil, &state)
+	err := c.get(forAction(ctx), g.path("/status/current"), nil, &state)
 	return state, err
 }
 
@@ -228,7 +228,7 @@ func (c *Client) GuestConfig(ctx context.Context, g GuestRef) (map[string]any, s
 // VMPending returns Proxmox's current and pending VM configuration entries.
 func (c *Client) VMPending(ctx context.Context, g GuestRef) ([]any, error) {
 	var raw json.RawMessage
-	if err := c.get(ctx, g.path("/pending"), nil, &raw); err != nil {
+	if err := c.get(forAction(ctx), g.path("/pending"), nil, &raw); err != nil {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -390,7 +390,7 @@ func (c *Client) AgentExec(ctx context.Context, g GuestRef, command []string, in
 func (c *Client) AgentExecStatus(ctx context.Context, g GuestRef, pid int64) (AgentExecStatus, error) {
 	var status AgentExecStatus
 	query := url.Values{"pid": {strconv.FormatInt(pid, 10)}}
-	if err := c.get(ctx, g.path("/agent/exec-status"), query, &status); err != nil {
+	if err := c.get(forAction(ctx), g.path("/agent/exec-status"), query, &status); err != nil {
 		return AgentExecStatus{}, err
 	}
 	return status, nil

@@ -39,6 +39,11 @@ func (f *identityPVE) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(`"UPID:pve1:1"`)
 	case path == "/version":
 		answer(`{"version":"8.4.14"}`)
+	case path == "/cluster/resources" && r.URL.Query().Get("type") == "":
+		answer(`[{"id":"node/pve1","type":"node","node":"pve1","status":"online"},` +
+			`{"id":"storage/pve1/local","type":"storage","storage":"local","node":"pve1"},` +
+			`{"id":"qemu/100","type":"qemu","vmid":100,"node":"pve1","name":"web","status":"stopped"},` +
+			`{"id":"lxc/200","type":"lxc","vmid":200,"node":"pve1","name":"ct","status":"stopped"}]`)
 	case path == "/cluster/resources" && r.URL.Query().Get("type") == "node":
 		answer(`[{"id":"node/pve1","type":"node","node":"pve1","status":"online"}]`)
 	case path == "/cluster/resources" && r.URL.Query().Get("type") == "storage":
