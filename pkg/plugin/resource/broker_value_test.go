@@ -132,6 +132,16 @@ func TestTheTimeLeftIsShownLateAndRounded(t *testing.T) {
 	if v, _ := at(2_000_000, total, 1_000_000, 20*time.Second); v != int64(90) {
 		t.Fatalf("rate from the first sight: %v", v)
 	}
+	// A rate near zero gives a time that no upload can take: it ends at 15 minutes at the latest.
+	if _, there := at(1_000_001, 6_400_000, 1_000_000, 10*time.Second); there {
+		t.Fatal("a time left beyond 15 minutes")
+	}
+	if v, there := at(1_020_000, 1_020_000+900_000, 0, 1020*time.Second); !there || v != int64(900) {
+		t.Fatalf("15 minutes left: %v %v", v, there)
+	}
+	if _, there := at(1_020_000, 1_020_000+901_000, 0, 1020*time.Second); there {
+		t.Fatal("a time left above 15 minutes")
+	}
 	for _, c := range []struct {
 		left int64
 		want int64
@@ -220,6 +230,11 @@ func TestAnAPIFailureOfAGuestPageIsWordedFromItsClass(t *testing.T) {
 		{&proxmox.APIError{StatusCode: 401}, "FORBIDDEN", "rejected the API token"},
 		{&proxmox.APIError{StatusCode: 403}, "FORBIDDEN", "PVEAuditor"},
 		{&proxmox.GuestNotFoundError{ID: "qemu/100"}, "NOT_FOUND", "does not list this guest"},
+		{&proxmox.GuestReplacedError{}, "NOT_FOUND", "was replaced"},
+		{&proxmox.APIError{StatusCode: 404}, "NOT_FOUND", "HTTP 404"},
+		{&proxmox.APIError{StatusCode: 501}, "UNSUPPORTED", "HTTP 501"},
+		{&proxmox.APIError{StatusCode: 400}, "INVALID_REQUEST", "HTTP 400"},
+		{errors.New("something else"), "UNAVAILABLE", "reason that the plugin cannot name"},
 	} {
 		got := apiReadError(c.err)
 		var op *resourcev2.ResourceOperationError
@@ -227,7 +242,7 @@ func TestAnAPIFailureOfAGuestPageIsWordedFromItsClass(t *testing.T) {
 			t.Errorf("%v: %v", c.err, got)
 			continue
 		}
-		if strings.Contains(op.Message, "provider could not") || strings.Contains(op.Message, "pve.example") {
+		if strings.Contains(op.Message, "provider could not") || strings.Contains(op.Message, "pve.example") || strings.Contains(op.Message, "(other)") || strings.Contains(op.Message, "(replaced)") {
 			t.Errorf("%v: %q", c.err, op.Message)
 		}
 	}

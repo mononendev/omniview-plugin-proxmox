@@ -195,10 +195,22 @@ func apiReadError(err error) error {
 		return fail("TIMEOUT", "Proxmox VE did not answer in time", asking+"Proxmox VE did not answer in time (the link may be down or slow).")
 	case "network":
 		return fail("UNAVAILABLE", "Proxmox VE not reachable", asking+"Proxmox VE could not be reached (network error: the link may be down).")
+	case "replaced":
+		return fail("NOT_FOUND", "Guest replaced", "Another guest now has this guest's ID in Proxmox VE: this one was replaced. Open the new one from the list.")
 	case "api":
+		// Asking again cannot change a refusal of the request itself: not found, not supported, or a request that Proxmox VE
+		// refuses. A server that fails (5xx) may pass.
+		switch {
+		case status == http.StatusNotFound:
+			return fail("NOT_FOUND", "Not found in Proxmox VE", asking+"Proxmox VE has no such object (HTTP 404).")
+		case status == http.StatusNotImplemented:
+			return fail("UNSUPPORTED", "Not supported by Proxmox VE", asking+"This Proxmox VE does not support the request (HTTP 501).")
+		case status >= 400 && status < 500:
+			return fail("INVALID_REQUEST", "Refused by Proxmox VE", fmt.Sprintf(asking+"Proxmox VE refused the request (HTTP %d).", status))
+		}
 		return fail("UNAVAILABLE", "Proxmox VE answered with an error", fmt.Sprintf(asking+"Proxmox VE answered with an error (HTTP %d).", status))
 	}
-	return fail("UNAVAILABLE", "Proxmox VE could not be asked", asking+"The request to Proxmox VE failed ("+class+").")
+	return fail("UNAVAILABLE", "Proxmox VE could not be asked", asking+"The request to Proxmox VE failed for a reason that the plugin cannot name.")
 }
 
 // lastNodes is the node that the API last named for each guest, by connection and guest ID.
@@ -207,7 +219,11 @@ var lastNodes sync.Map
 // startingWithoutAPI answers a guest's read while the API fails, when the broker of the node that the API last named
 // for the guest is starting: its state, with the progress, does not depend on the API, and a page that keeps asking
 // keeps the start held. Any other failure of the API stays the answer.
-func startingWithoutAPI(request resourcev2.ActionRequest) (resourcev2.Value, bool) {
+func startingWithoutAPI(request resourcev2.ActionRequest, apiErr error) (resourcev2.Value, bool) {
+	// A refusal (not found, not allowed) says that the page's guest is not to be read: the start of a node is not its answer.
+	if op, ok := errors.AsType[*resourcev2.ResourceOperationError](apiErr); !ok || (op.Code != "UNAVAILABLE" && op.Code != "TIMEOUT") {
+		return resourcev2.Value{}, false
+	}
 	node, ok := lastNodes.Load(request.Route.Connection + "/" + request.Reference.Address.ID)
 	m, found := nodeaccess.Lookup(request.Route.Connection)
 	if !ok || !found {
@@ -226,7 +242,7 @@ func startingWithoutAPI(request resourcev2.ActionRequest) (resourcev2.Value, boo
 func (k *kind) guestLive(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (resourcev2.Value, error) {
 	g, vmid, err := k.guestOnNode(ctx, client, request)
 	if err != nil {
-		if value, ok := startingWithoutAPI(request); ok {
+		if value, ok := startingWithoutAPI(request, err); ok {
 			return value, nil
 		}
 		return resourcev2.Value{}, err

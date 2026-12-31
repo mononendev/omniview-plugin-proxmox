@@ -295,13 +295,14 @@ func TestAGuestPageGetsTheStartWhileTheAPIFails(t *testing.T) {
 	c := sdkClient(t, p)
 	request := resourcev2.ActionRequest{Route: resourcev2.AccessRoute{Connection: "lab"}, Reference: ref(typeVM, "qemu/100")}
 	lastNodes.Store("lab/qemu/100", "pve1")
-	if _, ok := startingWithoutAPI(request); ok {
+	passing := apiReadError(context.DeadlineExceeded)
+	if _, ok := startingWithoutAPI(request, passing); ok {
 		t.Fatal("answered before any start")
 	}
 	if answer := callOverSDK(t, c, ref(typeNode, "node/pve1"), actionLive); answer["broker"].(map[string]any)["state"] != "starting" {
 		t.Skipf("the local upload was quicker than the test: %v", answer["broker"])
 	}
-	value, ok := startingWithoutAPI(request)
+	value, ok := startingWithoutAPI(request, passing)
 	if !ok {
 		t.Fatal("no answer while the node's broker starts")
 	}
@@ -313,9 +314,15 @@ func TestAGuestPageGetsTheStartWhileTheAPIFails(t *testing.T) {
 	if answer["available"] != false || answer["broker"].(map[string]any)["state"] != "starting" {
 		t.Fatalf("%v", answer)
 	}
+	// A refusal of the API is no reason to show the start of a node as the guest's answer.
+	for _, refusal := range []error{&proxmox.APIError{StatusCode: 403}, &proxmox.APIError{StatusCode: 404}, &proxmox.GuestNotFoundError{ID: "qemu/100"}} {
+		if _, ok := startingWithoutAPI(request, apiReadError(refusal)); ok {
+			t.Fatalf("answered for the refusal %v", refusal)
+		}
+	}
 	other := request
 	other.Reference = ref(typeVM, "qemu/999")
-	if _, ok := startingWithoutAPI(other); ok {
+	if _, ok := startingWithoutAPI(other, passing); ok {
 		t.Fatal("answered for a guest the API never named")
 	}
 }

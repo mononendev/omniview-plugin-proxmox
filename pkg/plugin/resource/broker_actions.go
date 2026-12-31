@@ -266,6 +266,8 @@ func keptReasonWords(reason bootstrap.KeptReason) string {
 }
 
 const (
+	// maxTimeLeft is the longest time left that is shown, in seconds.
+	maxTimeLeft = 15 * 60
 	// estimateAfter and estimateShare: the first estimates of an upload are far off, so none is shown before the
 	// upload has run this long and this much of it has arrived. The same rule is in the Ceph plugin.
 	estimateAfter = 10 * time.Second
@@ -285,6 +287,11 @@ func timeLeft(status nodebroker.Status, seen nodeaccess.UploadSeen) (int64, bool
 	}
 	rate := float64(gained) / seen.Age.Seconds()
 	seconds := int64(math.Ceil(float64(status.BytesTotal-status.BytesSent) / rate))
+	// An upload ends at 15 minutes at the latest, so a time beyond that is the noise of a rate near zero. The same
+	// limit is in the Ceph plugin.
+	if seconds > maxTimeLeft {
+		return 0, false
+	}
 	if seconds >= 30 {
 		seconds = (seconds + 5) / 10 * 10
 	}

@@ -237,4 +237,38 @@ describe('a start that waits for the person', () => {
     expect(screen.getByText('Proxmox VE does not list this guest any more.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
+
+  // The three rules of the retry, each pinned: a code of refusal without a class, a class of refusal without a code,
+  // and the longest pause.
+  it('treats a FORBIDDEN code as a refusal even when the host names no class', async () => {
+    vi.mocked(runtime.callAction).mockRejectedValue(Object.assign(new Error('x'), { type: 'about:blank', title: 'f', status: 403, detail: 'The API token may not read this.', code: 'FORBIDDEN' }));
+    render(<LiveTab entry={vm} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 40);
+    });
+    expect(calls()).toEqual(['live']);
+  });
+
+  it('treats the class denied as a refusal even without a code of the plugin', async () => {
+    vi.mocked(runtime.callAction).mockRejectedValue(Object.assign(new Error('x'), { type: 'about:blank', title: 'f', status: 403, detail: 'The person may not read this.', class: 'denied' }));
+    render(<LiveTab entry={vm} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 40);
+    });
+    expect(calls()).toEqual(['live']);
+  });
+
+  it('never waits more than a minute between two questions', async () => {
+    vi.mocked(runtime.callAction).mockRejectedValue(Object.assign(new Error('x'), { type: 'about:blank', title: 'f', status: 503, detail: 'Proxmox VE is busy.', code: 'UNAVAILABLE', class: 'offline' }));
+    render(<LiveTab entry={vm} />);
+    // Asked at 0, 2, 6, 14, 30, 62 s; the next pause is 64 s, so 60 s: asked at 122 s.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(62_000);
+    });
+    expect(calls().length).toBe(6);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_500);
+    });
+    expect(calls().length).toBe(7);
+  });
 });
