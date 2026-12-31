@@ -547,7 +547,7 @@ func TestARemovalThatWorkedButWasNotCheckedKeepsTheNodeStopped(t *testing.T) {
 }
 
 // The age of an upload counts from the first page that saw it, and starts again after a pause.
-func TestTheAgeOfAnUploadCountsFromTheFirstPageThatSawIt(t *testing.T) {
+func TestTheAgeOfAnUploadCountsFromTheFirstPageThatSawItWithTheBytesThen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		node := newNode(10 * time.Minute)
 		life, stop := context.WithCancel(context.Background())
@@ -556,19 +556,19 @@ func TestTheAgeOfAnUploadCountsFromTheFirstPageThatSawIt(t *testing.T) {
 		if err := ask(s); !errors.Is(err, ErrStarting) {
 			t.Fatal(err)
 		}
-		if age := s.uploadAge("pve1", true); age != 0 {
-			t.Fatalf("first sight: %v", age)
+		if seen := s.uploadSeen("pve1", true, 500); seen != (UploadSeen{Base: 500}) {
+			t.Fatalf("first sight: %+v", seen)
 		}
 		time.Sleep(12 * time.Second)
-		if age := s.uploadAge("pve1", true); age != 12*time.Second {
-			t.Fatalf("after 12 s: %v", age)
+		if seen := s.uploadSeen("pve1", true, 90_000); seen != (UploadSeen{Age: 12 * time.Second, Base: 500}) {
+			t.Fatalf("after 12 s: %+v", seen)
 		}
-		if age := s.uploadAge("pve1", false); age != 0 {
-			t.Fatalf("not uploading: %v", age)
+		if seen := s.uploadSeen("pve1", false, 0); seen != (UploadSeen{}) {
+			t.Fatalf("not uploading: %+v", seen)
 		}
 		time.Sleep(5 * time.Second)
-		if age := s.uploadAge("pve1", true); age != 0 {
-			t.Fatalf("a new upload: %v", age)
+		if seen := s.uploadSeen("pve1", true, 7); seen != (UploadSeen{Base: 7}) {
+			t.Fatalf("a new upload: %+v", seen)
 		}
 	})
 }

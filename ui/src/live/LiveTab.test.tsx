@@ -201,4 +201,40 @@ describe('a start that waits for the person', () => {
     expect(screen.getByText(/It stays, because another program or computer uses it\./)).toBeInTheDocument();
     expect(screen.queryByText(/Broker kept on the node/)).not.toBeInTheDocument();
   });
+
+  const failure = (code: string, detail: string, klass: string) => Object.assign(new Error(detail), { type: 'about:blank', title: code, status: 500, detail, code, class: klass });
+
+  it('asks again by itself after a failure that passes, with growing pauses, says why, and recovers', async () => {
+    let up = false;
+    vi.mocked(runtime.callAction).mockImplementation(async () => {
+      if (!up) throw failure('TIMEOUT', 'Proxmox VE did not answer in time (the link may be down or slow).', 'offline');
+      return answer({ available: true, instance: 'a', time: '2026-12-27T17:00:00Z', cpu: { used: 0.5 }, memory: {}, pressure: {}, disks: [], network: [] });
+    });
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText(/did not answer in time \(the link may be down or slow\)\. It is asked again by itself/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000 + 4_000);
+    });
+    expect(calls().length).toBe(3);
+    up = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_100);
+    });
+    expect(screen.getByText('50%')).toBeInTheDocument();
+  });
+
+  it('does not ask again after a refusal', async () => {
+    vi.mocked(runtime.callAction).mockRejectedValue(failure('NOT_FOUND', 'Proxmox VE does not list this guest any more.', 'invalid'));
+    render(<LiveTab entry={vm} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 40);
+    });
+    expect(calls()).toEqual(['live']);
+    expect(screen.getByText('Proxmox VE does not list this guest any more.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
 });

@@ -237,4 +237,80 @@ describe('the Host tab while the broker starts', () => {
     expect(screen.getByText(/It is not known if the copy was removed from the node/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
+
+  // A failure as the host hands it to a page: its own class and code, and the plugin's sentence as the detail.
+  const failure = (code: string, detail: string, klass: string) => Object.assign(new Error(detail), { type: 'about:blank', title: code, status: 500, detail, code, class: klass });
+
+  it('says what is wrong in the plugin’s words, asks again by itself with growing pauses, recovers, and has Try again', async () => {
+    vi.useFakeTimers();
+    const sentence = 'The plugin asks Proxmox VE on which node a guest runs before it reads the node’s broker. Proxmox VE could not be reached (network error: the link may be down).';
+    let up = false;
+    vi.mocked(runtime.callAction).mockImplementation(async () => {
+      if (!up) throw failure('UNAVAILABLE', sentence, 'offline');
+      return answer({ available: true, shown: 1, matched: 1, processes: [{ id: '1:2', pid: 1, name: 'systemd', user: '0' }] });
+    });
+    render(<HostTab entry={vm} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText(new RegExp(sentence.slice(0, 60)))).toBeInTheDocument();
+    expect(screen.queryByText(/provider could not complete/)).not.toBeInTheDocument();
+    expect(screen.getByText(/It is asked again by itself/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    // Pauses of 2, 4, 8 s: asked at 2 s, 6 s, 14 s.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(calls().length).toBe(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_900);
+    });
+    expect(calls().length).toBe(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(calls().length).toBe(3);
+    up = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_100);
+    });
+    expect(screen.getByText('systemd')).toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it('does not ask again after a refusal, and says why with a button', async () => {
+    vi.useFakeTimers();
+    vi.mocked(runtime.callAction).mockRejectedValue(failure('FORBIDDEN', 'The API token may not read this (HTTP 403). Grant it at least PVEAuditor on /.', 'denied'));
+    render(<HostTab entry={vm} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(START_POLL_MS * 40);
+    });
+    expect(calls()).toEqual(['host-view']);
+    expect(screen.getByText(/PVEAuditor/)).toBeInTheDocument();
+    expect(screen.queryByText(/asked again by itself/)).not.toBeInTheDocument();
+    await act(async () => screen.getByRole('button', { name: 'Try again' }).click());
+    expect(calls()).toEqual(['host-view', 'host-view']);
+    vi.useRealTimers();
+  });
+
+  it('does not show the time left while the node gives no answer', async () => {
+    vi.useFakeTimers();
+    let broken = false;
+    vi.mocked(runtime.callAction).mockImplementation(async () => {
+      if (broken) throw failure('TIMEOUT', 'The operation exceeded its deadline.', 'offline');
+      return answer({ available: false, broker: { state: 'starting', phase: 'uploading', bytesSent: 2_200_000, bytesTotal: 6_400_000, secondsLeft: 120 } });
+    });
+    render(<HostTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getAllByText('Uploading the broker: 2.2 of 6.4 MB, about 2 min left').length).toBeGreaterThan(0);
+    broken = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(START_POLL_MS * 2);
+    });
+    expect(screen.queryByText(/min left|s left/)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Uploading the broker: 2\.2 of 6\.4 MB; no answer from the node for \d+ s/).length).toBeGreaterThan(0);
+    vi.useRealTimers();
+  });
 });

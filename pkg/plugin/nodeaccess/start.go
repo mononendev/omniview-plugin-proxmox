@@ -93,8 +93,10 @@ type held struct {
 	reason  StopReason
 	// removing is closed when the removal that is running ends; Retry waits for it.
 	removing chan struct{}
-	// uploadSince is when a page first saw this start upload; zero when it does not.
+	// uploadSince is when a page first saw this start upload, and uploadBase the bytes that had arrived then; zero when
+	// it does not.
 	uploadSince time.Time
+	uploadBase  int64
 	// holding: a goroutine waits for the start, so that a page that leaves does not end it.
 	holding bool
 	hold    context.Context
@@ -302,21 +304,28 @@ func (s *starter) stopped(node string) StopReason {
 	return ""
 }
 
-// uploadAge is how long pages have seen node's start upload, or zero when it is not uploading now. A page that
-// comes later sees a shorter age, which only delays the estimate.
-func (s *starter) uploadAge(node string, uploading bool) time.Duration {
+// UploadSeen is what pages have seen of the upload of a start: for how long, and the bytes that had arrived when the
+// first of them saw it. The rate of an upload is the bytes confirmed since then over that time.
+type UploadSeen struct {
+	Age  time.Duration
+	Base int64
+}
+
+// uploadSeen is what pages have seen of node's upload, or zero when it is not uploading now. sent is the bytes that
+// arrived on the node. A page that comes later sees a shorter age, which only delays the estimate.
+func (s *starter) uploadSeen(node string, uploading bool, sent int64) UploadSeen {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.nodes[node]
 	if h == nil {
-		return 0
+		return UploadSeen{}
 	}
 	if !uploading {
 		h.uploadSince = time.Time{}
-		return 0
+		return UploadSeen{}
 	}
 	if h.uploadSince.IsZero() {
-		h.uploadSince = time.Now()
+		h.uploadSince, h.uploadBase = time.Now(), sent
 	}
-	return time.Since(h.uploadSince)
+	return UploadSeen{Age: time.Since(h.uploadSince), Base: h.uploadBase}
 }

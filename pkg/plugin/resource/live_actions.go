@@ -3,6 +3,8 @@ package resource
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -154,7 +156,7 @@ func nodeLive(ctx context.Context, connection, node string) (resourcev2.Value, e
 func (k *kind) guestOnNode(ctx context.Context, client *proxmox.Client, request resourcev2.ActionRequest) (proxmox.GuestRef, int, error) {
 	g, err := k.find(ctx, client, request.Reference)
 	if err != nil {
-		return g, 0, err
+		return g, 0, apiReadError(err)
 	}
 	lastNodes.Store(request.Route.Connection+"/"+request.Reference.Address.ID, g.Node)
 	_, id, _ := strings.Cut(g.ID, "/")
@@ -163,6 +165,40 @@ func (k *kind) guestOnNode(ctx context.Context, client *proxmox.Client, request 
 		return g, 0, resourcev2.NewError("INVALID_REQUEST", "The guest has no numeric ID.")
 	}
 	return g, vmid, nil
+}
+
+// apiReadError words a failure to ask Proxmox VE where a guest runs, from its class and never with the generic
+// sentence of the host. A passing cause (the link, the time, a busy or failing API) is UNAVAILABLE or TIMEOUT: the page
+// asks again by itself. A refusal (the token may not, the guest is not there) is FORBIDDEN or NOT_FOUND: it does not.
+func apiReadError(err error) error {
+	if _, ok := errors.AsType[*resourcev2.ResourceOperationError](err); ok {
+		return err
+	}
+	fail := func(code, title, message string) error {
+		return &resourcev2.ResourceOperationError{Code: code, Title: title, Message: message, Err: err}
+	}
+	const asking = "The plugin asks Proxmox VE on which node a guest runs before it reads the node's broker. "
+	var notFound *proxmox.GuestNotFoundError
+	switch {
+	case proxmox.IsBusy(err):
+		return fail("UNAVAILABLE", "Proxmox VE is busy", asking+"Requests to Proxmox VE are still waiting for an answer, so the node is not known now.")
+	case proxmox.IsStatus(err, http.StatusUnauthorized):
+		return fail("FORBIDDEN", "API token rejected", asking+"Proxmox VE rejected the API token (HTTP 401). Check token_id and token_secret.")
+	case proxmox.IsStatus(err, http.StatusForbidden):
+		return fail("FORBIDDEN", "API token not allowed", asking+"The API token may not read this (HTTP 403). Grant it at least PVEAuditor on /.")
+	case errors.As(err, &notFound):
+		return fail("NOT_FOUND", "Guest not found", "Proxmox VE does not list this guest any more.")
+	}
+	_, class, status := proxmox.ClassifyError(err)
+	switch class {
+	case "deadline_exceeded":
+		return fail("TIMEOUT", "Proxmox VE did not answer in time", asking+"Proxmox VE did not answer in time (the link may be down or slow).")
+	case "network":
+		return fail("UNAVAILABLE", "Proxmox VE not reachable", asking+"Proxmox VE could not be reached (network error: the link may be down).")
+	case "api":
+		return fail("UNAVAILABLE", "Proxmox VE answered with an error", fmt.Sprintf(asking+"Proxmox VE answered with an error (HTTP %d).", status))
+	}
+	return fail("UNAVAILABLE", "Proxmox VE could not be asked", asking+"The request to Proxmox VE failed ("+class+").")
 }
 
 // lastNodes is the node that the API last named for each guest, by connection and guest ID.

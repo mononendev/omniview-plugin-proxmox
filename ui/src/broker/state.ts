@@ -86,11 +86,12 @@ const PHASE_WORDS: Readonly<Record<string, string>> = {
 };
 
 /** What a start is doing now, while the broker starts. */
-export function startingWords(b: BrokerView): string {
+export function startingWords(b: BrokerView, silent = false): string {
   if (b.phase === 'uploading') {
     if (b.bytesTotal <= 0) return 'Uploading the broker…';
     const sent = `Uploading the broker: ${megabytes(Math.min(b.bytesSent, b.bytesTotal))} of ${megabytes(b.bytesTotal)} MB`;
-    if (b.secondsLeft === undefined) return sent;
+    // While the node gives no answer the time left is not known: it was an estimate of an upload that may have stopped.
+    if (b.secondsLeft === undefined || silent) return sent;
     return b.secondsLeft >= 90 ? `${sent}, about ${Math.round(b.secondsLeft / 60)} min left` : `${sent}, about ${b.secondsLeft} s left`;
   }
   return PHASE_WORDS[b.phase] ?? PHASE_WORDS.connecting ?? '';

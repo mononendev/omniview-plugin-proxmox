@@ -2,9 +2,11 @@ package resource
 
 import (
 	"context"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -181,5 +183,27 @@ func TestAStartInAGroupWritableHomeRunsWithoutAKeptCopy(t *testing.T) {
 	}
 	if copies(t, n.home) != 0 {
 		t.Fatal("a copy was kept in a home the group can write")
+	}
+}
+
+// A person who leaves the page while a removal runs does not end it: the action's context is canceled and the removal
+// still runs to its end, with its own time.
+func TestAPageThatLeavesDuringARemovalDoesNotEndIt(t *testing.T) {
+	n, _ := newKeptNode(t)
+	gone, leave := context.WithCancel(context.Background())
+	leave()
+	value, err := brokerRemoveKept(gone, "lab", "pve1")
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	native, err := resourcev2.NativeFromValue(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := native.(map[string]any)["broker"].(map[string]any)["stopped"]; got != "removed" {
+		t.Fatalf("%v", native)
+	}
+	if copies(t, n.home) != 0 {
+		t.Fatal("the removal ended with the page")
 	}
 }

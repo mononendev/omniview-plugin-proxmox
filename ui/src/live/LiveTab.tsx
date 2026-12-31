@@ -1,10 +1,11 @@
 import { DataTable, LineChart, Notice, SectionCard, Stack, StatStrip, type DataTableColumn, type LineChartSeries, type StatItem } from '@omniviewdev/kit';
-import { callAction, jsonToValue, parseAppError, valueToJSON } from '@omniviewdev/runtime/ui/v2';
+import { callAction, jsonToValue, valueToJSON } from '@omniviewdev/runtime/ui/v2';
 import { useCallback, useEffect, useState } from 'react';
 
 import { retryWords, TryAgain } from '../broker/retry';
 import { useBrokerChanged } from '../broker/events';
-import { Canceled, KeptLine, Starting } from '../broker/start';
+import { pauseAfter, readFailureOf, type ReadFailure } from '../broker/readFailure';
+import { Canceled, KeptLine, ReadFailureNotice, Starting } from '../broker/start';
 import { stopsPolling } from '../broker/state';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
@@ -18,7 +19,7 @@ export const POLL_MS = 2_000;
 /** The types with a Live tab. */
 export const LIVE_TYPES: ReadonlySet<string> = new Set([RESOURCE_KEYS.node, RESOURCE_KEYS.virtualMachine, RESOURCE_KEYS.container]);
 
-type LiveRead = { readonly answer?: LiveAnswer | undefined; readonly error?: string | undefined; readonly silentSince?: number | undefined; readonly silentSeconds?: number | undefined; readonly history: LiveHistory; readonly again?: () => void };
+type LiveRead = { readonly answer?: LiveAnswer | undefined; readonly error?: ReadFailure | undefined; readonly silentSince?: number | undefined; readonly silentSeconds?: number | undefined; readonly history: LiveHistory; readonly again?: () => void };
 
 /**
  * Polls the `live` action every 2 s while the tab is open and the window visible. It stops when the broker is off or not bundled, since nothing changes until the configuration does, and when a failed start
@@ -34,6 +35,7 @@ export function useLive(entry: Entry): LiveRead {
     let timer: number | undefined;
     // While the broker starts the page keeps asking, also when its window is hidden: the plugin holds a start for a person who left only for a moment, and asking is what says that someone still wants it.
     let starting = false;
+    let failures = 0;
     const poll = async () => {
       if (document.visibilityState === 'visible' || starting) {
         try {
@@ -41,14 +43,21 @@ export function useLive(entry: Entry): LiveRead {
           if (abort.signal.aborted) return;
           const answer = liveOf(valueToJSON(value), kind);
           setRead((previous) => ({ answer, history: answer.kind === 'none' ? previous.history : appendSample(previous.history, answer) }));
+          failures = 0;
           starting = answer.kind === 'none' && answer.broker.state === 'starting';
           if (answer.kind === 'none' && stopsPolling(answer.broker)) return;
         } catch (failure) {
           if (abort.signal.aborted) return;
+          const failed = readFailureOf(failure);
+          failures += 1;
           setRead((previous) => {
             const since = previous.silentSince ?? Date.now();
-            return { ...previous, error: parseAppError(failure).detail, silentSince: since, silentSeconds: Math.max(1, Math.round((Date.now() - since) / 1000)) };
+            return { ...previous, error: failed, silentSince: since, silentSeconds: Math.max(1, Math.round((Date.now() - since) / 1000)) };
           });
+          // A refusal is not asked again; a cause that passes is, with growing pauses, and while a start is shown at its own pace.
+          if (!failed.passing) return;
+          timer = window.setTimeout(() => void poll(), starting ? POLL_MS : pauseAfter(failures));
+          return;
         }
       }
       timer = window.setTimeout(() => void poll(), POLL_MS);
@@ -85,7 +94,7 @@ export function LiveTab({ entry }: { readonly entry: Entry }) {
   const head = <Notice tone="info">Live samples from the node’s systems broker every 2 s, since you opened this tab, at the node’s time. They are not the Proxmox RRD history of the Metrics tab.</Notice>;
   let body;
   if (answer === undefined) {
-    body = <Notice tone="info" live="status">{error ?? 'Reading live values…'}</Notice>;
+    body = error === undefined ? <Notice tone="info" live="status">Reading live values…</Notice> : <ReadFailureNotice failure={error} onTryAgain={() => again?.()} />;
   } else if (answer.kind === 'none') {
     body = (
       <Stack gap={8}>
@@ -115,7 +124,7 @@ export function LiveTab({ entry }: { readonly entry: Entry }) {
   return (
     <Stack gap={12} pad={12}>
       {head}
-      {error !== undefined && answer !== undefined && !(answer.kind === 'none' && answer.broker.state === 'starting') ? <Notice tone="warning" title="The last read failed">{error}</Notice> : null}
+      {error !== undefined && answer !== undefined && !(answer.kind === 'none' && answer.broker.state === 'starting') ? <ReadFailureNotice failure={error} title="The last read failed" onTryAgain={() => again?.()} /> : null}
       {body}
     </Stack>
   );

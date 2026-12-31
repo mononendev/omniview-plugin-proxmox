@@ -184,11 +184,11 @@ func removalOutcome(ctx context.Context, err error) nodeaccess.Outcome {
 // brokerValue is the state of the node's broker, for the pages. It starts nothing and asks the node nothing.
 func brokerValue(m *nodeaccess.Access, node string) map[string]any {
 	status := m.Brokers.Status(node)
-	return brokerFields(status, m.KeepBroker(), m.Stopped(node), m.UploadAge(node, status.State == nodebroker.Starting && status.Phase == nodebroker.PhaseUploading))
+	return brokerFields(status, m.KeepBroker(), m.Stopped(node), m.UploadSeen(node, status.State == nodebroker.Starting && status.Phase == nodebroker.PhaseUploading, status.BytesSent))
 }
 
 // brokerFields is status as the pages read it; keep is the option, stopped why a person keeps the broker stopped.
-func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopReason, uploaded time.Duration) map[string]any {
+func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopReason, seen nodeaccess.UploadSeen) map[string]any {
 	out := map[string]any{"state": string(status.State), "version": status.Version, "keepBroker": keep}
 	if !status.Since.IsZero() {
 		out["since"] = status.Since.UTC().Format(time.RFC3339)
@@ -209,7 +209,7 @@ func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopRe
 		out["phase"] = string(status.Phase)
 		out["bytesSent"], out["bytesTotal"] = min(status.BytesSent, max(status.BytesTotal, 0)), status.BytesTotal
 		out["rate"] = status.Rate
-		if left, ok := timeLeft(status, uploaded); ok {
+		if left, ok := timeLeft(status, seen); ok {
 			out["secondsLeft"] = left
 		}
 	}
@@ -275,12 +275,16 @@ const (
 // timeLeft is the time left of an upload in seconds, rounded so that it does not jump: whole seconds below 30,
 // steps of 10 s from 30 s on (the pages show minutes from 90 s on). It is not given before estimateAfter and
 // estimateShare.
-func timeLeft(status nodebroker.Status, uploaded time.Duration) (int64, bool) {
-	left := status.Estimate()
-	if left <= 0 || uploaded < estimateAfter || status.BytesTotal <= 0 || float64(status.BytesSent) < estimateShare*float64(status.BytesTotal) {
+func timeLeft(status nodebroker.Status, seen nodeaccess.UploadSeen) (int64, bool) {
+	// The rate is the bytes confirmed on the node since a page first saw the upload, over the time since: the rate of
+	// the library is of the last seconds only and jumps. The same rule is in the Ceph plugin.
+	gained := status.BytesSent - seen.Base
+	if seen.Age < estimateAfter || gained <= 0 || status.BytesTotal <= status.BytesSent ||
+		float64(status.BytesSent) < estimateShare*float64(status.BytesTotal) {
 		return 0, false
 	}
-	seconds := int64(math.Ceil(left.Seconds()))
+	rate := float64(gained) / seen.Age.Seconds()
+	seconds := int64(math.Ceil(float64(status.BytesTotal-status.BytesSent) / rate))
 	if seconds >= 30 {
 		seconds = (seconds + 5) / 10 * 10
 	}

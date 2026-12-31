@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 
+import type { ReadFailure } from './readFailure';
 import { TryAgain } from './retry';
 import { keptWords, startingWords, USED_BY_OTHERS, uploadShare, type BrokerView } from './state';
 
@@ -30,7 +31,7 @@ export function Starting({ entry, broker, onCanceled, silentSeconds }: { readonl
     }
   };
   // A question of the page that got no answer is no result: the last known state stays, and says how long the node has been silent.
-  const words = startingWords(broker) + (silentSeconds === undefined ? '' : `; no answer from the node for ${silentSeconds} s`);
+  const words = startingWords(broker, silentSeconds !== undefined) + (silentSeconds === undefined ? '' : `; no answer from the node for ${silentSeconds} s`);
   return (
     <Stack gap={8}>
       <Notice tone="info" live="status" title="The broker is starting on the node">
@@ -43,6 +44,20 @@ export function Starting({ entry, broker, onCanceled, silentSeconds }: { readonl
         </Button>
       </Stack>
       {error === undefined ? null : <Notice tone="error">{error}</Notice>}
+    </Stack>
+  );
+}
+
+/** A question of the page that failed: the plugin's words for the cause, whether it is asked again by itself, and a button to ask now. */
+export function ReadFailureNotice({ failure, onTryAgain, title }: { readonly failure: ReadFailure; readonly onTryAgain: () => void; readonly title?: string }) {
+  return (
+    <Stack gap={8}>
+      <Notice tone={failure.passing ? 'warning' : 'error'} live="status" {...(title === undefined ? {} : { title })}>
+        {failure.passing ? `${failure.detail} It is asked again by itself.` : failure.detail}
+      </Notice>
+      <Button size="row" icon="refresh" onClick={onTryAgain}>
+        Try again
+      </Button>
     </Stack>
   );
 }
