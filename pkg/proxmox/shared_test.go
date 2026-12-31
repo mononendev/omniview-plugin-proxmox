@@ -34,7 +34,7 @@ func TestSlowBackgroundReadsDoNotHoldUpAnAction(t *testing.T) {
 	}
 	c := l.client()
 	var wg sync.WaitGroup
-	for i := range poolSlots {
+	for i := range backgroundSlots {
 		wg.Go(func() { _ = c.get(context.Background(), fmt.Sprint("/hang/", i), nil, new(any)) })
 	}
 	time.Sleep(100 * time.Millisecond)

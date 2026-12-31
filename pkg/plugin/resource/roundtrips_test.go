@@ -1,0 +1,250 @@
+package resource
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+	"github.com/omniviewdev/plugin-sdk/pkg/types"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+)
+
+// netLab is a fake pveproxy that counts connections, handshakes, requests and round trips (1 for the connect and
+// 1 for each flight of data the server receives after it sent: a new connection with its first request is 3, a
+// request on a warm one 1).
+type netLab struct {
+	t       *testing.T
+	mu      sync.Mutex
+	handler http.HandlerFunc
+	url     string
+
+	requests, conns, handshakes, flights int
+}
+
+type netConn struct {
+	net.Conn
+	l       *netLab
+	reading bool
+}
+
+func (c *netConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.l.mu.Lock()
+		if !c.reading {
+			c.l.flights++
+		}
+		c.reading = true
+		c.l.mu.Unlock()
+	}
+	return n, err
+}
+
+func (c *netConn) Write(p []byte) (int, error) {
+	c.l.mu.Lock()
+	c.reading = false
+	c.l.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+type netListener struct {
+	net.Listener
+	l *netLab
+}
+
+func (l netListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.l.mu.Lock()
+		l.l.conns++
+		l.l.mu.Unlock()
+		c = &netConn{Conn: c, l: l.l}
+	}
+	return c, err
+}
+
+func newNetLab(t *testing.T, handler http.HandlerFunc) *netLab {
+	t.Helper()
+	l := &netLab{t: t, handler: handler}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.mu.Lock()
+		l.requests++
+		l.mu.Unlock()
+		l.handler(w, r)
+	}))
+	srv.Listener = netListener{Listener: srv.Listener, l: l}
+	srv.Config.ErrorLog = nil
+	srv.StartTLS()
+	srv.TLS.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		l.mu.Lock()
+		l.handshakes++
+		l.mu.Unlock()
+		return nil, nil
+	}
+	t.Cleanup(srv.Close)
+	l.url = srv.URL
+	return l
+}
+
+func (l *netLab) numbers() (requests, conns, handshakes, roundTrips int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.requests, l.conns, l.handshakes, l.conns + l.flights
+}
+
+var netLabSeq atomic.Int32
+
+func (l *netLab) cluster() proxmox.Cluster {
+	return proxmox.Cluster{ID: "c", URL: l.url, TokenID: "root@pam!t", TokenSecret: fmt.Sprint("s", netLabSeq.Add(1)), InsecureSkipVerify: true}
+}
+
+// The connect of a cluster: Version, the Ceph probe, the quorum. One connection, one handshake, no request more
+// than a0d9483 made.
+func TestConnectCostsOneConnection(t *testing.T) {
+	for _, ceph := range []bool{true, false} {
+		t.Run(fmt.Sprint("ceph=", ceph), func(t *testing.T) {
+			l := newNetLab(t, func(w http.ResponseWriter, r *http.Request) {
+				p := r.URL.Path
+				switch {
+				case strings.HasSuffix(p, "/version"):
+					_, _ = io.WriteString(w, `{"data":{"version":"8.2","release":"8.2","repoid":"x"}}`)
+				case strings.HasSuffix(p, "/cluster/resources"):
+					_, _ = io.WriteString(w, `{"data":[{"id":"node/a","type":"node","node":"a","status":"online"},{"id":"node/b","type":"node","node":"b","status":"online"}]}`)
+				case strings.HasSuffix(p, "/ceph/status"):
+					if !ceph {
+						http.Error(w, "binary not installed: /usr/bin/ceph-mon", http.StatusInternalServerError)
+						return
+					}
+					_, _ = io.WriteString(w, `{"data":{"fsid":"abc"}}`)
+				case strings.HasSuffix(p, "/cluster/status"):
+					_, _ = io.WriteString(w, `{"data":[{"type":"cluster","name":"x","quorate":1,"cluster-id":"cid"},{"type":"node","name":"a","local":1}]}`)
+				default:
+					_, _ = io.WriteString(w, `{"data":[]}`)
+				}
+			})
+			cluster := l.cluster()
+			c, err := proxmox.NewClient(cluster)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			lc := lifecycle(func() ([]string, error) { return nil, nil }, &cephState{byConnection: map[string]cephProbe{}})
+			file := filepath.Join(t.TempDir(), "c.yaml")
+			_ = os.WriteFile(file, []byte("clusters:\n  - id: c\n    url: "+l.url+"\n    token_id: root@pam!t\n    token_secret: "+cluster.TokenSecret+"\n    insecure_skip_verify: true\n"), 0o600)
+			conn := types.Connection{ID: "c", Data: map[string]any{dataConfigFile: file}}
+			if err := lc.OnStart(context.Background(), conn, c); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lc.OnStop(context.Background(), conn, c) }()
+			r, conns, h, rt := l.numbers()
+			t.Logf("ROUNDTRIPS connect ceph=%v requests=%d connections=%d handshakes=%d roundtrips=%d", ceph, r, conns, h, rt)
+			if conns != 1 || h != 1 {
+				t.Fatalf("%d connections, %d handshakes; a0d9483 made 1 and 1", conns, h)
+			}
+		})
+	}
+}
+
+// The first poll of a source that finds the API busy fails without ending it; a later poll that finds it busy
+// keeps what the source has, sends nothing, and the next poll that works goes on from there.
+func TestABusyPoolNeverEndsASource(t *testing.T) {
+	busy := &proxmox.PoolBusyError{Waited: time.Second, Slots: 2}
+	var fail atomic.Bool
+	k := &kind{typ: "t", list: func(context.Context, *proxmox.Client) ([]proxmox.Entry, error) {
+		if fail.Load() {
+			return nil, busy
+		}
+		return []proxmox.Entry{{ID: "a", Raw: []byte(`{"id":"a"}`)}}, nil
+	}, label: "T", noun: "t"}
+
+	fail.Store(true)
+	first := &recordingSource{}
+	p := pollSource{kind: k, emit: first}
+	err := p.poll(context.Background(), true)
+	var opErr *resourcev2.ResourceOperationError
+	if !errors.As(err, &opErr) || p.terminal || first.reset != "" {
+		t.Fatalf("first poll: %v, terminal %v, reset %q", err, p.terminal, first.reset)
+	}
+
+	fail.Store(false)
+	sink := &recordingSource{}
+	p = pollSource{kind: k, emit: sink, maxBatchItems: 10, target: resourcev2.ReadTarget{Type: "t"}, binding: resourcev2.Representation{}}
+	p.seen = map[string]seenEntry{"a": {raw: []byte(`{"id":"a"}`)}}
+	fail.Store(true)
+	for range 3 {
+		if err := p.poll(context.Background(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p.terminal || sink.reset != "" || len(sink.changes) != 0 || len(p.seen) != 1 || p.skipped != 3 {
+		t.Fatalf("busy polls: terminal %v, reset %q, %d change frames, %d seen, %d skipped", p.terminal, sink.reset, len(sink.changes), len(p.seen), p.skipped)
+	}
+}
+
+func TestABusyPoolIsNotAnUnreachableCluster(t *testing.T) {
+	f := classifyConnectionError(&proxmox.PoolBusyError{Slots: 2})
+	if f.status != types.ConnectionStatusPending || f.code != "BUSY" || strings.Contains(f.details, "reach") {
+		t.Fatalf("%+v", f)
+	}
+	if !proxmox.WriteNotRun(fmt.Errorf("x: %w", &proxmox.PoolBusyError{})) {
+		t.Fatal("a write that never got a slot is not known as not run")
+	}
+	err := (&kind{noun: "guest"}).ClassifyError(&writeError{privilege: privConfig, what: "change the configuration of guest qemu/1", err: &proxmox.PoolBusyError{Slots: 2}})
+	var opErr *resourcev2.ResourceOperationError
+	if !errors.As(err, &opErr) || opErr.Code != "UNAVAILABLE" || !strings.Contains(opErr.Message, "Nothing was changed") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Of the node-part reads, at most NodePartReads run at once, so that the other background reads keep slots.
+func TestNodePartReadsTakeAtMostTwoSlots(t *testing.T) {
+	var now, peak atomic.Int32
+	var nodes []string
+	for i := range 6 {
+		nodes = append(nodes, fmt.Sprintf(`{"id":"node/n%d","type":"node","node":"n%d","status":"online"}`, i, i))
+	}
+	l := newNetLab(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/cluster/resources"):
+			_, _ = io.WriteString(w, `{"data":[`+strings.Join(nodes, ",")+`]}`)
+		case strings.HasSuffix(r.URL.Path, "/certificates/info"), strings.HasSuffix(r.URL.Path, "/disks/zfs"), strings.HasSuffix(r.URL.Path, "/disks/list"):
+			n := now.Add(1)
+			for {
+				p := peak.Load()
+				if n <= p || peak.CompareAndSwap(p, n) {
+					break
+				}
+			}
+			time.Sleep(40 * time.Millisecond)
+			now.Add(-1)
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		default:
+			http.Error(w, "Permission check failed", http.StatusForbidden)
+		}
+	})
+	c, err := proxmox.NewClient(l.cluster())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := kindOf(typeNode).list(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if peak.Load() == 0 || peak.Load() > proxmox.NodePartReads {
+		t.Fatalf("%d node-part reads at once; want 1 to %d", peak.Load(), proxmox.NodePartReads)
+	}
+}

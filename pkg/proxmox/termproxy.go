@@ -286,7 +286,8 @@ func (c *Client) dialTerminal(
 // websocketHTTPClient shares the API client's TLS settings but speaks
 // HTTP/1.1 only: the websocket upgrade does not exist in HTTP/2.
 func (c *Client) websocketHTTPClient() *http.Client {
-	transport := c.shared.action.transport.Clone()
+	transport := c.shared.pool.transport.Clone()
+	transport.DialContext = plainDialer.DialContext
 	// A console lives as long as the person keeps it: no idle limit and no bound on the connections, which are not
 	// the pool's.
 	transport.IdleConnTimeout = 0

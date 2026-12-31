@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
@@ -167,7 +168,8 @@ func (c *Client) Close() {
 // Version returns the API server version; it doubles as the auth check.
 func (c *Client) Version(ctx context.Context) (Version, error) {
 	var v Version
-	err := c.get(ctx, "/version", nil, &v)
+	// The check of a connection is not a background read: it must not wait behind one.
+	err := c.get(forAction(ctx), "/version", nil, &v)
 	return v, err
 }
 
@@ -188,6 +190,16 @@ func (c *Client) fetchResources(ctx context.Context, typ ResourceType) ([]Cluste
 	}
 	out := make([]ClusterResource, 0, len(raw))
 	for _, r := range raw {
+		if typ == "" {
+			// The list of every type also holds entries the plugin has no use for (pools, SDN zones, networks):
+			// one of them that does not decode is not a failure of the lists it has no part in.
+			var kind struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(r, &kind) == nil && !usedResourceType(kind.Type) {
+				continue
+			}
+		}
 		var head struct {
 			ID   string `json:"id"`
 			Type string `json:"type"`
@@ -198,6 +210,16 @@ func (c *Client) fetchResources(ctx context.Context, typ ResourceType) ([]Cluste
 		out = append(out, ClusterResource{Entry: Entry{ID: head.ID, Raw: r}, Type: head.Type})
 	}
 	return out, nil
+}
+
+// usedResourceType says whether the plugin lists entries of the type of /cluster/resources. An entry of such a
+// type that does not decode is an error, as it always was; any other is left out.
+func usedResourceType(t string) bool {
+	switch t {
+	case "node", "storage", "qemu", "lxc":
+		return true
+	}
+	return false
 }
 
 func (c *Client) get(ctx context.Context, path string, query url.Values, into any) error {
@@ -308,13 +330,17 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 	}
 	u.RawQuery = query.Encode()
 
-	// A person's action, a write or a read that belongs to one has its own connections: four slow reads of the
-	// background cannot hold it up.
-	p := c.shared.background
-	if method != http.MethodGet || isAction(ctx) {
-		p = c.shared.action
+	// The same connections serve every request; the class only bounds how many of its requests run at once, so
+	// that slow background reads cannot hold up the list, an action or the connection check.
+	p := c.shared.pool
+	cl := classBackground
+	switch {
+	case method != http.MethodGet || isAction(ctx):
+		cl = classAction
+	case path == "/cluster/resources":
+		cl = classList
 	}
-	release, err := p.acquire(ctx)
+	release, err := p.acquire(ctx, cl)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -336,7 +362,7 @@ func (c *Client) exchange(ctx context.Context, authorize func(*http.Request), ki
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	resp, err := p.http.Do(req)
+	resp, err := p.http.Do(req.WithContext(httptrace.WithClientTrace(ctx, guardIdle())))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -458,7 +484,8 @@ func ProxmoxAnswered(err error) bool {
 // of the write decides.
 func WriteNotRun(err error) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.NotRun
+	// A write that never got a slot was never sent.
+	return errors.As(err, &apiErr) && apiErr.NotRun || isBusy(err)
 }
 
 // IsStatus reports whether err is an APIError with the given HTTP status.

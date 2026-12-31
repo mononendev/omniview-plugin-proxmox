@@ -484,6 +484,15 @@ func (k *kind) ClassifyError(err error) error {
 			Message:     "The Proxmox API token lacks permission to read " + k.noun + " objects.",
 			Suggestions: []string{"Grant the token PVEAuditor on /."},
 		}
+	case proxmox.IsBusy(err):
+		message := "Requests to the Proxmox API are still waiting for an answer; this one was not sent."
+		if isWrite {
+			message = "Proxmox VE was not asked to " + writeErr.what + ": requests to its API are still waiting for an answer. Nothing was changed."
+		}
+		return &resourcev2.ResourceOperationError{
+			Err: err, Code: "UNAVAILABLE", Title: "Proxmox API busy", Message: message,
+			Suggestions: []string{"Try again in a moment."},
+		}
 	case errors.As(err, &cephErr):
 		return &resourcev2.ResourceOperationError{
 			Err: err, Code: "UNAVAILABLE", Title: "Ceph unavailable", Message: err.Error(),

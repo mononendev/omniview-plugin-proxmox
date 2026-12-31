@@ -196,7 +196,8 @@ func (c *Client) cephGet(ctx context.Context, sub string, into any) (err error) 
 			}
 			c.ceph.set(node)
 			return true, nil
-		case ctx.Err() != nil, IsStatus(err, http.StatusUnauthorized), IsStatus(err, http.StatusForbidden):
+		case ctx.Err() != nil, IsStatus(err, http.StatusUnauthorized), IsStatus(err, http.StatusForbidden), isBusy(err):
+			// Another node would wait for the same slots.
 			return true, err
 		}
 		pkgLogger().Debugw(ctx, "proxmox ceph node failed",

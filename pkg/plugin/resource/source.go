@@ -87,6 +87,9 @@ type pollSource struct {
 	seen          map[string]seenEntry
 	maxBatchItems int
 	terminal      bool
+	// skipped counts the polls in a row that found the API busy; lastRead is when the source last listed.
+	skipped  int
+	lastRead time.Time
 	// Counts of the poll in progress, for its span.
 	pollEntries, pollChanges int
 }
@@ -139,6 +142,19 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if proxmox.IsBusy(err) {
+			// The API's connections are all taken by reads that have not ended. That says nothing of the cluster:
+			// the source keeps what it has, and this poll is over. Its first poll has nothing to keep and fails
+			// without ending the source, so that the host opens it again.
+			p.skipped++
+			resLog().Warnw(ctx, "source poll skipped: api busy", "kind", p.kind.typ, "skipped", p.skipped,
+				"data_age_ms", time.Since(p.lastRead).Milliseconds())
+			trace.SpanFromContext(ctx).AddEvent("source.poll.skipped")
+			if initial {
+				return p.kind.ClassifyError(err)
+			}
+			return nil
+		}
 		if proxmox.IsStatus(err, http.StatusUnauthorized) || proxmox.IsStatus(err, http.StatusForbidden) {
 			resLog().Warnw(ctx, "source poll rejected", append([]any{"kind", p.kind.typ}, resClassFields(err)...)...)
 			return p.kind.ClassifyError(err)
@@ -146,6 +162,7 @@ func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
 		return p.terminate(ctx, resourcev2.SourceResetSourceInvalidated, "Unable to list Proxmox resources.", "list_failed", err)
 	}
 	p.pollEntries = len(entries)
+	p.skipped, p.lastRead = 0, time.Now()
 	current := make(map[string]seenEntry, len(entries))
 	observations := make([]resourcev2.SourceObservation, 0, len(entries))
 	var changes []resourcev2.SourceChange

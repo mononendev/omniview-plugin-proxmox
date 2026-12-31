@@ -5,73 +5,176 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
-// poolSlots is how many requests of one pool run at once, so how many connections the pool opens; a request
-// beyond waits for a connection that is warm, which costs a round trip, instead of opening a new one, which
-// costs three.
-const poolSlots = 4
+// Slots of one API identity's connections, by what a request is for. Every class uses the same transport and
+// so the same warm connections; a class only bounds how many of its requests run at once, so that no class
+// can starve another: slow background reads never hold up the shared list, a person's action or the
+// connection check.
+const (
+	// backgroundSlots bound the reads of facts, RRD, Ceph and the guest config.
+	backgroundSlots = 4
+	// listSlots is reserved for GET /cluster/resources, which every source needs: the read that is current, and one
+	// that a write made stale and that has not ended yet.
+	listSlots = 2
+	// actionSlots are reserved for writes and the reads that belong to an action, and the connection check.
+	actionSlots = 2
+	// NodePartReads bounds the node-part facts reads, which take background slots.
+	NodePartReads = 2
+)
 
-// idleConnTimeout is how long the client keeps a connection that nothing uses. pveproxy closes an idle
-// keep-alive connection after 5 s; a request sent on a connection it has just closed is not answered. The
-// connection must be dropped here first, with room for the round trip of the request that would use it (idle plus
-// round trip stays below 5 s up to a round trip of 2 s).
+type class int
+
+const (
+	classBackground class = iota
+	classList
+	classAction
+	classes
+)
+
+// idleConnTimeout is the most the client keeps a connection that nothing uses. pveproxy closes an idle
+// keep-alive connection after serverIdle; a request sent on a connection it has just closed is not answered.
 var idleConnTimeout = 3 * time.Second
 
-// slotWait is how long a request waits for a free slot of its pool before it fails with a PoolBusyError. The
-// request's own time limit (requestTimeout) starts when it has its slot.
+var (
+	// serverIdle is pveproxy's keep-alive limit (AnyEvent.pm: timeout = 5).
+	serverIdle = 5 * time.Second
+	// idleReserve is what stays between the request's arrival and the server's limit.
+	idleReserve = 500 * time.Millisecond
+)
+
+// idleLimit is how long a connection with a round trip of rtt may stay idle and still be sent a request: the
+// request leaves idle after the last answer arrived and reaches the server one round trip after the server
+// finished it, which must be before the server closes. Never above idleConnTimeout; 0 when nothing is left.
+func idleLimit(rtt time.Duration) time.Duration {
+	return max(0, min(idleConnTimeout, serverIdle-rtt-idleReserve))
+}
+
+// slotWait is how long a request waits for a free slot before it fails with a PoolBusyError. The request's own
+// time limit (requestTimeout) starts when it has its slot.
 var slotWait = 15 * time.Second
 
 // shareWindow is how much older than the moment of its caller a read may be and still be shared with it: the
 // readers of one poll round start within it, a later round or a reader who comes later reads anew.
 var shareWindow = 2 * time.Second
 
-// PoolBusyError is a request that found every slot of its pool taken until it gave up.
+// PoolBusyError is a request that found every slot of its class taken until it gave up. Nothing was sent.
 type PoolBusyError struct {
 	Waited time.Duration
 	Slots  int
 }
 
 func (e *PoolBusyError) Error() string {
-	return fmt.Sprintf("proxmox api: no free connection after %s: %d requests are still waiting for an answer", e.Waited.Round(time.Second), e.Slots)
+	return fmt.Sprintf("proxmox api: no free connection after %s: %d requests are still waiting for an answer", e.Waited.Round(time.Millisecond), e.Slots)
 }
 
-// pool is the connections to one API with a bound on the requests that use them at once.
+// IsBusy says whether err is a request that found no free slot: nothing was sent, and nothing is known of the API.
+func IsBusy(err error) bool { return isBusy(err) }
+
+// isBusy says whether err is a request that found no free slot.
+func isBusy(err error) bool {
+	var busy *PoolBusyError
+	return errors.As(err, &busy)
+}
+
+// errIdleLimit is what a connection that is too old for a request answers it: nothing was written, so net/http
+// sends the request on a new connection, also a write.
+var errIdleLimit = errors.New("connection idle beyond the limit of the server")
+
+// idleConn is a connection to the API that knows its own idle limit, from how long its connect took.
+type idleConn struct {
+	net.Conn
+	limit  time.Duration
+	refuse atomic.Bool
+}
+
+func (c *idleConn) Write(p []byte) (int, error) {
+	if c.refuse.Load() {
+		return 0, errIdleLimit
+	}
+	return c.Conn.Write(p)
+}
+
+// dialIdle dials and measures the round trip as the time of the TCP connect.
+func dialIdle(ctx context.Context, network, addr string) (net.Conn, error) {
+	start := time.Now()
+	conn, err := plainDialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return &idleConn{Conn: conn, limit: idleLimit(time.Since(start))}, nil
+}
+
+var plainDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+
+// guardIdle marks the connection a request is about to use as unusable when it was idle beyond its limit. It
+// is called when the transport has chosen the connection, before anything is written to it.
+func guardIdle() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		if !info.Reused || !info.WasIdle {
+			return
+		}
+		raw := info.Conn
+		if tc, ok := raw.(*tls.Conn); ok {
+			raw = tc.NetConn()
+		}
+		if ic, ok := raw.(*idleConn); ok && info.IdleTime > ic.limit {
+			ic.refuse.Store(true)
+		}
+	}}
+}
+
+// pool is the connections to one API, and how many requests of each class use them at once.
 type pool struct {
 	transport *http.Transport
 	http      *http.Client
-	slots     chan struct{}
+	slots     [classes]chan struct{}
 }
 
 func newPool(tlsCfg *tls.Config) *pool {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsCfg
+	transport.DialContext = dialIdle
 	transport.IdleConnTimeout = idleConnTimeout
-	transport.MaxIdleConnsPerHost = poolSlots
+	transport.MaxIdleConnsPerHost = backgroundSlots + listSlots + actionSlots
+	// HTTP/1.1 only, as pveproxy: the idle rule is about one request at a time on a connection.
+	transport.ForceAttemptHTTP2 = false
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	// The client has no Timeout: the request's own limit starts once it has a slot.
-	return &pool{transport: transport, http: &http.Client{Transport: transport}, slots: make(chan struct{}, poolSlots)}
+	p := &pool{transport: transport, http: &http.Client{Transport: transport}}
+	p.slots[classBackground] = make(chan struct{}, backgroundSlots)
+	p.slots[classList] = make(chan struct{}, listSlots)
+	p.slots[classAction] = make(chan struct{}, actionSlots)
+	return p
 }
 
-// acquire waits for a free slot; release gives it back.
-func (p *pool) acquire(ctx context.Context) (release func(), err error) {
-	release = func() { <-p.slots }
+// acquire waits for a free slot of the class; release gives it back.
+func (p *pool) acquire(ctx context.Context, cl class) (release func(), err error) {
+	slots := p.slots[cl]
+	release = func() { <-slots }
 	select {
-	case p.slots <- struct{}{}:
+	case slots <- struct{}{}:
 		return release, nil
 	default:
 	}
 	timer := time.NewTimer(slotWait)
 	defer timer.Stop()
 	select {
-	case p.slots <- struct{}{}:
+	case slots <- struct{}{}:
 		return release, nil
 	case <-timer.C:
-		return nil, &PoolBusyError{Waited: slotWait, Slots: cap(p.slots)}
+		return nil, &PoolBusyError{Waited: slotWait, Slots: cap(slots)}
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -100,12 +203,11 @@ func keyOf(c Cluster, ca []byte) apiKey {
 }
 
 // apiShared is what the clients of one API identity share: the connections, and the reads that sources, pages and
-// timers would otherwise repeat. User actions have their own pool so that they never wait behind slow reads.
+// timers would otherwise repeat.
 type apiShared struct {
-	key        apiKey
-	refs       int // guarded by registry
-	background *pool
-	action     *pool
+	key  apiKey
+	refs int // guarded by registry
+	pool *pool
 	// resources is the whole /cluster/resources list, shared by moment; a write drops it.
 	resources flights[[]ClusterResource]
 	// rrd shares the RRD reads of one path and timeframe.
@@ -124,7 +226,7 @@ func acquireShared(key apiKey, tlsCfg *tls.Config) *apiShared {
 		s.refs++
 		return s
 	}
-	s := &apiShared{key: key, refs: 1, background: newPool(tlsCfg), action: newPool(tlsCfg.Clone())}
+	s := &apiShared{key: key, refs: 1, pool: newPool(tlsCfg)}
 	registry.m[key] = s
 	return s
 }
@@ -138,8 +240,7 @@ func (s *apiShared) release() {
 	}
 	registry.Unlock()
 	if last {
-		s.background.transport.CloseIdleConnections()
-		s.action.transport.CloseIdleConnections()
+		s.pool.transport.CloseIdleConnections()
 	}
 }
 
@@ -209,7 +310,9 @@ func (g *flights[V]) do(ctx context.Context, key string, now, ref time.Time, rea
 	g.mu.Lock()
 	f := g.m[key]
 	if f == nil || f.gen != g.gen || f.started.Before(ref.Add(-shareWindow)) {
-		rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		// The read belongs to no caller: it has the first one's trace, and nothing else of its context (its
+		// round, its class, its values).
+		rctx, cancel := context.WithCancel(trace.ContextWithSpan(context.Background(), trace.SpanFromContext(ctx)))
 		f = &flight[V]{started: now, gen: g.gen, done: make(chan struct{}), cancel: cancel}
 		if g.m == nil {
 			g.m = map[string]*flight[V]{}

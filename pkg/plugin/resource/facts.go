@@ -211,10 +211,10 @@ func deriveNodes(ctx context.Context, client *proxmox.Client, entries []proxmox.
 	c := cluster{client: client, nodes: heads}
 	online := len(c.onlineNodes())
 	// The reads of each node's parts wait for nothing else: they run beside the cluster's own reads, a few at a
-	// time (the connections are few too).
+	// time: the rest of the background slots stay for the other reads.
 	parts := make([]derived, len(heads))
 	var reading sync.WaitGroup
-	slots := make(chan struct{}, 4)
+	slots := make(chan struct{}, proxmox.NodePartReads)
 	for i, n := range heads {
 		if !n.online() {
 			continue

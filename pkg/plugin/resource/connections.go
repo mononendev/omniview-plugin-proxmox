@@ -103,12 +103,6 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 				return finish(err, false)
 			}
 			span.AddEvent("version")
-			// The cluster's identifier does not wait for the Ceph probe: both start now.
-			quorumRead := make(chan proxmox.Quorum, 1)
-			go func() {
-				quorum, _ := client.ClusterQuorum(ctx)
-				quorumRead <- quorum
-			}()
 			hasCeph, err := probeCeph(ctx, client)
 			if err != nil {
 				return finish(err, false)
@@ -131,7 +125,7 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			nodeaccess.Register(conn.ID, m)
 			// The cluster's identifier needs Sys.Audit on /: a token without it
 			// connects all the same, and its findings are the connection's own.
-			quorum := <-quorumRead
+			quorum, _ := client.ClusterQuorum(ctx)
 			ceph.set(conn.ID, cephProbe{client: client, ceph: hasCeph, clusterID: quorum.ClusterID})
 			return finish(nil, hasCeph)
 		},
@@ -343,6 +337,10 @@ func classifyConnectionError(err error) connectionFailure {
 		certInvalid x509.CertificateInvalidError
 	)
 	switch {
+	case proxmox.IsBusy(err):
+		// Pending says nothing of the server: the host asks again.
+		return connectionFailure{types.ConnectionStatusPending, "BUSY", "Busy",
+			"Requests of Omniview to the Proxmox API are still waiting for an answer; the cluster was not asked."}
 	case proxmox.IsStatus(err, http.StatusUnauthorized):
 		return connectionFailure{types.ConnectionStatusUnauthorized, "UNAUTHORIZED", "Unauthorized",
 			"The API token was rejected. Check token_id and token_secret."}

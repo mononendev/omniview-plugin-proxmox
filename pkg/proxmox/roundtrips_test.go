@@ -409,7 +409,9 @@ func TestHundredRequestLimit(t *testing.T) {
 				}
 			}
 			l.log(fmt.Sprint("250 reads, announced=", announce))
-			if _, conns, _, _ := l.numbers(); conns != 3 {
+			// A silent close can reach the client a moment after its next request chose the connection: net/http then
+			// sends that read again on a new one, so one more connection, never one more request.
+			if _, conns, _, _ := l.numbers(); conns != 3 && (announce || conns != 4) {
 				t.Fatalf("%d connections for 250 requests at 100 a connection", conns)
 			}
 		})
@@ -662,7 +664,7 @@ func TestACephPageRoundOpensFewConnections(t *testing.T) {
 	wg.Go(func() { _, _ = c.RecentClusterResources(ctx, ResourceTypeStorage) })
 	wg.Wait()
 	l.log("ceph pages round: 7 ceph + 3 lists")
-	if requests, conns, _, _ := l.numbers(); requests != 8 || conns > poolSlots {
+	if requests, conns, _, _ := l.numbers(); requests != 8 || conns > backgroundSlots+listSlots {
 		t.Fatalf("%d requests on %d connections", requests, conns)
 	}
 }
