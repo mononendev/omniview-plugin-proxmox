@@ -34,9 +34,9 @@ var brokerCancelAction = sdkaction.Descriptor{
 	Description: "End the start of the node's systems broker at once, an upload included. Nothing starts it again " +
 		"until the person asks with broker-retry.",
 	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead,
-	// A guest's page names the node it shows, so that a cancel needs no answer of the API.
+	// A guest's page names the node it shows, for the case that the API cannot say where the guest runs.
 	ParamsSchema: &sdkaction.Schema{
-		Properties:           map[string]sdkaction.SchemaProperty{"node": {Type: sdkaction.SchemaString, Description: "The node whose start to end; a guest's page names its node."}},
+		Properties:           map[string]sdkaction.SchemaProperty{"node": {Type: sdkaction.SchemaString, Description: "The node whose start to end, used only when the API cannot name a guest's node."}},
 		AdditionalProperties: new(false),
 	},
 	Presentation: notForAgents(),
@@ -120,9 +120,13 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 		_, err := m.Brokers.RemoveKept(ctx, node, nodebroker.RemoveOwn)
 		return err
 	})
+	if errors.Is(err, nodeaccess.ErrRemovalRunning) {
+		return resourcev2.Value{}, &resourcev2.ResourceOperationError{Code: "CONFLICT", Title: "Removal running", Err: err,
+			Message: "A removal is already running on this node."}
+	}
 	if err != nil {
 		if failure, ok := errors.AsType[*sshaccess.Error](err); ok && failure.Class == nodebroker.ClassKept && strings.Contains(failure.Message, "keeps nothing") {
-			failure.Message = "Nothing was removed: this installation keeps nothing on the node. The copy there is used by another program or computer."
+			failure.Message = "Nothing was removed: this installation has no reference on the node. A copy that is still there is not named by it; another program or computer may still use it, or none does any more."
 		}
 		return resourcev2.Value{}, operationError(err)
 	}

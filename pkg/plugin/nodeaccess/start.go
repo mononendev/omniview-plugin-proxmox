@@ -43,6 +43,9 @@ const (
 	StopRemoved StopReason = "removed"
 )
 
+// ErrRemovalRunning is the answer to a removal that is asked while another one runs on the node.
+var ErrRemovalRunning = errors.New("a removal is already running on this node")
+
 // source is the part of the library's Brokers that the starter uses; tests give a node that uploads in fake time.
 type source interface {
 	Acquire(ctx context.Context, node string) (*nodebroker.Lease, error)
@@ -172,13 +175,14 @@ func (s *starter) hold(h *held, node string) {
 	}()
 }
 
-// cancel ends the start of node at once, and every wait for it. The broker is not started again before retry. A
-// node that no page has asked for has no start to end, and gets no record from a name that only a request gave.
+// cancel ends the start of node at once, and every wait for it. The broker is not started again before retry. It
+// ends only a start that is under way: a broker that runs serves other views, which must not go dark, and a node that
+// no page has asked for has no start and gets no record from a name that only a request gave.
 func (s *starter) cancel(node string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.nodes[node]
-	if h == nil || h.stopped {
+	if h == nil || h.stopped || s.src.Status(node).State != nodebroker.Starting {
 		return
 	}
 	h.stopped, h.reason = true, StopCanceled
@@ -187,12 +191,16 @@ func (s *starter) cancel(node string) {
 
 // remove runs removal, which deletes the broker from node, with the node stopped: a start would upload it again at
 // once. Only a removal that succeeds keeps the node stopped, as removed; one that fails puts the state back as it
-// was before. A retry during the removal waits for its end.
+// was before. A second removal while one runs is refused with ErrRemovalRunning. A retry during the removal waits for its end.
 func (s *starter) remove(node string, removal func() error) error {
 	s.mu.Lock()
 	h := s.nodes[node]
 	if h == nil {
 		h = s.node(node)
+	}
+	if h.removing != nil {
+		s.mu.Unlock()
+		return ErrRemovalRunning
 	}
 	was, wasReason := h.stopped, h.reason
 	done := make(chan struct{})

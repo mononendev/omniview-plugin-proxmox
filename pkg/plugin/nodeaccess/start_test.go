@@ -465,3 +465,55 @@ func TestClosingTheAccessEndsItsStarts(t *testing.T) {
 		}
 	})
 }
+
+// A second removal while one runs is refused and changes nothing: the state belongs to the one that runs.
+func TestASecondRemovalIsRefusedWhileOneRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(time.Second)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		release := make(chan struct{})
+		first := make(chan error, 1)
+		go func() { first <- s.remove("pve1", func() error { <-release; return nil }) }()
+		synctest.Wait()
+		ran := false
+		if err := s.remove("pve1", func() error { ran = true; return nil }); !errors.Is(err, ErrRemovalRunning) || ran {
+			t.Fatalf("second removal: %v, ran=%v", err, ran)
+		}
+		if s.stopped("pve1") != StopRemoving {
+			t.Fatalf("the second removal changed the state: %q", s.stopped("pve1"))
+		}
+		close(release)
+		if err := <-first; err != nil {
+			t.Fatal(err)
+		}
+		if s.stopped("pve1") != StopRemoved {
+			t.Fatalf("after the first: %q", s.stopped("pve1"))
+		}
+	})
+}
+
+// A cancel ends only a start that is under way. A broker that runs serves other views and is left alone.
+func TestACancelNeverStopsARunningBroker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(time.Second)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) && err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Second)
+		if err := ask(s); err != nil {
+			t.Fatalf("the broker did not start: %v", err)
+		}
+		s.cancel("pve1")
+		if s.stopped("pve1") != "" {
+			t.Fatal("a cancel stopped a running broker")
+		}
+		if err := ask(s); err != nil {
+			t.Fatalf("a page after the cancel: %v", err)
+		}
+	})
+}
