@@ -32,7 +32,7 @@ func notForAgents() *sdkaction.Presentation {
 
 var sshStateAction = sdkaction.Descriptor{
 	ID: actionSSHState, Label: "SSH state", Icon: "key-round", Hidden: true,
-	Description: "Read how the node is reached over SSH and whether a host key waits for approval. Never connects over SSH.",
+	Description: "Read how the node is reached over SSH, whether a host key waits for approval and the broker's state. Opens no connection; the broker's kept copy is asked with broker-kept.",
 	Scope:       sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
 	Presentation: notForAgents(),
 }

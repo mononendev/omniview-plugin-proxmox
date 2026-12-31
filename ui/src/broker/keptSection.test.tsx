@@ -54,7 +54,13 @@ describe('the broker kept on the node', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove from the node' })));
     expect(vi.mocked(runtime.runAction).mock.calls.map(([options]) => options.request.action)).toEqual(['broker-remove-kept', 'broker-remove-kept']);
     expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
-    expect(screen.getByText(/Not kept on the node\. The broker is stopped/)).toBeInTheDocument();
+    expect(screen.getByText(/Not kept on the node\. You removed it: the broker stays stopped on this node until you press Try again/)).toBeInTheDocument();
+  });
+
+  it('says that nothing new is kept only when the option is off, not when it is on', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer({ broker: { state: 'idle', keepBroker: true, kept: KEPT } }));
+    await open();
+    expect(screen.queryByText(/keep_broker is not set/)).not.toBeInTheDocument();
   });
 
   it('offers no removal where nothing is kept, and offers it where another version lies', async () => {

@@ -183,7 +183,11 @@ key, a missing key file or a missing `ssh_config` names only the file name.
 
 The systems broker is a small read-only Linux program that reads live data the API does not give
 (the plugin's live views and metrics use it). It runs on a node only when the cluster's `ssh` section
-turns it on, because it means running a program there:
+turns it on, because it means running a program there.
+
+**Update both plugins before you add `keep_broker`:** Proxmox VE 0.6.0 and Ceph 0.4.0 or newer. A
+version of either plugin from before that refuses the whole `ssh` section that has the key, and the
+Ceph plugin reads this plugin's cluster file too.
 
 ```yaml
     ssh:
@@ -194,22 +198,20 @@ turns it on, because it means running a program there:
         keep_broker: false          # default false: keep the broker on the node between starts (Linux)
 ```
 
-**Update both plugins before you add `keep_broker`.** A version of this plugin from before 0.6.0,
-and a version of the Ceph plugin from before its release with the same key, refuses the whole
-`ssh` section that has the key, and the Ceph plugin reads this plugin's cluster file too.
-
 - **What runs on the node.** The plugin uploads one file, the broker, over the node's SSH
   connection to a private directory in `/tmp` or the account's home directory, checks its SHA-256
   there, and runs it as the SSH account. The upload uses the account's shell and standard tools
-  such as `uname` and `timeout`, and `gzip` when the node has it (about 6 MB are sent in place of
+  such as `uname` and `timeout`, and `gzip` when the node has it (about 6.4 MB are sent in place of
   16 MB); the checksum is of the unpacked program. The broker reads `/proc`, `/sys` and systemd
   over D-Bus.
 - **The upload, on a slow link.** The upload ends by progress, not by total time: it fails when no
   byte arrives on the node for 30 seconds, and at the latest after 15 minutes. At 0.9 Mbit/s it
-  takes about 100 seconds. The page shows "Uploading the broker: 3.1 of 6.2 MB, about 40 s left"
+  takes 1 to 2 minutes. The page shows "Uploading the broker: 3.1 of 6.2 MB, about 40 s left"
   with a **Cancel** button. The plugin holds the start while you look at something else for a
   moment (up to 3 minutes without any page asking for the node), so the upload is not lost; a
-  cancel, stopping the connection or closing the page for good ends it. A failure names its own
+  cancel, stopping the connection or closing the page for good ends it. After a cancel the link can stay
+  busy for some seconds, because up to 2 MiB that SSH had already taken still go over it (about 20
+  seconds at 0.9 Mbit/s); a start or a question to the node queues behind them. A failure names its own
   cause: a stalled link with the bytes sent, a lost connection, no directory that may run programs,
   no space, a wrong checksum. After two failed uploads the node waits for **Try again**.
 - **What stays on the node.** With `keep_broker: false`, the default, nothing stays on the node
@@ -217,7 +219,7 @@ and a version of the Ceph plugin from before its release with the same key, refu
   With `keep_broker: true` on a Linux node, the broker stays in `$HOME/.systems-broker-kept-v1`
   of the SSH account (mode 0700, one executable per SHA-256, one small reference file per program
   and installation, no secret in it), so that the next start takes about 12 to 15 seconds over the
-  slow link instead of about 100. It is used only after its owner, rights, size and SHA-256 match the
+  slow link instead of 1 to 2 minutes. It is used only after its owner, rights, size and SHA-256 match the
   program that starts it; a newer version replaces it in the same start, and installations of this
   and the Ceph plugin share an equal version. Nothing runs between starts: no service, no timer, no
   cron entry, no profile change. The node's **SSH host key** dialog says "Broker kept on the node"
@@ -225,10 +227,11 @@ and a version of the Ceph plugin from before its release with the same key, refu
   or "Another version of the broker is on the node", and has **Remove from the node**, which asks
   you to confirm and is never offered to agents, automation or checks. It removes this
   installation's copy and reference (a copy that another program or computer still uses stays until
-  it stops using it) and stops the broker until you ask again with **Try again**. The state is asked
+  it stops using it) and stops the broker on this node until you press **Try again**; only a removal that worked keeps it
+  stopped, and a failed one leaves everything as it was and shows why. The state is asked
   from the node when you open the dialog, also when `keep_broker` is off and a copy from an
-  earlier time lies there, and not by a timer; a start with the option off does not touch the home
-  directory at all.
+  earlier time lies there, and not by a timer; a start with the option off does not read or write
+  the kept directory.
 - **Starting and stopping.** The broker starts the first time a view needs it and runs until no view
   has used it for 5 minutes, the SSH connection ends, or the connection to the cluster stops. Then it
   ends, and its session directory is removed (the kept copy, with `keep_broker: true`, stays). A start
@@ -699,11 +702,11 @@ comments, including on a dry run.
 Feature-channel builds do not need it.
 
 Version 0.5.2 requires Omniview 0.37.0 or later and Go 1.27 to build, and uses plugin-sdk v0.86.0
-(resource wire version 5) with the `@omniviewdev/kit` UI and Systems Broker v0.4.0; the 0.3 plugin
+(resource wire version 5) with the `@omniviewdev/kit` UI and Systems Broker v0.2.0; the 0.3 plugin
 cannot run on the new host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
 and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains
-revision `1`. See [MIGRATING.md](MIGRATING.md).
+revision `1`. See [MIGRATING.md](MIGRATING.md). Version 0.6.0 uses Systems Broker v0.4.0.
 
 The workflow needs the `OMNIVIEW_API_URL` and `OMNIVIEW_STORAGE_HOST` repository variables and the
 `OMNIVIEW_API_KEY` secret. To build without publishing, run the workflow by hand with a version and

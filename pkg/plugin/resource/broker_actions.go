@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
@@ -32,7 +33,12 @@ var brokerCancelAction = sdkaction.Descriptor{
 	ID: actionBrokerCancel, Label: "Cancel the broker upload", Icon: "ban", Hidden: true,
 	Description: "End the start of the node's systems broker at once, an upload included. Nothing starts it again " +
 		"until the person asks with broker-retry.",
-	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead, ParamsSchema: noParams(),
+	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectRead,
+	// A guest's page names the node it shows, so that a cancel needs no answer of the API.
+	ParamsSchema: &sdkaction.Schema{
+		Properties:           map[string]sdkaction.SchemaProperty{"node": {Type: sdkaction.SchemaString, Description: "The node whose start to end; a guest's page names its node."}},
+		AdditionalProperties: new(false),
+	},
 	Presentation: notForAgents(),
 }
 
@@ -53,8 +59,9 @@ var brokerRemoveKeptAction = sdkaction.Descriptor{
 	Scope: sdkaction.ScopeInstance, Effect: sdkaction.EffectWrite,
 	Confirmation: &sdkaction.Confirmation{
 		Title: "Remove the broker from {name}?",
-		Message: "This deletes the copy of the systems broker that this plugin keeps in the SSH account's home directory on the node, " +
-			"and stops the broker if it runs. The next view that needs it uploads it again, which takes a while on a slow link.",
+		Message: "This removes this plugin's reference to the systems broker in the SSH account's home directory on the node, and the copy " +
+			"itself unless another program or computer still uses it. The broker stops on this node, and stays stopped until you press Try again; " +
+			"the next start then uploads it again, which takes a while on a slow link.",
 		Label: "Remove",
 	},
 	ParamsSchema: noParams(),
@@ -106,10 +113,17 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 	if !ok {
 		return resourcev2.Value{}, notStarted()
 	}
-	m.Cancel(node)
 	ctx, cancel := context.WithTimeout(ctx, removeKeptTimeout)
 	defer cancel()
-	if _, err := m.Brokers.RemoveKept(ctx, node, nodebroker.RemoveOwn); err != nil {
+	// Only a removal that worked keeps the node stopped; a failed one puts the state back as it was.
+	err := m.Remove(node, func() error {
+		_, err := m.Brokers.RemoveKept(ctx, node, nodebroker.RemoveOwn)
+		return err
+	})
+	if err != nil {
+		if failure, ok := errors.AsType[*sshaccess.Error](err); ok && failure.Class == nodebroker.ClassKept && strings.Contains(failure.Message, "keeps nothing") {
+			failure.Message = "Nothing was removed: this installation keeps nothing on the node. The copy there is used by another program or computer."
+		}
 		return resourcev2.Value{}, operationError(err)
 	}
 	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
@@ -117,11 +131,11 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 
 // brokerValue is the state of the node's broker, for the pages. It starts nothing and asks the node nothing.
 func brokerValue(m *nodeaccess.Access, node string) map[string]any {
-	return brokerFields(m.Brokers.Status(node), m.KeepBroker(), m.Canceled(node))
+	return brokerFields(m.Brokers.Status(node), m.KeepBroker(), m.Stopped(node))
 }
 
-// brokerFields is status as the pages read it; keep is the option, canceled a person's cancel of the start.
-func brokerFields(status nodebroker.Status, keep, canceled bool) map[string]any {
+// brokerFields is status as the pages read it; keep is the option, stopped why a person keeps the broker stopped.
+func brokerFields(status nodebroker.Status, keep bool, stopped nodeaccess.StopReason) map[string]any {
 	out := map[string]any{"state": string(status.State), "version": status.Version, "keepBroker": keep}
 	if !status.Since.IsZero() {
 		out["since"] = status.Since.UTC().Format(time.RFC3339)
@@ -135,18 +149,23 @@ func brokerFields(status nodebroker.Status, keep, canceled bool) map[string]any 
 	if status.NeedsRetry {
 		out["needsRetry"] = true
 	}
-	if canceled {
-		out["canceled"] = true
+	if stopped != "" {
+		out["canceled"], out["stopped"] = true, string(stopped)
 	}
 	if status.State == nodebroker.Starting {
 		out["phase"] = string(status.Phase)
-		out["bytesSent"], out["bytesTotal"] = status.BytesSent, status.BytesTotal
+		out["bytesSent"], out["bytesTotal"] = min(status.BytesSent, max(status.BytesTotal, 0)), status.BytesTotal
 		out["rate"] = status.Rate
 		if left := status.Estimate(); left > 0 {
 			out["secondsLeft"] = int64(math.Ceil(left.Seconds()))
 		}
 	}
-	out["kept"] = keptValue(status.Kept)
+	kept := keptValue(status.Kept)
+	if stopped == nodeaccess.StopRemoved {
+		// What the last start said about keeping is no longer true.
+		delete(kept, "notKeptBecause")
+	}
+	out["kept"] = kept
 	return out
 }
 

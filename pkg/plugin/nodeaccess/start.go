@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/omniviewdev/systems-broker/pkg/nodebroker"
+	"github.com/omniviewdev/systems-broker/pkg/sshaccess"
 )
 
 // A start of a node's broker can take minutes: over a slow link the upload alone is 100 s, and the library
@@ -29,6 +30,18 @@ var ErrStarting = errors.New("the broker is starting")
 
 // ErrCanceled is Acquire's answer after a person canceled the start of a node's broker, until Retry.
 var ErrCanceled = errors.New("the start of the broker was canceled")
+
+// StopReason is why a person's action keeps a node's broker stopped.
+type StopReason string
+
+const (
+	// StopCanceled: the person canceled the start.
+	StopCanceled StopReason = "canceled"
+	// StopRemoving: a removal from the node is running.
+	StopRemoving StopReason = "removing"
+	// StopRemoved: the person removed the broker from the node.
+	StopRemoved StopReason = "removed"
+)
 
 // source is the part of the library's Brokers that the starter uses; tests give a node that uploads in fake time.
 type source interface {
@@ -53,8 +66,11 @@ type held struct {
 	// person ends everything that waits for a start of the node; a new one is made after Cancel and Retry.
 	person context.Context
 	cancel context.CancelFunc
-	// stopped: a person canceled; nothing starts the broker again before Retry.
+	// stopped: a person canceled or removed the broker; nothing starts it again before Retry. reason says which.
 	stopped bool
+	reason  StopReason
+	// removing is closed when the removal that is running ends; Retry waits for it.
+	removing chan struct{}
 	// holding: a goroutine waits for the start, so that a page that leaves does not end it.
 	holding bool
 	hold    context.Context
@@ -94,6 +110,10 @@ func (s *starter) acquire(ctx context.Context, node string) (*nodebroker.Lease, 
 	// A cancel by the person ends the wait too, so that the start loses its last waiter at once.
 	defer context.AfterFunc(person, cancel)()
 	lease, err := s.src.Acquire(waitCtx, node)
+	s.touch(node)
+	if failure, ok := errors.AsType[*sshaccess.Error](err); ok && (failure.Class == sshaccess.ClassUnknownNode || failure.Class == sshaccess.ClassInvalidNode) {
+		s.forget(node)
+	}
 	if err != nil && ctx.Err() == nil && person.Err() == nil && errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 		return nil, ErrStarting
 	}
@@ -101,6 +121,25 @@ func (s *starter) acquire(ctx context.Context, node string) (*nodebroker.Lease, 
 		return nil, ErrCanceled
 	}
 	return lease, err
+}
+
+// forget drops the record of a name that is no node of the cluster, so that a request cannot fill the map.
+func (s *starter) forget(node string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.nodes[node]; h != nil && !h.stopped {
+		h.cancel()
+		delete(s.nodes, node)
+	}
+}
+
+// touch renews the grace at the end of a page's ask, so that it counts from the last moment someone was there.
+func (s *starter) touch(node string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.nodes[node]; h != nil && h.holding && h.hold.Err() == nil {
+		h.timer.Reset(s.grace)
+	}
 }
 
 // hold makes sure that a goroutine waits for the start of node, and that the page's ask renews its time. The
@@ -133,31 +172,83 @@ func (s *starter) hold(h *held, node string) {
 	}()
 }
 
-// cancel ends the start of node at once, and every wait for it. The broker is not started again before retry.
+// cancel ends the start of node at once, and every wait for it. The broker is not started again before retry. A
+// node that no page has asked for has no start to end, and gets no record from a name that only a request gave.
 func (s *starter) cancel(node string) {
 	s.mu.Lock()
-	h := s.node(node)
-	h.stopped = true
+	defer s.mu.Unlock()
+	h := s.nodes[node]
+	if h == nil || h.stopped {
+		return
+	}
+	h.stopped, h.reason = true, StopCanceled
 	h.cancel()
-	s.mu.Unlock()
 }
 
-// retry lets the node start again after a cancel and after a failure.
+// remove runs removal, which deletes the broker from node, with the node stopped: a start would upload it again at
+// once. Only a removal that succeeds keeps the node stopped, as removed; one that fails puts the state back as it
+// was before. A retry during the removal waits for its end.
+func (s *starter) remove(node string, removal func() error) error {
+	s.mu.Lock()
+	h := s.nodes[node]
+	if h == nil {
+		h = s.node(node)
+	}
+	was, wasReason := h.stopped, h.reason
+	done := make(chan struct{})
+	h.removing = done
+	if !was {
+		h.stopped = true
+	}
+	h.reason = StopRemoving
+	h.cancel()
+	s.mu.Unlock()
+
+	err := removal()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h.removing = nil
+	close(done)
+	switch {
+	case err == nil:
+		h.stopped, h.reason = true, StopRemoved
+	case was:
+		h.reason = wasReason
+	default:
+		h.stopped, h.reason = false, ""
+		h.person, h.cancel = context.WithCancel(s.life)
+	}
+	return err
+}
+
+// retry lets the node start again after a cancel, a removal and a failure. During a removal it waits for it.
 func (s *starter) retry(node string) {
 	s.mu.Lock()
-	h := s.node(node)
-	if h.stopped {
-		h.stopped = false
+	h := s.nodes[node]
+	var wait chan struct{}
+	if h != nil {
+		wait = h.removing
+	}
+	s.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
+	s.mu.Lock()
+	if h != nil && h.stopped && h.removing == nil {
+		h.stopped, h.reason = false, ""
 		h.person, h.cancel = context.WithCancel(s.life)
 	}
 	s.mu.Unlock()
 	s.src.Retry(node)
 }
 
-// canceled reports whether a person canceled the start of node and has not asked again.
-func (s *starter) canceled(node string) bool {
+// stopped says why a person keeps the node's broker stopped, or "" when nobody does.
+func (s *starter) stopped(node string) StopReason {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	h := s.nodes[node]
-	return h != nil && h.stopped
+	if h := s.nodes[node]; h != nil && h.stopped {
+		return h.reason
+	}
+	return ""
 }

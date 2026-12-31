@@ -185,7 +185,7 @@ function Preamble({ read, entry, again }: { readonly read: Read; readonly entry:
   if (read.answer === undefined) return <Notice tone={read.error === undefined ? 'info' : 'error'} live="status">{read.error ?? 'Reading from the node’s systems broker…'}</Notice>;
   const unavailable = unavailableOf(read.answer);
   if (unavailable?.broker.state === 'starting') return <Starting entry={entry} broker={unavailable.broker} onCanceled={again} />;
-  if (unavailable?.broker.canceled === true) return <Canceled entry={entry} onRetried={again} />;
+  if (unavailable?.broker.canceled === true) return <Canceled entry={entry} broker={unavailable.broker} onRetried={again} />;
   if (unavailable !== undefined) {
     return (
       <Stack gap={8}>

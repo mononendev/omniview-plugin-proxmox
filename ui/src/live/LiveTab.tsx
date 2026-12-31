@@ -86,7 +86,7 @@ export function LiveTab({ entry }: { readonly entry: Entry }) {
         {answer.broker.state === 'starting' ? (
           <Starting entry={entry} broker={answer.broker} onCanceled={() => again?.()} />
         ) : answer.broker.canceled ? (
-          <Canceled entry={entry} onRetried={() => again?.()} />
+          <Canceled entry={entry} broker={answer.broker} onRetried={() => again?.()} />
         ) : (
           <>
             <Notice tone={answer.brokerState === 'off' ? 'info' : 'warning'} title={answer.failure?.title ?? 'No live values'}>

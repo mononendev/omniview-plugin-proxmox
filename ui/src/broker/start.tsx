@@ -2,7 +2,7 @@ import { Button, Notice, ProgressBar, Stack, Text } from '@omniviewdev/kit';
 import { callAction, jsonToValue, parseAppError } from '@omniviewdev/runtime/ui/v2';
 import { useState } from 'react';
 
-import { PLUGIN_ID } from '../constants';
+import { PLUGIN_ID, RESOURCE_KEYS } from '../constants';
 import type { Entry } from '../data/entries';
 
 import { TryAgain } from './retry';
@@ -15,10 +15,12 @@ import { keptWords, startingWords, uploadShare, type BrokerView } from './state'
 export function Starting({ entry, broker, onCanceled }: { readonly entry: Entry; readonly broker: BrokerView; readonly onCanceled: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  // A guest's page names its node, so that the cancel needs no answer of the API.
+  const node = typeof entry.data.node === 'string' && entry.data.node !== '' && entry.type !== RESOURCE_KEYS.node ? entry.data.node : undefined;
   const cancel = async () => {
     setBusy(true);
     try {
-      await callAction({ pluginID: PLUGIN_ID, request: { route: entry.record.route, action: 'broker-cancel', input: jsonToValue({}), reference: entry.record.record.reference } });
+      await callAction({ pluginID: PLUGIN_ID, request: { route: entry.record.route, action: 'broker-cancel', input: jsonToValue(node === undefined ? {} : { node }), reference: entry.record.record.reference } });
       setError(undefined);
       onCanceled();
     } catch (failure) {
@@ -45,11 +47,17 @@ export function Starting({ entry, broker, onCanceled }: { readonly entry: Entry;
 }
 
 /** A person canceled the start, or removed the broker: nothing starts it again until they ask. */
-export function Canceled({ entry, onRetried }: { readonly entry: Entry; readonly onRetried: () => void }) {
+export function Canceled({ entry, broker, onRetried }: { readonly entry: Entry; readonly broker: BrokerView; readonly onRetried: () => void }) {
+  const why =
+    broker.stopped === 'removed'
+      ? 'You removed it from the node. Nothing starts it again until you ask.'
+      : broker.stopped === 'removing'
+        ? 'It is being removed from the node. Nothing starts it again until you ask.'
+        : 'You canceled its start. Nothing starts it again until you ask.';
   return (
     <Stack gap={8}>
       <Notice tone="info" title="The broker is stopped">
-        It was stopped at your request: you canceled its start or removed it from the node. Nothing starts it again until you ask.
+        {why}
       </Notice>
       <TryAgain entry={entry} onRetried={onRetried} />
     </Stack>

@@ -2,12 +2,16 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	sdkaction "github.com/omniviewdev/plugin-sdk/pkg/action"
+	resourcev2 "github.com/omniviewdev/plugin-sdk/pkg/resource/v2"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/plugin/nodeaccess"
 )
 
 // copies counts the broker programs kept in a node's home.
@@ -138,5 +142,97 @@ func TestBrokerActionsOfAPersonAreNeverOfferedToAgents(t *testing.T) {
 		if d.ID == actionBrokerKept || d.ID == actionBrokerRemoveKept {
 			t.Errorf("a guest offers %s", d.ID)
 		}
+	}
+}
+
+// The removal of this installation takes its own reference, and the copy only when no other reference names it: a
+// second program or computer on the node keeps its copy. A removal that fails leaves the node as it was, and the
+// cancel action is what stops a start.
+func TestRemovalKeepsACopyThatAnotherInstallationUses(t *testing.T) {
+	node := newBrokerNode(t)
+	p := node.cluster(t, "{enabled: true, keep_broker: true}")
+	c := sdkClient(t, p)
+	pve1 := ref(typeNode, "node/pve1")
+	if answer := readWhenStarted(t, c, pve1, actionLive); answer["available"] != true {
+		t.Fatalf("live: %v", answer)
+	}
+	dir := filepath.Join(node.home, ".systems-broker-kept-v1")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mine string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "ref-") {
+			mine = e.Name()
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, mine))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := "ref-" + strings.Repeat("ab", 16)
+	if err := os.WriteFile(filepath.Join(dir, other), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runSSHActionOK(t, "lab", actionBrokerRemoveKept)
+	if n := copies(t, node.home); n != 1 {
+		t.Fatalf("%d copies after a removal while another installation uses it, want 1", n)
+	}
+	if _, err := os.Stat(filepath.Join(dir, other)); err != nil {
+		t.Fatalf("the other installation's reference: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, mine)); err == nil {
+		t.Fatal("this installation's reference stayed")
+	}
+	// Nothing of ours is left: the button's answer says who uses the copy.
+	if _, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{}); err == nil || !strings.Contains(err.Error()+messageOf(err), "another program or computer") {
+		t.Fatalf("second removal: %v", err)
+	}
+}
+
+func messageOf(err error) string {
+	var op *resourcev2.ResourceOperationError
+	if errors.As(err, &op) {
+		return op.Message
+	}
+	return ""
+}
+
+func TestACancelActionStopsTheNodeUntilRetry(t *testing.T) {
+	node := newBrokerNode(t)
+	p := node.cluster(t, "{enabled: true}")
+	c := sdkClient(t, p)
+	pve1 := ref(typeNode, "node/pve1")
+	callOverSDK(t, c, pve1, actionLive) // starts the upload; the answer carries its progress
+	answer := runSSHActionOK(t, "lab", actionBrokerCancel)
+	if answer["broker"].(map[string]any)["stopped"] != "canceled" {
+		t.Fatalf("%v", answer)
+	}
+	if got := callOverSDK(t, c, pve1, actionLive); got["available"] != false || got["broker"].(map[string]any)["stopped"] != "canceled" {
+		t.Fatalf("a page after the cancel: %v", got)
+	}
+	callOverSDK(t, c, pve1, actionBrokerRetry)
+	if got := readWhenStarted(t, c, pve1, actionLive); got["available"] != true {
+		t.Fatalf("after Try again: %v", got)
+	}
+}
+
+// A removal that cannot reach the node leaves the broker as it was, and not "removed".
+func TestAFailedRemovalDoesNotLeaveTheNodeStopped(t *testing.T) {
+	node := newBrokerNode(t)
+	p := node.cluster(t, "{enabled: true}")
+	c := sdkClient(t, p)
+	pve1 := ref(typeNode, "node/pve1")
+	if got := readWhenStarted(t, c, pve1, actionLive); got["available"] != true {
+		t.Fatalf("live: %v", got)
+	}
+	node.srv.Close()
+	if _, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{}); err == nil {
+		t.Fatal("a removal on a node that is gone worked")
+	}
+	m, _ := nodeaccess.Lookup("lab")
+	if m.Stopped("pve1") != "" {
+		t.Fatalf("a failed removal left the node %q", m.Stopped("pve1"))
 	}
 }

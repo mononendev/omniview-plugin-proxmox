@@ -11,6 +11,14 @@ describe('the words of the broker', () => {
     expect(uploadShare(starting({}))).toBe(50);
   });
 
+  it('shows minutes from 90 s, never more than the total, and no numbers without a total', () => {
+    expect(startingWords(starting({ secondsLeft: 89 }))).toMatch(/about 89 s left$/);
+    expect(startingWords(starting({ secondsLeft: 90 }))).toMatch(/about 2 min left$/);
+    expect(startingWords(starting({ bytesSent: 7_000_000 }))).toBe('Uploading the broker: 6.2 of 6.2 MB');
+    expect(startingWords(starting({ bytesTotal: 0 }))).toBe('Uploading the broker…');
+    expect(uploadShare(starting({ bytesSent: 9_000_000 }))).toBe(100);
+  });
+
   it('names the other steps of a start, and shows no share before the upload', () => {
     expect(startingWords(brokerOf({ state: 'starting', phase: 'waiting' }))).toMatch(/turn to upload/);
     expect(startingWords(brokerOf({ state: 'starting', phase: 'verifying' }))).toMatch(/unpacking and checking/);

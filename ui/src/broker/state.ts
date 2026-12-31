@@ -23,6 +23,8 @@ export type BrokerView = {
   readonly keepBroker: boolean;
   /** A person canceled the start, or removed the broker; nothing starts it until they ask. */
   readonly canceled: boolean;
+  /** Why: `canceled`, `removing` or `removed`. */
+  readonly stopped: string;
   readonly needsRetry: boolean;
   readonly retryAt: string | undefined;
   readonly failure: BrokerFailure | undefined;
@@ -58,6 +60,7 @@ export function brokerOf(value: unknown): BrokerView {
     version: text(b.version),
     keepBroker: b.keepBroker === true,
     canceled: b.canceled === true,
+    stopped: text(b.stopped),
     needsRetry: b.needsRetry === true,
     retryAt: retryAt === '' ? undefined : retryAt,
     failure: failureOf(b.failure),
@@ -82,8 +85,10 @@ const PHASE_WORDS: Readonly<Record<string, string>> = {
 /** What a start is doing now, while the broker starts. */
 export function startingWords(b: BrokerView): string {
   if (b.phase === 'uploading') {
-    const sent = `Uploading the broker: ${megabytes(b.bytesSent)} of ${megabytes(b.bytesTotal)} MB`;
-    return b.secondsLeft === undefined ? sent : `${sent}, about ${b.secondsLeft} s left`;
+    if (b.bytesTotal <= 0) return 'Uploading the broker…';
+    const sent = `Uploading the broker: ${megabytes(Math.min(b.bytesSent, b.bytesTotal))} of ${megabytes(b.bytesTotal)} MB`;
+    if (b.secondsLeft === undefined) return sent;
+    return b.secondsLeft >= 90 ? `${sent}, about ${Math.round(b.secondsLeft / 60)} min left` : `${sent}, about ${b.secondsLeft} s left`;
   }
   return PHASE_WORDS[b.phase] ?? PHASE_WORDS.connecting ?? '';
 }

@@ -50,7 +50,7 @@ export function KeptSection({ target }: { readonly target: KeptTarget }) {
     if (outcome.status === 'ok') {
       const broker = brokerOf((valueToJSON(outcome.value) as Record<string, unknown>).broker);
       setRead({ state: 'ready', broker });
-      setMessage({ tone: 'success', text: `${keptWords(broker.kept) ?? 'Removed from the node.'}. The broker is stopped until a page that needs it asks you to try again.` });
+      setMessage({ tone: 'success', text: `${keptWords(broker.kept) ?? 'Removed from the node.'}. You removed it: the broker stays stopped on this node until you press Try again on a page that needs it.` });
     } else if (outcome.status === 'error') {
       setMessage({ tone: 'error', text: outcome.message });
     }

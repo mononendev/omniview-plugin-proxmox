@@ -101,11 +101,18 @@ func (a *Access) AcquireBroker(ctx context.Context, node string) (*nodebroker.Le
 // Cancel ends the start of node's broker at once, and nothing starts it again before Retry. Only a person asks it.
 func (a *Access) Cancel(node string) { a.starts.cancel(node) }
 
-// Retry forgets a failed or canceled start of node's broker, so that the next page starts it at once.
+// Remove runs removal, which deletes the broker from node, with the node stopped. Only a removal that succeeds
+// keeps it stopped, until Retry.
+func (a *Access) Remove(node string, removal func() error) error {
+	return a.starts.remove(node, removal)
+}
+
+// Retry forgets a failed, canceled or removed start of node's broker, so that the next page starts it at once.
+// During a removal it waits for it.
 func (a *Access) Retry(node string) { a.starts.retry(node) }
 
-// Canceled reports that a person canceled the start of node's broker and no page has asked again.
-func (a *Access) Canceled(node string) bool { return a.starts.canceled(node) }
+// Stopped says why a person keeps node's broker stopped ("" when nobody does).
+func (a *Access) Stopped(node string) StopReason { return a.starts.stopped(node) }
 
 // KeepBroker reports whether the cluster's ssh section asks the broker to stay on the nodes between starts.
 func (a *Access) KeepBroker() bool {
@@ -177,7 +184,7 @@ func (r resolver) Directory(ctx context.Context) (sshaccess.Directory, error) {
 				Check:  sshroute.RefuseThisComputer}
 		case n.Local == 1 && r.api.APIHost() != "":
 			dir.Nodes[n.Name] = sshaccess.Address{Host: r.api.APIHost(), Source: "API URL",
-				Detail: "host of the API URL, which " + n.Name + " answers", Check: sshroute.RefuseThisComputer}
+				Detail: "host of the API URL, which " + n.Name + " answers. If it leads to this computer, for example a tunnel, the plugin does not connect to it: set ssh.nodes." + n.Name + " with address and port", Check: sshroute.RefuseThisComputer}
 		default:
 			// The node's name is dialled in its place, and checked as an address is.
 			dir.Nodes[n.Name] = sshaccess.Address{Note: "/cluster/status has no ip for " + n.Name + ".", Check: sshroute.RefuseThisComputer}

@@ -273,7 +273,7 @@ func TestACancelByAPersonEndsTheUploadAtOnce(t *testing.T) {
 		if starts, canceled := node.counts(); starts != 1 || canceled != 1 {
 			t.Fatalf("%d starts, %d ended early", starts, canceled)
 		}
-		if !s.canceled("pve1") {
+		if !(s.stopped("pve1") != "") {
 			t.Fatal("not shown as canceled")
 		}
 		for range 100 {
@@ -289,8 +289,8 @@ func TestACancelByAPersonEndsTheUploadAtOnce(t *testing.T) {
 		if err := ask(s); !errors.Is(err, ErrStarting) {
 			t.Fatalf("after Retry: %v", err)
 		}
-		if starts, _ := node.counts(); starts != 2 || s.canceled("pve1") {
-			t.Fatalf("%d starts after Retry, canceled=%v", starts, s.canceled("pve1"))
+		if starts, _ := node.counts(); starts != 2 || (s.stopped("pve1") != "") {
+			t.Fatalf("%d starts after Retry, canceled=%v", starts, (s.stopped("pve1") != ""))
 		}
 	})
 }
@@ -344,6 +344,118 @@ func TestTwoFailedUploadsThenRetry(t *testing.T) {
 		}
 		if starts, _ := node.counts(); starts != 3 {
 			t.Fatalf("%d uploads", starts)
+		}
+	})
+}
+
+// A removal that fails leaves the node as it was: a node that nobody stopped is not stopped, and every page can
+// start it. A removal that works keeps it stopped, as removed, until Retry. A Retry during a removal waits for it.
+func TestOnlyARemovalThatWorkedKeepsTheNodeStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(100 * time.Second)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		failure := errors.New("node unreachable")
+		if err := s.remove("pve1", func() error { return failure }); err != failure {
+			t.Fatal(err)
+		}
+		if s.stopped("pve1") != "" {
+			t.Fatalf("a failed removal left the node %q", s.stopped("pve1"))
+		}
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatalf("a page after a failed removal got %v", err)
+		}
+		// A node that a person had stopped stays stopped, for the reason it had.
+		s.cancel("pve1")
+		_ = s.remove("pve1", func() error { return failure })
+		if s.stopped("pve1") != StopCanceled {
+			t.Fatalf("after a failed removal of a canceled node: %q", s.stopped("pve1"))
+		}
+		s.retry("pve1")
+
+		release := make(chan struct{})
+		removed := make(chan error, 1)
+		go func() { removed <- s.remove("pve1", func() error { <-release; return nil }) }()
+		synctest.Wait()
+		if s.stopped("pve1") != StopRemoving {
+			t.Fatalf("during the removal: %q", s.stopped("pve1"))
+		}
+		if err := ask(s); !errors.Is(err, ErrCanceled) {
+			t.Fatalf("a page during the removal got %v", err)
+		}
+		retried := make(chan struct{})
+		go func() { s.retry("pve1"); close(retried) }()
+		synctest.Wait()
+		select {
+		case <-retried:
+			t.Fatal("Retry did not wait for the removal")
+		default:
+		}
+		close(release)
+		<-removed
+		<-retried
+		if s.stopped("pve1") != "" {
+			t.Fatalf("Retry after the removal left %q", s.stopped("pve1"))
+		}
+		_ = s.remove("pve1", func() error { return nil })
+		if s.stopped("pve1") != StopRemoved {
+			t.Fatalf("after a removal that worked: %q", s.stopped("pve1"))
+		}
+		if err := ask(s); !errors.Is(err, ErrCanceled) {
+			t.Fatalf("a page after the removal got %v", err)
+		}
+	})
+}
+
+// The grace counts from the end of the last ask, which can take StartWait: a person away for just under the grace
+// since they last were there does not lose the upload.
+func TestTheGraceCountsFromTheEndOfTheLastAsk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newNode(10 * time.Minute)
+		life, stop := context.WithCancel(context.Background())
+		defer stop()
+		s := newStarter(node, life, StartWait, ViewGrace)
+		if err := ask(s); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		time.Sleep(ViewGrace - time.Second)
+		synctest.Wait()
+		if _, canceled := node.counts(); canceled != 0 {
+			t.Fatal("the upload ended before the grace since the end of the ask")
+		}
+	})
+}
+
+// A cancel, a retry and a removal of a node that no page has asked for make no record, and a name that is no node
+// of the cluster is forgotten.
+func TestNamesThatAreNoNodesLeaveNoRecord(t *testing.T) {
+	life, stop := context.WithCancel(context.Background())
+	defer stop()
+	s := newStarter(newNode(time.Second), life, StartWait, ViewGrace)
+	s.cancel("nope")
+	s.retry("nope")
+	if len(s.nodes) != 0 {
+		t.Fatalf("%d records", len(s.nodes))
+	}
+}
+
+// Closing the connection's access ends the starts it holds.
+func TestClosingTheAccessEndsItsStarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := mustNew(t)
+		node := newNode(10 * time.Minute)
+		a.starts.src = node
+		if _, err := a.AcquireBroker(context.Background(), "pve1"); !errors.Is(err, ErrStarting) {
+			t.Fatal(err)
+		}
+		a.Close()
+		synctest.Wait()
+		if _, canceled := node.counts(); canceled != 1 {
+			t.Fatalf("the upload went on after Close: %d ended", canceled)
 		}
 	})
 }

@@ -95,7 +95,7 @@ describe('a start that waits for the person', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(screen.getByText('Uploading the broker: 0.1 of 6.2 MB, about 98 s left', { selector: '[role=status], [role=status] *' })).toBeInTheDocument();
+    expect(screen.getByText('Uploading the broker: 0.1 of 6.2 MB, about 2 min left', { selector: '[role=status], [role=status] *' })).toBeInTheDocument();
     // An upload of 100 s: a minute of it with the window hidden; the page does not stop asking for a start that goes on.
     visible = 'hidden';
     await act(async () => {
@@ -160,5 +160,25 @@ describe('a start that waits for the person', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
+  });
+
+  it('names the node in the cancel of a guest page, so that it needs no answer of the API, and says when a removal stopped the broker', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(uploading(1_000_000));
+    render(<LiveTab entry={vm} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => screen.getByRole('button', { name: 'Cancel' }).click());
+    const cancel = vi.mocked(runtime.callAction).mock.calls.map(([options]) => options.request).find((request) => request.action === 'broker-cancel');
+    expect(runtime.valueToJSON(cancel!.input)).toEqual({ node: 'pve1' });
+  });
+
+  it('says that you removed the broker, and not that you canceled, after a removal', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ available: false, broker: { state: 'idle', canceled: true, stopped: 'removed' } }));
+    render(<LiveTab entry={node} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText('You removed it from the node. Nothing starts it again until you ask.')).toBeInTheDocument();
   });
 });
