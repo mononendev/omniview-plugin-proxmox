@@ -85,7 +85,7 @@ func bulkRun(t *testing.T, n, pendingMax int, oneWay time.Duration) (wall time.D
 }
 
 // Twenty and forty starts at once at a round trip of 80 ms (the numbers of 800 ms with every time divided by ten):
-// no action fails with busy because of its siblings, and the run is not slower than a0d9483 was.
+// no action fails with busy because of its siblings, and the run is not slower than 0.5.3 was.
 func TestManyActionsAtOnce(t *testing.T) {
 	for _, tc := range []struct {
 		n       int
@@ -98,15 +98,14 @@ func TestManyActionsAtOnce(t *testing.T) {
 			t.Fatalf("%d guests: %d reads failed, %d with busy", tc.n, failed, busy)
 		}
 		if !raceEnabled && wall > tc.limit {
-			t.Fatalf("%d guests took %v; a0d9483 took about 1 s", tc.n, wall)
+			t.Fatalf("%d guests took %v; 0.5.3 took about 1 s", tc.n, wall)
 		}
 	}
 }
 
-// a0d9483 and the code with 64 action slots took 0.9 to 1.1 s for 20 and for 40 guests on a quiet machine and up to
-// 2.2 s and 3.3 s on a loaded one, a0d9483 with 58 to 181 connections, the code now with 20 to 41; six action
-// slots took 2.2 s and 4.2 s. The limits tell that apart from the rest only loosely, as timing on a shared machine
-// can; the number of connections and the failures are exact.
+// Version 0.5.3 took about a second for 20 and for 40 guests at this round trip, on a quiet machine. A few action
+// slots take several times as long, which the limits tell apart; as timing on a shared machine varies, they are
+// loose. The failures are exact.
 const (
 	bulkLimit20 = 2 * time.Second
 	bulkLimit40 = 3 * time.Second

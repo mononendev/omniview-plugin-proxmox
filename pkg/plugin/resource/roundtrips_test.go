@@ -113,7 +113,7 @@ func (l *netLab) cluster() proxmox.Cluster {
 }
 
 // The connect of a cluster: Version, the Ceph probe, the quorum. One connection, one handshake, no request more
-// than a0d9483 made.
+// than 0.5.3 made.
 func TestConnectCostsOneConnection(t *testing.T) {
 	for _, ceph := range []bool{true, false} {
 		t.Run(fmt.Sprint("ceph=", ceph), func(t *testing.T) {
@@ -153,7 +153,7 @@ func TestConnectCostsOneConnection(t *testing.T) {
 			r, conns, h, rt := l.numbers()
 			t.Logf("ROUNDTRIPS connect ceph=%v requests=%d connections=%d handshakes=%d roundtrips=%d", ceph, r, conns, h, rt)
 			if conns != 1 || h != 1 {
-				t.Fatalf("%d connections, %d handshakes; a0d9483 made 1 and 1", conns, h)
+				t.Fatalf("%d connections, %d handshakes; 0.5.3 made 1 and 1", conns, h)
 			}
 		})
 	}

@@ -32,10 +32,9 @@ const (
 	// plugin sets no Chosen list (it has no planner), so a bulk action over a selection reaches it as one
 	// ActionRequest per row; the SDK runs such calls concurrently ("Calls may run concurrently",
 	// action_access.go) and bounds nothing itself, so the host decides how many are at once: 20 starts at the
-	// same time are normal. Each runs find, start and then a status read a second until its task ends: with 6
-	// slots, 20 starts took 2.1 times and 40 starts 4.2 times as long as a0d9483 did (1.0 s each at a tenth of
-	// 800 ms), so the slots are not a bound between actions: they are the SDK's MaxChosen, and only keep an action
-	// from waiting behind reads.
+	// same time are normal. Each runs find, start and then a status read a second until its task ends: a few
+	// slots would make such a selection several times slower than it was, so the slots are not a bound between
+	// actions: they are the SDK's MaxChosen, and only keep an action from waiting behind reads.
 	actionSlots = 64
 	// NodePartReads bounds the node-part facts reads, which take background slots.
 	NodePartReads = 2
@@ -218,7 +217,7 @@ func (c *idleConn) arm() {
 var handshakeTimeout = 10 * time.Second
 
 // maxDials bounds the connections that a pool makes at once, handshakes included: pveproxy drops connections
-// when too many are waiting for their first request (4 of 64 at once on a real one; none of 320 at 16).
+// when too many are waiting for their first request (some of 64 at once, none of 320 at 16, on a real one).
 // A dial that waits for a slot while its request is served by a connection that came free still runs afterwards:
 // net/http ends the context of a dial only when the idle connections are all closed, not when the request is
 // served, and the plugin cannot tell from the dial which request it was for. Its connection joins the idle pool
@@ -265,11 +264,15 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 	ic := &idleConn{Conn: raw, rtt: rtt, server: serverIdle, last: time.Now()}
 	conn := tls.Client(ic, cfg)
 	// Go's own TLS path bounds the handshake at 10 s; this one must too, or a server that accepts and says nothing
-	// holds a dial slot for ever. The TCP connect has its 30 s from the dialer, as in a0d9483.
+	// holds a dial slot for ever. The TCP connect has its 30 s from the dialer, as in 0.5.3.
 	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	if err := conn.HandshakeContext(hctx); err != nil {
 		_ = raw.Close()
+		if ctx.Err() == nil && hctx.Err() != nil {
+			// Its own limit, not the caller's: say so, and not as a deadline that the caller set.
+			err = fmt.Errorf("the server accepted the connection but did not answer the TLS handshake within %s", handshakeTimeout)
+		}
 		return nil, &notSentError{err}
 	}
 	ic.arm()

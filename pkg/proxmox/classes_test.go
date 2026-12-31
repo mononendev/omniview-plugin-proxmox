@@ -51,7 +51,7 @@ func listHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // A person's action (find the guest, start it, read the task once) shortly after a poll round meets the
-// connections that the round opened: three round trips, as on a0d9483, not a new connection on a pool of its own.
+// connections that the round opened: three round trips, as on 0.5.3, not a new connection on a pool of its own.
 func TestAnActionAfterARoundUsesTheWarmConnections(t *testing.T) {
 	for _, gap := range []time.Duration{500 * time.Millisecond, 2 * time.Second} {
 		l := newLab(t, 5*time.Second, 20*time.Millisecond)
@@ -300,7 +300,7 @@ func slowDial(t *testing.T, rtt time.Duration) {
 	t.Cleanup(func() { plainDialer = old })
 }
 
-// A person's action some time after a poll round, at two round trips: never more round trips than a0d9483 (3 while
+// A person's action some time after a poll round, at two round trips: never more round trips than 0.5.3 (3 while
 // its connection lived, 5 on a new one), and no request meets a connection that the server closed. The times are a
 // fifth of the real ones (the server closes at 1 s, not 5 s; round trips of 40 and 160 ms are 200 and 800 ms), which
 // keeps their proportions: the limit is 0.86 s at 40 ms (4.3 s of the real 200 ms) and 0.74 s at 160 ms (3.7 s).
@@ -617,10 +617,31 @@ func TestSilentServersDoNotBlockThePoolForEver(t *testing.T) {
 	}
 	defer c.Close()
 	var wg sync.WaitGroup
-	for range maxDials {
-		wg.Go(func() { _ = c.get(forAction(context.Background()), "/x", nil, nil) }) // each dial hangs and times out
+	var mu sync.Mutex
+	var errs []error
+	for i := range maxDials { // each dial hangs and times out; half of the requests are writes
+		wg.Go(func() {
+			var err error
+			if i%2 == 0 {
+				err = c.get(forAction(context.Background()), "/x", nil, nil)
+			} else {
+				err = c.post(context.Background(), TaskWrite, "/nodes/a/qemu/1/status/start", nil, nil)
+			}
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+			if i%2 == 1 && !WriteNotRun(err) {
+				t.Errorf("a write that found no connection: %v", err)
+			}
+		})
 	}
 	wg.Wait()
+	for _, err := range errs {
+		outcome, class, _ := ClassifyError(err)
+		if err == nil || !strings.Contains(err.Error(), "did not answer the TLS handshake within 300ms") || outcome != "failure" || class != "network" {
+			t.Fatalf("%v: %s, %s", err, outcome, class)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := c.get(forAction(ctx), "/x", nil, nil); err != nil {
