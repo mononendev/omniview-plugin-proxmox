@@ -301,24 +301,25 @@ func TestARemovalWithoutAnOwnReferenceSaysSoWithTheRealLibrariesError(t *testing
 	}
 }
 
-// The connection is CUT while the removal script runs (not only a command that hangs): the library ends the removal
-// at once with the loss of the connection, long before the limit. The removal is then a failed one: the node is as it
-// was, not stopped, and Try again does not wait and starts the broker.
-func TestARemovalWhoseConnectionIsCutFreesTheNodeAtOnce(t *testing.T) {
+// The connection is CUT while the removal script runs (not only a command that hangs): the library ends the removal at
+// once with the loss of the connection, long before the limit. Nobody knows if the script went through, so it is not a
+// failed removal: the node stays stopped, as "not known", no page uploads the broker again, and Try again does not
+// wait and starts it.
+func TestARemovalWhoseConnectionIsCutIsNotKnownAndStaysStopped(t *testing.T) {
 	n, _ := newKeptNode(t)
 	limit := removeKeptTimeout
 	removeKeptTimeout = 30 * time.Second
 	t.Cleanup(func() { removeKeptTimeout = limit })
 	n.hangRemoval.Store(true)
 	type result struct {
-		err error
-		in  time.Duration
+		answer map[string]any
+		err    error
 	}
 	done := make(chan result, 1)
 	began := time.Now()
 	go func() {
-		_, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{})
-		done <- result{err, time.Since(began)}
+		answer, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{})
+		done <- result{answer, err}
 	}()
 	for !n.sawRemoval.Load() {
 		if time.Since(began) > 20*time.Second {
@@ -330,8 +331,11 @@ func TestARemovalWhoseConnectionIsCutFreesTheNodeAtOnce(t *testing.T) {
 	cut := time.Now()
 	select {
 	case r := <-done:
-		if r.err == nil {
-			t.Fatal("a removal whose connection was cut answered as done")
+		if r.err != nil {
+			t.Fatalf("%v", r.err)
+		}
+		if got := r.answer["broker"].(map[string]any)["stopped"]; got != "removal_unknown" {
+			t.Fatalf("%v", r.answer["broker"])
 		}
 		if took := time.Since(cut); took > 10*time.Second {
 			t.Fatalf("the removal ended %v after the cut; the limit is %v", took, removeKeptTimeout)
@@ -340,8 +344,8 @@ func TestARemovalWhoseConnectionIsCutFreesTheNodeAtOnce(t *testing.T) {
 		t.Fatal("the removal did not end after the cut")
 	}
 	m, _ := nodeaccess.Lookup("lab")
-	if m.Stopped("pve1") != "" {
-		t.Fatalf("a removal that failed left the node %q", m.Stopped("pve1"))
+	if _, err := m.AcquireBroker(context.Background(), "pve1"); err != nodeaccess.ErrCanceled {
+		t.Fatalf("a page after the cut got %v; nothing may start the broker before Try again", err)
 	}
 	n.hangRemoval.Store(false)
 	retried := make(chan struct{})
@@ -352,6 +356,6 @@ func TestARemovalWhoseConnectionIsCutFreesTheNodeAtOnce(t *testing.T) {
 		t.Fatal("Try again waited for the removal that was cut")
 	}
 	if _, err := m.AcquireBroker(context.Background(), "pve1"); err == nodeaccess.ErrCanceled {
-		t.Fatal("the node is still stopped")
+		t.Fatal("the node is still stopped after Try again")
 	}
 }

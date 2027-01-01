@@ -25,7 +25,9 @@ type clusterServer struct {
 	requests atomic.Int32
 }
 
-func newClusterServer(t *testing.T) *clusterServer {
+func newClusterServer(t *testing.T) *clusterServer { return newClusterServerTLS(t, false) }
+
+func newClusterServerTLS(t *testing.T, tls bool) *clusterServer {
 	t.Helper()
 	s := &clusterServer{}
 	s.status.Store(http.StatusOK)
@@ -48,14 +50,18 @@ func newClusterServer(t *testing.T) *clusterServer {
 			s.conns.Add(1)
 		}
 	}
-	s.Start()
+	if tls {
+		s.StartTLS()
+	} else {
+		s.Start()
+	}
 	t.Cleanup(s.Close)
 	return s
 }
 
 func clientOf(t *testing.T, s *clusterServer, id string) *proxmox.Client {
 	t.Helper()
-	c, err := proxmox.NewClient(proxmox.Cluster{ID: id, URL: s.URL, TokenID: "root@pam!t", TokenSecret: "s"})
+	c, err := proxmox.NewClient(proxmox.Cluster{ID: id, URL: s.URL, TokenID: "root@pam!t", TokenSecret: "s", InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +84,13 @@ func check(t *testing.T, client *proxmox.Client, limit time.Duration) types.Conn
 // check: with a server that now needs longer than the limit, the check is connected, says how long ago, and dials no
 // new connection and sends no request.
 func TestACheckIsAnsweredByARecentAnswerWithoutANewConnection(t *testing.T) {
-	s := newClusterServer(t)
+	for _, tls := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "TLS"}[tls], func(t *testing.T) { recentAnswerWithoutANewConnection(t, tls) })
+	}
+}
+
+func recentAnswerWithoutANewConnection(t *testing.T, tls bool) {
+	s := newClusterServerTLS(t, tls)
 	client := clientOf(t, s, "c")
 	if st := check(t, client, 2*time.Second); st.Status != types.ConnectionStatusConnected || strings.Contains(st.Details, "answered") {
 		t.Fatalf("the first check is the real call: %+v", st)

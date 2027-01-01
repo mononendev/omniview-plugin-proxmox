@@ -142,15 +142,23 @@ func brokerRemoveKept(ctx context.Context, connection, node string) (resourcev2.
 	return resourcev2.ValueFromNative(map[string]any{"broker": brokerValue(m, node)})
 }
 
-// removalOutcome says what an error of RemoveKept leaves known. The library says when the removal went through and only
-// the check after it failed (Kept.Removed, with the class ClassKeptUnchecked). When the time ended, it gives only the
-// context's error, for the removal and for the check alike, so it is not known if the copy was removed.
+// removalOutcome says what an error of RemoveKept leaves known. The removal counts as failed, and the state is put back,
+// only when the node ANSWERED with a failure ("Broker copy not removed") or nothing was sent yet (the node was not
+// reached, the broker is off). A removal script whose connection is cut, that fails to run or whose answer is lost is
+// not known to have failed: nobody knows if it went through ("Broker copy not handled" is the library's class for a
+// failure of the node's exec session). The library says when the removal went through and only the check after it
+// failed (Kept.Removed, with ClassKeptUnchecked). When the time ended, it gives only the context's error.
 func removalOutcome(ctx context.Context, kept nodebroker.Kept, err error) nodeaccess.Outcome {
 	if err == nil {
 		return nodeaccess.NotRemoved
 	}
-	if failure, ok := errors.AsType[*sshaccess.Error](err); ok && kept.Removed && failure.Class == nodebroker.ClassKeptUnchecked {
-		return nodeaccess.Removed
+	if failure, ok := errors.AsType[*sshaccess.Error](err); ok {
+		switch {
+		case kept.Removed && failure.Class == nodebroker.ClassKeptUnchecked:
+			return nodeaccess.Removed
+		case failure.Class == nodebroker.ClassKept && failure.Title == "Broker copy not handled":
+			return nodeaccess.RemovalUnknown
+		}
 	}
 	if ctx.Err() != nil {
 		return nodeaccess.RemovalUnknown
