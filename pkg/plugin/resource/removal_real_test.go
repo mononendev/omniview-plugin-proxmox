@@ -58,7 +58,7 @@ const ownScope = "scope='\"'\"'own'\"'\"'"
 // check commands a test can break.
 type keptNode struct {
 	brokerNode
-	failChecks, hangChecks, hangRemoval atomic.Bool
+	failChecks, hangChecks, hangRemoval, sawRemoval atomic.Bool
 }
 
 func newKeptNode(t *testing.T) (*keptNode, *provider) {
@@ -69,6 +69,7 @@ func newKeptNode(t *testing.T) (*keptNode, *provider) {
 	n := &keptNode{brokerNode: newBrokerNode(t)}
 	n.srv.OnCommand(func(command string) nodeaccesstest.Fate {
 		if strings.Contains(command, "SB1K") && strings.Contains(command, ownScope) && n.hangRemoval.Load() {
+			n.sawRemoval.Store(true)
 			return nodeaccesstest.FateHang
 		}
 		// The check of the kept directory is the library's script with an empty scope; the removal has scope 'own'.
@@ -297,5 +298,60 @@ func TestARemovalWithoutAnOwnReferenceSaysSoWithTheRealLibrariesError(t *testing
 	m, _ := nodeaccess.Lookup("lab")
 	if m.Stopped("pve1") != "" {
 		t.Fatalf("a refused removal left the node %q", m.Stopped("pve1"))
+	}
+}
+
+// The connection is CUT while the removal script runs (not only a command that hangs): the library ends the removal
+// at once with the loss of the connection, long before the limit. The removal is then a failed one: the node is as it
+// was, not stopped, and Try again does not wait and starts the broker.
+func TestARemovalWhoseConnectionIsCutFreesTheNodeAtOnce(t *testing.T) {
+	n, _ := newKeptNode(t)
+	limit := removeKeptTimeout
+	removeKeptTimeout = 30 * time.Second
+	t.Cleanup(func() { removeKeptTimeout = limit })
+	n.hangRemoval.Store(true)
+	type result struct {
+		err error
+		in  time.Duration
+	}
+	done := make(chan result, 1)
+	began := time.Now()
+	go func() {
+		_, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{})
+		done <- result{err, time.Since(began)}
+	}()
+	for !n.sawRemoval.Load() {
+		if time.Since(began) > 20*time.Second {
+			t.Fatal("the removal script never ran")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	n.srv.Drop()
+	cut := time.Now()
+	select {
+	case r := <-done:
+		if r.err == nil {
+			t.Fatal("a removal whose connection was cut answered as done")
+		}
+		if took := time.Since(cut); took > 10*time.Second {
+			t.Fatalf("the removal ended %v after the cut; the limit is %v", took, removeKeptTimeout)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the removal did not end after the cut")
+	}
+	m, _ := nodeaccess.Lookup("lab")
+	if m.Stopped("pve1") != "" {
+		t.Fatalf("a removal that failed left the node %q", m.Stopped("pve1"))
+	}
+	n.hangRemoval.Store(false)
+	retried := make(chan struct{})
+	go func() { m.Retry("pve1"); close(retried) }()
+	select {
+	case <-retried:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Try again waited for the removal that was cut")
+	}
+	if _, err := m.AcquireBroker(context.Background(), "pve1"); err == nodeaccess.ErrCanceled {
+		t.Fatal("the node is still stopped")
 	}
 }

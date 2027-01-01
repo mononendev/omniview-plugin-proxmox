@@ -1,0 +1,165 @@
+package resource
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/omniviewdev/plugin-sdk/pkg/types"
+
+	"github.com/mononendev/omniview-plugin-proxmox/pkg/proxmox"
+)
+
+// clusterServer is a Proxmox VE API that answers /version after delay with status, and counts TCP connections and
+// requests.
+type clusterServer struct {
+	*httptest.Server
+	delay    atomic.Int64
+	status   atomic.Int32
+	conns    atomic.Int32
+	requests atomic.Int32
+}
+
+func newClusterServer(t *testing.T) *clusterServer {
+	t.Helper()
+	s := &clusterServer{}
+	s.status.Store(http.StatusOK)
+	s.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requests.Add(1)
+		select {
+		case <-time.After(time.Duration(s.delay.Load())):
+		case <-r.Context().Done():
+			return
+		}
+		if code := int(s.status.Load()); code != http.StatusOK {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"errors":{}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"version":"9.0","release":"9.0","repoid":"x"}}`))
+	}))
+	s.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			s.conns.Add(1)
+		}
+	}
+	s.Start()
+	t.Cleanup(s.Close)
+	return s
+}
+
+func clientOf(t *testing.T, s *clusterServer, id string) *proxmox.Client {
+	t.Helper()
+	c, err := proxmox.NewClient(proxmox.Cluster{ID: id, URL: s.URL, TokenID: "root@pam!t", TokenSecret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return c
+}
+
+func check(t *testing.T, client *proxmox.Client, limit time.Duration) types.ConnectionStatus {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	status, err := checkConnection(ctx, types.Connection{ID: "c"}, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+// A link that is full answers a check slowly. The answer of a read that arrived a moment ago is the answer of the
+// check: with a server that now needs longer than the limit, the check is connected, says how long ago, and dials no
+// new connection and sends no request.
+func TestACheckIsAnsweredByARecentAnswerWithoutANewConnection(t *testing.T) {
+	s := newClusterServer(t)
+	client := clientOf(t, s, "c")
+	if st := check(t, client, 2*time.Second); st.Status != types.ConnectionStatusConnected || strings.Contains(st.Details, "answered") {
+		t.Fatalf("the first check is the real call: %+v", st)
+	}
+	// Any read of the plugin makes an answer: here the version again.
+	if _, err := client.Version(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	conns, requests := s.conns.Load(), s.requests.Load()
+	s.delay.Store(int64(3 * time.Second))
+	st := check(t, client, 200*time.Millisecond)
+	if st.Status != types.ConnectionStatusConnected || !strings.Contains(st.Details, "answered 0 s ago") {
+		t.Fatalf("%+v", st)
+	}
+	if s.conns.Load() != conns || s.requests.Load() != requests {
+		t.Fatalf("the check used the network: %d new connections, %d new requests", s.conns.Load()-conns, s.requests.Load()-requests)
+	}
+}
+
+// After the age limit the real call is made, and on a full link it times out as before.
+func TestACheckMakesTheRealCallWhenTheAnswerIsTooOld(t *testing.T) {
+	short := answerMaxAge
+	answerMaxAge = 100 * time.Millisecond
+	t.Cleanup(func() { answerMaxAge = short })
+	s := newClusterServer(t)
+	client := clientOf(t, s, "c")
+	if _, err := client.Version(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	s.delay.Store(int64(3 * time.Second))
+	before := s.requests.Load()
+	st := check(t, client, 200*time.Millisecond)
+	if st.Status == types.ConnectionStatusConnected || s.requests.Load() == before {
+		t.Fatalf("an old answer served as the answer of the check: %+v", st)
+	}
+}
+
+// A 401 since then cancels it: the next check is the real call, and says that the token was rejected.
+func TestARefusalOfTheTokenMakesTheNextCheckARealCall(t *testing.T) {
+	s := newClusterServer(t)
+	client := clientOf(t, s, "c")
+	if _, err := client.Version(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.status.Store(http.StatusUnauthorized)
+	if _, err := client.Version(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	before := s.requests.Load()
+	st := check(t, client, 2*time.Second)
+	if st.Status != types.ConnectionStatusUnauthorized || s.requests.Load() != before+1 {
+		t.Fatalf("%+v, %d requests", st, s.requests.Load()-before)
+	}
+}
+
+// A second cluster does not answer for the first: what one client heard is its own, whatever the server or the token.
+func TestASecondClusterDoesNotAnswerForTheFirst(t *testing.T) {
+	first, second := newClusterServer(t), newClusterServer(t)
+	a, b := clientOf(t, first, "a"), clientOf(t, second, "b")
+	if _, err := a.Version(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	second.delay.Store(int64(3 * time.Second))
+	before := second.requests.Load()
+	st := check(t, b, 200*time.Millisecond)
+	if st.Status == types.ConnectionStatusConnected {
+		t.Fatalf("the second cluster was answered for by the first: %+v", st)
+	}
+	if second.requests.Load() == before {
+		t.Fatal("the second cluster made no real call")
+	}
+}
+
+// After a start, and with no answer heard, the check is the real call, and its details do not say "answered".
+func TestTheFirstCheckOfAClientIsTheRealCall(t *testing.T) {
+	s := newClusterServer(t)
+	client := clientOf(t, s, "c")
+	before := s.requests.Load()
+	st := check(t, client, 2*time.Second)
+	if s.requests.Load() != before+1 || strings.Contains(st.Details, "answered") {
+		t.Fatalf("%+v", st)
+	}
+}
