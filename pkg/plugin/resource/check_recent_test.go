@@ -69,7 +69,7 @@ func clientOf(t *testing.T, s *clusterServer, id string) *proxmox.Client {
 	return c
 }
 
-func check(t *testing.T, client *proxmox.Client, limit time.Duration) types.ConnectionStatus {
+func runCheck(t *testing.T, client *proxmox.Client, limit time.Duration) types.ConnectionStatus {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
@@ -92,7 +92,7 @@ func TestACheckIsAnsweredByARecentAnswerWithoutANewConnection(t *testing.T) {
 func recentAnswerWithoutANewConnection(t *testing.T, tls bool) {
 	s := newClusterServerTLS(t, tls)
 	client := clientOf(t, s, "c")
-	if st := check(t, client, 2*time.Second); st.Status != types.ConnectionStatusConnected || strings.Contains(st.Details, "answered") {
+	if st := runCheck(t, client, 2*time.Second); st.Status != types.ConnectionStatusConnected || strings.Contains(st.Details, "answered") {
 		t.Fatalf("the first check is the real call: %+v", st)
 	}
 	// Any read of the plugin makes an answer: here the version again.
@@ -101,7 +101,7 @@ func recentAnswerWithoutANewConnection(t *testing.T, tls bool) {
 	}
 	conns, requests := s.conns.Load(), s.requests.Load()
 	s.delay.Store(int64(3 * time.Second))
-	st := check(t, client, 200*time.Millisecond)
+	st := runCheck(t, client, 200*time.Millisecond)
 	if st.Status != types.ConnectionStatusConnected || !strings.Contains(st.Details, "answered 0 s ago") {
 		t.Fatalf("%+v", st)
 	}
@@ -123,7 +123,7 @@ func TestACheckMakesTheRealCallWhenTheAnswerIsTooOld(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	s.delay.Store(int64(3 * time.Second))
 	before := s.requests.Load()
-	st := check(t, client, 200*time.Millisecond)
+	st := runCheck(t, client, 200*time.Millisecond)
 	if st.Status == types.ConnectionStatusConnected || s.requests.Load() == before {
 		t.Fatalf("an old answer served as the answer of the check: %+v", st)
 	}
@@ -141,7 +141,7 @@ func TestARefusalOfTheTokenMakesTheNextCheckARealCall(t *testing.T) {
 		t.Fatal("no error")
 	}
 	before := s.requests.Load()
-	st := check(t, client, 2*time.Second)
+	st := runCheck(t, client, 2*time.Second)
 	if st.Status != types.ConnectionStatusUnauthorized || s.requests.Load() != before+1 {
 		t.Fatalf("%+v, %d requests", st, s.requests.Load()-before)
 	}
@@ -156,7 +156,7 @@ func TestASecondClusterDoesNotAnswerForTheFirst(t *testing.T) {
 	}
 	second.delay.Store(int64(3 * time.Second))
 	before := second.requests.Load()
-	st := check(t, b, 200*time.Millisecond)
+	st := runCheck(t, b, 200*time.Millisecond)
 	if st.Status == types.ConnectionStatusConnected {
 		t.Fatalf("the second cluster was answered for by the first: %+v", st)
 	}
@@ -170,7 +170,7 @@ func TestTheFirstCheckOfAClientIsTheRealCall(t *testing.T) {
 	s := newClusterServer(t)
 	client := clientOf(t, s, "c")
 	before := s.requests.Load()
-	st := check(t, client, 2*time.Second)
+	st := runCheck(t, client, 2*time.Second)
 	if s.requests.Load() != before+1 || strings.Contains(st.Details, "answered") {
 		t.Fatalf("%+v", st)
 	}
