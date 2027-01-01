@@ -60,6 +60,8 @@ func TestWhatTheNodeKeepsIsShownByItsOwnAccount(t *testing.T) {
 	}{
 		{"kept", nodebroker.Kept{State: nodebroker.KeptKept, Version: "v0.4.0", Size: 15_823_008, SinceChecked: 12 * time.Second}, "kept",
 			map[string]any{"version": "v0.4.0", "size": int64(15_823_008), "checkedSecondsAgo": int64(12)}},
+		{"kept, with this installation's reference", nodebroker.Kept{State: nodebroker.KeptKept, Version: "v0.4.1", Size: 1, OwnReference: true}, "kept",
+			map[string]any{"version": "v0.4.1", "size": int64(1), "checkedSecondsAgo": int64(0)}},
 		{"none", nodebroker.Kept{State: nodebroker.KeptNone, SinceChecked: time.Second}, "none", map[string]any{"checkedSecondsAgo": int64(1)}},
 		{"other version", nodebroker.Kept{State: nodebroker.KeptForeignVersion}, "foreign_version", map[string]any{"checkedSecondsAgo": int64(0)}},
 		{"not asked", nodebroker.Kept{State: nodebroker.KeptUnknown}, "unknown", nil},
@@ -68,8 +70,11 @@ func TestWhatTheNodeKeepsIsShownByItsOwnAccount(t *testing.T) {
 	}
 	for _, c := range cases {
 		got := keptValue(c.kept)
-		if got["state"] != c.state || len(got) != len(c.extra)+1 {
+		if got["state"] != c.state || len(got) != len(c.extra)+2 {
 			t.Errorf("%s: %v", c.name, got)
+		}
+		if got["ownReference"] != c.kept.OwnReference {
+			t.Errorf("%s: ownReference is %v", c.name, got["ownReference"])
 		}
 		for k, v := range c.extra {
 			if got[k] != v {
@@ -188,29 +193,30 @@ func TestARemovalThatLeavesTheCopyIsSaidSo(t *testing.T) {
 	}
 }
 
-// An error of the check after a removal is a removal that worked; every other error of RemoveKept is not, and when
-// the time ended it is not known.
+// The library says when a removal went through and only the check after it failed; every other error of RemoveKept is
+// not that, and when the time ended it is not known.
 func TestOnlyTheCheckAfterARemovalMayFailForItToCount(t *testing.T) {
-	kept := func(message string) error {
-		return &sshaccess.Error{Class: nodebroker.ClassKept, Message: message}
-	}
+	unchecked := &sshaccess.Error{Class: nodebroker.ClassKeptUnchecked, Message: "removed, not checked"}
+	failed := &sshaccess.Error{Class: nodebroker.ClassKept, Message: "Failed while removing the broker kept on pve1."}
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, c := range []struct {
+		name string
 		err  error
+		kept nodebroker.Kept
 		ctx  context.Context
 		want nodeaccess.Outcome
 	}{
-		{kept("Failed while checking the broker kept on pve1. Check the node."), context.Background(), nodeaccess.Removed},
-		{kept("Failed while removing the broker kept on pve1."), context.Background(), nodeaccess.NotRemoved},
-		{kept("The directory that the broker is kept in is not private to the SSH account. Nothing was removed."), context.Background(), nodeaccess.NotRemoved},
-		{&sshaccess.Error{Class: sshaccess.ClassNetwork, Message: "Failed while checking the broker kept on pve1."}, context.Background(), nodeaccess.NotRemoved},
-		{context.DeadlineExceeded, ended, nodeaccess.RemovalUnknown},
-		{context.DeadlineExceeded, context.Background(), nodeaccess.NotRemoved},
-		{nil, context.Background(), nodeaccess.NotRemoved},
+		{"check failed after the removal", unchecked, nodebroker.Kept{Removed: true}, context.Background(), nodeaccess.Removed},
+		{"the class alone is not enough", unchecked, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
+		{"the flag alone is not enough", failed, nodebroker.Kept{Removed: true}, context.Background(), nodeaccess.NotRemoved},
+		{"removal failed", failed, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
+		{"time ended", context.DeadlineExceeded, nodebroker.Kept{}, ended, nodeaccess.RemovalUnknown},
+		{"not the time", context.DeadlineExceeded, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
+		{"no error", nil, nodebroker.Kept{Removed: true}, context.Background(), nodeaccess.NotRemoved},
 	} {
-		if got := removalOutcome(c.ctx, c.err); got != c.want {
-			t.Errorf("%v: %v", c.err, got)
+		if got := removalOutcome(c.ctx, c.kept, c.err); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
 		}
 	}
 }

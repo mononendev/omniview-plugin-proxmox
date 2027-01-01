@@ -19,6 +19,11 @@ describe('the words of the broker', () => {
     expect(uploadShare(starting({ bytesSent: 9_000_000 }))).toBe(100);
   });
 
+  it('says the bytes of the upload of either form: the program as it is on a fast link, gzip on a slow one', () => {
+    expect(startingWords(starting({ bytesSent: 7_900_000, bytesTotal: 15_823_008 }))).toBe('Uploading the broker: 7.9 of 15.8 MB');
+    expect(startingWords(starting({ bytesSent: 3_100_000, bytesTotal: 6_431_514 }))).toBe('Uploading the broker: 3.1 of 6.4 MB');
+  });
+
   it('names the other steps of a start, and shows no share before the upload', () => {
     expect(startingWords(brokerOf({ state: 'starting', phase: 'waiting' }))).toMatch(/turn to upload/);
     expect(startingWords(brokerOf({ state: 'starting', phase: 'verifying' }))).toMatch(/unpacking and checking/);
@@ -38,7 +43,9 @@ describe('the words of the broker', () => {
   it('says nothing of what nobody asked the node, and offers the removal only where a copy lies', () => {
     expect(keptWords(brokerOf({ kept: { state: 'unknown' } }).kept)).toBeUndefined();
     expect(keptWords(brokerOf({}).kept)).toBeUndefined();
-    expect(['kept', 'none', 'foreign_version', 'unknown'].map((state) => removable(brokerOf({ kept: { state } }).kept))).toEqual([true, false, true, false]);
+    expect(['kept', 'none', 'foreign_version', 'unknown'].map((state) => removable(brokerOf({ kept: { state, ownReference: true } }).kept))).toEqual([true, false, true, false]);
+    // A copy that only others use is not this plugin's to remove.
+    expect(['kept', 'foreign_version'].map((state) => removable(brokerOf({ kept: { state } }).kept))).toEqual([false, false]);
   });
 
   it('keeps asking while a start goes on, and stops where nothing changes before the person acts', () => {

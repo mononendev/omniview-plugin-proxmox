@@ -201,18 +201,21 @@ Ceph plugin reads this plugin's cluster file too.
 - **What runs on the node.** The plugin uploads one file, the broker, over the node's SSH
   connection to a private directory in `/tmp` or the account's home directory, checks its SHA-256
   there, and runs it as the SSH account. The upload uses the account's shell and standard tools
-  such as `uname` and `timeout`, and `gzip` when the node has it (about 6.4 MB are sent in place of
-  16 MB); the checksum is of the unpacked program. The broker reads `/proc`, `/sys` and systemd
+  such as `uname` and a `sleep` (with fractions of a second the upload is looked at four times a second; with whole seconds only, once a second). The start times the SSH
+  connection: on a link with a round trip under 10 ms the program goes as it is (15.8 MB, no compression, a
+  start of about 1.6 s); on any other link it goes as gzip when the node has `gzip` (about 6.4 MB). The
+  checksum is of the program as it runs. The broker reads `/proc`, `/sys` and systemd
   over D-Bus.
 - **The upload, on a slow link.** The upload ends by progress, not by total time: it fails when no
-  byte arrives on the node for 30 seconds, and at the latest after 15 minutes. At 0.9 Mbit/s it
-  takes 1 to 2 minutes. The page shows "Uploading the broker: 3.1 of 6.2 MB, about 40 s left"
+  byte arrives on the node for 30 seconds, and every upload ends after 15 minutes at the latest (about 7 KiB/s for
+  the gzip form, 18 KiB/s for the program as it is). At 0.9 Mbit/s it
+  takes 1 to 2 minutes. The page shows "Uploading the broker: 3.1 of 6.4 MB, about 40 s left"
   with a **Cancel** button. The plugin holds the start while you look at something else for a
   moment (up to 3 minutes without any page asking for the node), so the upload is not lost; a
   cancel, stopping the connection or closing the page for good ends it. After a cancel the link can stay
   busy for some seconds, because up to 2 MiB that SSH had already taken still go over it (about 20
   seconds at 0.9 Mbit/s); a start or a question to the node queues behind them. A failure names its own
-  cause: a stalled link with the bytes sent, a lost connection, no directory that may run programs,
+  cause: a broker that ends at once (with its exit status; its last words are in the plugin's log), a stalled link with the bytes sent, a lost connection, no directory that may run programs,
   no space, a wrong checksum. After two failed uploads the node waits for **Try again**.
 - **What stays on the node.** With `keep_broker: false`, the default, nothing stays on the node
   after the broker ends: not the program, not a cache, not a service, timer or entry anywhere.
@@ -713,7 +716,7 @@ Version 0.5.2 requires Omniview 0.37.0 or later and Go 1.27 to build, and uses p
 cannot run on the new host and this one cannot run on the old. `make package` builds the backend
 for each platform, builds the UI with `omniviewBundleV1()` (which writes `ui/dist/ui-facts.json`)
 and runs `ov plugin pack`, which adds `contract.json`. The `native` representation remains
-revision `1`. See [MIGRATING.md](MIGRATING.md). Version 0.6.0 uses Systems Broker v0.4.0.
+revision `1`. See [MIGRATING.md](MIGRATING.md). Version 0.6.0 uses Systems Broker v0.4.0, and 0.6.1 uses v0.4.1.
 
 The workflow needs the `OMNIVIEW_API_URL` and `OMNIVIEW_STORAGE_HOST` repository variables and the
 `OMNIVIEW_API_KEY` secret. To build without publishing, run the workflow by hand with a version and

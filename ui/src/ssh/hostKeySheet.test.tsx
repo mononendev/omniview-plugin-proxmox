@@ -142,7 +142,7 @@ describe('the SSH host key dialog', () => {
 
   it('shows what the node keeps of the broker, and asks the node only when the broker is enabled', async () => {
     vi.mocked(runtime.callAction).mockImplementation(async ({ request }) =>
-      request.action === 'ssh-state' ? answer({ ...idle, broker: { state: 'idle', version: '', keepBroker: true, kept: { state: 'unknown' } } }) : answer({ broker: { state: 'idle', keepBroker: true, kept: { state: 'kept', version: 'v0.4.0', size: 15_823_008 } } }),
+      request.action === 'ssh-state' ? answer({ ...idle, broker: { state: 'idle', version: '', keepBroker: true, kept: { state: 'unknown' } } }) : answer({ broker: { state: 'idle', keepBroker: true, kept: { state: 'kept', version: 'v0.4.0', size: 15_823_008, ownReference: true } } }),
     );
     render(<HostKeySheet entry={node} onClose={vi.fn()} />);
     expect(await screen.findByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();

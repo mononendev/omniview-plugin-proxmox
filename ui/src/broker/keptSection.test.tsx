@@ -14,7 +14,7 @@ const node = entryOf(RESOURCE_KEYS.node, 'node/pve1', { node: 'pve1', status: 'o
 const target = { route: node.record.route, reference: node.record.record.reference };
 const answer = (value: unknown) => runtime.jsonToValue(value as Parameters<typeof runtime.jsonToValue>[0]);
 const asked = () => vi.mocked(runtime.callAction).mock.calls.map(([options]) => options.request.action);
-const KEPT = { state: 'kept', version: 'v0.4.0', size: 15_823_008, checkedSecondsAgo: 0 };
+const KEPT = { state: 'kept', version: 'v0.4.0', size: 15_823_008, checkedSecondsAgo: 0, ownReference: true };
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -72,7 +72,7 @@ describe('the broker kept on the node', () => {
     await open();
     expect(screen.getByText('Not kept on the node')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
-    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer({ broker: { state: 'idle', keepBroker: true, kept: { state: 'foreign_version', checkedSecondsAgo: 0 } } }));
+    vi.mocked(runtime.callAction).mockResolvedValueOnce(answer({ broker: { state: 'idle', keepBroker: true, kept: { state: 'foreign_version', checkedSecondsAgo: 0, ownReference: true } } }));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Ask the node again' })));
     expect(screen.getByText('Another version of the broker is on the node')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove from the node' })).toBeInTheDocument();
@@ -154,5 +154,13 @@ describe('the broker kept on the node', () => {
     visible = 'visible';
     await act(async () => document.dispatchEvent(new Event('visibilitychange')));
     expect(asked()).toEqual(['broker-kept', 'broker-kept']);
+  });
+
+  it('offers no removal of a copy that only other programs or computers use, and says so', async () => {
+    vi.mocked(runtime.callAction).mockResolvedValue(answer({ broker: { state: 'idle', keepBroker: true, kept: { ...KEPT, ownReference: false } } }));
+    await open();
+    expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+    expect(screen.getByText('Other programs or computers use this copy. Remove it there. If none of them exists any more, delete the directory .systems-broker-kept-v1 in the home directory of the SSH account.')).toBeInTheDocument();
   });
 });
