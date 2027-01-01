@@ -10,6 +10,8 @@ export type Kept = {
   readonly state: KeptState;
   readonly version: string;
   readonly size: number | undefined;
+  /** This installation has a reference to the copy on the node, as the node said: only then is there something of this plugin to remove. */
+  readonly ownReference: boolean;
   /** The node's own reason that the last start did not keep the copy. */
   readonly notKeptBecause: string;
 };
@@ -50,7 +52,7 @@ const KEPT_STATES: ReadonlySet<string> = new Set(['kept', 'none', 'foreign_versi
 
 export function keptOf(value: unknown): Kept {
   const k = object(value);
-  return { state: KEPT_STATES.has(text(k.state)) ? (text(k.state) as KeptState) : 'unknown', version: text(k.version), size: numberOf(k.size), notKeptBecause: text(k.notKeptBecause) };
+  return { state: KEPT_STATES.has(text(k.state)) ? (text(k.state) as KeptState) : 'unknown', version: text(k.version), size: numberOf(k.size), ownReference: k.ownReference === true, notKeptBecause: text(k.notKeptBecause) };
 }
 
 /** Reads the `broker` of an answer. */
@@ -118,8 +120,8 @@ export function keptWords(k: Kept): string | undefined {
   }
 }
 
-/** A copy lies on the node, so a person may remove it. */
-export const removable = (k: Kept): boolean => k.state === 'kept' || k.state === 'foreign_version';
+/** A copy lies on the node and this installation has a reference to it, so a person may remove it. A copy that only others use is not this plugin's to remove. */
+export const removable = (k: Kept): boolean => (k.state === 'kept' || k.state === 'foreign_version') && k.ownReference;
 
 /** Whether a page that reads through the broker stops asking: nothing changes before the configuration or the person does. */
 export function stopsPolling(b: BrokerView): boolean {

@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/coder/websocket v1.8.14
 	github.com/omniviewdev/plugin-sdk v0.86.1
-	github.com/omniviewdev/systems-broker v0.4.0
+	github.com/omniviewdev/systems-broker v0.4.1-0.20270101004251-6236525d0f2e
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0

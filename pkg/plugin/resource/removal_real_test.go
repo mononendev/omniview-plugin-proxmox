@@ -51,11 +51,14 @@ func standInSource(t *testing.T) *nodebroker.Source {
 // emptyScope is scope=” of the library's check script, as it reads inside the sh -c command.
 const emptyScope = "scope='\"'\"''\"'\"'"
 
+// ownScope is scope='own' of the library's removal script, in the same form.
+const ownScope = "scope='\"'\"'own'\"'\"'"
+
 // keptNode is a node with a kept copy that this installation made with the stand-in broker, behind a server whose
 // check commands a test can break.
 type keptNode struct {
 	brokerNode
-	failChecks, hangChecks atomic.Bool
+	failChecks, hangChecks, hangRemoval atomic.Bool
 }
 
 func newKeptNode(t *testing.T) (*keptNode, *provider) {
@@ -65,6 +68,9 @@ func newKeptNode(t *testing.T) (*keptNode, *provider) {
 	t.Cleanup(func() { nodeaccess.Source = source })
 	n := &keptNode{brokerNode: newBrokerNode(t)}
 	n.srv.OnCommand(func(command string) nodeaccesstest.Fate {
+		if strings.Contains(command, "SB1K") && strings.Contains(command, ownScope) && n.hangRemoval.Load() {
+			return nodeaccesstest.FateHang
+		}
 		// The check of the kept directory is the library's script with an empty scope; the removal has scope 'own'.
 		// The command is the script inside sh -c with its quotes escaped once: scope='' becomes scope='"'"''"'"'.
 		if strings.Contains(command, "SB1K") && strings.Contains(command, emptyScope) {
@@ -127,9 +133,33 @@ func TestARemovalWhoseCheckFailsIsRemovedAndNotChecked(t *testing.T) {
 	}
 }
 
-// The time ends during the check: it is not known if the copy was removed. The node stays stopped, and the pages say
-// that it is not known.
+// The time ends during the removal script itself: it is not known if the copy was removed. The node stays stopped, and the
+// pages say that it is not known. (When the time ends during the check after it, the library knows that the removal went
+// through, and the outcome is "removed, not checked".)
 func TestARemovalThatRunsOutOfTimeIsNotKnownAndStaysStopped(t *testing.T) {
+	n, _ := newKeptNode(t)
+	short := removeKeptTimeout
+	removeKeptTimeout = 3 * time.Second
+	t.Cleanup(func() { removeKeptTimeout = short })
+	n.hangRemoval.Store(true)
+	answer, err := runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{})
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	broker := answer["broker"].(map[string]any)
+	if broker["stopped"] != "removal_unknown" || broker["kept"].(map[string]any)["state"] != "unknown" {
+		t.Fatalf("%v", broker)
+	}
+	n.hangRemoval.Store(false)
+	checked := runSSHActionOK(t, "lab", actionBrokerKept)["broker"].(map[string]any)
+	if checked["stopped"] != "stopped" {
+		t.Fatalf("after a check: %v", checked)
+	}
+}
+
+// The time ends during the check after a removal that went through: the library says so, and the node is removed, not
+// checked.
+func TestARemovalWhoseCheckRunsOutOfTimeIsRemovedAndNotChecked(t *testing.T) {
 	n, _ := newKeptNode(t)
 	short := removeKeptTimeout
 	removeKeptTimeout = 3 * time.Second
@@ -139,14 +169,8 @@ func TestARemovalThatRunsOutOfTimeIsNotKnownAndStaysStopped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
-	broker := answer["broker"].(map[string]any)
-	if broker["stopped"] != "removal_unknown" || broker["kept"].(map[string]any)["state"] != "unknown" {
-		t.Fatalf("%v", broker)
-	}
-	n.hangChecks.Store(false)
-	checked := runSSHActionOK(t, "lab", actionBrokerKept)["broker"].(map[string]any)
-	if checked["stopped"] != "stopped" {
-		t.Fatalf("after a check: %v", checked)
+	if got := answer["broker"].(map[string]any)["stopped"]; got != "removed_unchecked" {
+		t.Fatalf("%v", answer["broker"])
 	}
 }
 
@@ -205,5 +229,36 @@ func TestAPageThatLeavesDuringARemovalDoesNotEndIt(t *testing.T) {
 	}
 	if copies(t, n.home) != 0 {
 		t.Fatal("the removal ended with the page")
+	}
+}
+
+// A broker that ends at once ends the start at once, and the page shows how it ended, with the exit status and that
+// its last words are in the log: the words come from the library, true and without the node's text.
+func TestABrokerThatEndsAtOnceShowsItsExitStatusAndTheLog(t *testing.T) {
+	source := nodeaccess.Source
+	nodeaccess.Source = standInSource(t)
+	t.Cleanup(func() { nodeaccess.Source = source })
+	n := newBrokerNode(t)
+	p := n.cluster(t, "{enabled: true}")
+	c := sdkClient(t, p)
+	began := time.Now()
+	var broker map[string]any
+	for time.Since(began) < 40*time.Second {
+		answer := callOverSDK(t, c, ref(typeNode, "node/pve1"), actionLive)
+		if broker, _ = answer["broker"].(map[string]any); broker["state"] == "failed" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if broker["state"] != "failed" {
+		t.Fatalf("the start did not end with a failure in 40 s: %v", broker)
+	}
+	if time.Since(began) > 30*time.Second {
+		t.Fatalf("the failure came after %v, not at once", time.Since(began))
+	}
+	failure := broker["failure"].(map[string]any)
+	text := failure["title"].(string) + " " + failure["message"].(string)
+	if !strings.Contains(text, "exit status 1") || !strings.Contains(text, "last words are in the log") {
+		t.Fatalf("%q", text)
 	}
 }
