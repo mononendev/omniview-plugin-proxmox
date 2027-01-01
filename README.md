@@ -203,7 +203,7 @@ Ceph plugin reads this plugin's cluster file too.
   there, and runs it as the SSH account. The upload uses the account's shell and standard tools
   such as `uname` and a `sleep` (with fractions of a second the upload is looked at four times a second; with whole seconds only, once a second). The start times the SSH
   connection: on a link with a round trip under 10 ms the program goes as it is (15.8 MB, no compression, a
-  start of about 1.5 s); on any other link it goes as gzip when the node has `gzip` (about 6.4 MB). The
+  start of about 1.6 s); on any other link it goes as gzip when the node has `gzip` (about 6.4 MB). The
   checksum is of the program as it runs. The broker reads `/proc`, `/sys` and systemd
   over D-Bus.
 - **The upload, on a slow link.** The upload ends by progress, not by total time: it fails when no
