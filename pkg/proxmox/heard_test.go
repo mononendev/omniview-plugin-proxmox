@@ -48,7 +48,8 @@ func TestAnAnswerIsRecentOnlyWithinItsAge(t *testing.T) {
 	s := newHeardServer(t)
 	c := heardClient(t, s)
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	c.heard.now = func() time.Time { return now }
+	c.heard.monoNow = func() time.Time { return now }
+	c.heard.wallNow = func() time.Time { return now }
 	if _, ok := c.RecentAnswer(15 * time.Second); ok {
 		t.Fatal("a client that heard nothing has a recent answer")
 	}
@@ -69,33 +70,66 @@ func TestAnAnswerIsRecentOnlyWithinItsAge(t *testing.T) {
 	}
 }
 
-// A 401 or 403 since says that the token no longer works, and cancels what was heard. Another failure does not.
-func TestARefusalOfTheTokenCancelsWhatWasHeard(t *testing.T) {
-	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+// A 401 since says that the token no longer works (revoked or wrong), and cancels what was heard. A 403 does not: a
+// token that lacks one permission is refused one request and is good for others. Another failure does not either.
+func TestOnlyA401CancelsWhatWasHeard(t *testing.T) {
+	for _, c := range []struct {
+		code     int
+		canceled bool
+	}{{http.StatusUnauthorized, true}, {http.StatusForbidden, false}, {http.StatusInternalServerError, false}} {
 		s := newHeardServer(t)
-		c := heardClient(t, s)
-		if _, err := c.Version(context.Background()); err != nil {
+		client := heardClient(t, s)
+		if _, err := client.Version(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		s.status.Store(int32(code))
-		if _, err := c.Version(context.Background()); err == nil {
-			t.Fatalf("%d: no error", code)
+		s.status.Store(int32(c.code))
+		if _, err := client.Version(context.Background()); err == nil {
+			t.Fatalf("%d: no error", c.code)
 		}
-		if _, ok := c.RecentAnswer(time.Minute); ok {
-			t.Fatalf("%d: an answer is recent after the refusal", code)
+		if _, ok := client.RecentAnswer(time.Minute); ok == c.canceled {
+			t.Fatalf("%d: recent answer is %v after it", c.code, ok)
 		}
 	}
+}
+
+// Go's monotonic clock stands still while a laptop sleeps on Linux, so an answer from before the sleep looks young on
+// it. The age is the larger of the two clocks; a wall clock that went back means that no answer was heard.
+func TestTheAgeIsTheLargerOfTheMonotonicAndTheWallClock(t *testing.T) {
 	s := newHeardServer(t)
 	c := heardClient(t, s)
+	mono := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	wall := mono
+	c.heard.monoNow = func() time.Time { return mono }
+	c.heard.wallNow = func() time.Time { return wall }
 	if _, err := c.Version(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	s.status.Store(http.StatusInternalServerError)
-	if _, err := c.Version(context.Background()); err == nil {
-		t.Fatal("no error")
+	// The computer slept for an hour: the monotonic clock advanced 2 s, the wall clock an hour.
+	mono, wall = mono.Add(2*time.Second), wall.Add(time.Hour)
+	if age, ok := c.RecentAnswer(15 * time.Second); ok {
+		t.Fatalf("an answer from before the sleep is recent: %v", age)
 	}
-	if _, ok := c.RecentAnswer(time.Minute); !ok {
-		t.Fatal("a failing server, which says nothing of the token, cancelled the answer")
+	// Both agree: recent, with the age of the larger.
+	mono, wall = mono.Add(-2*time.Second), wall.Add(-time.Hour+3*time.Second)
+	if age, ok := c.RecentAnswer(15 * time.Second); !ok || age != 3*time.Second {
+		t.Fatalf("%v %v", age, ok)
+	}
+	// The wall clock was set back: no answer was heard.
+	wall = wall.Add(-time.Minute)
+	if _, ok := c.RecentAnswer(time.Hour); ok {
+		t.Fatal("an answer is recent after the wall clock went back")
+	}
+}
+
+// A write that wants no result is not a sign that the API answers the plugin's reads: it is not heard.
+func TestAWriteWithoutAResultIsNotHeard(t *testing.T) {
+	s := newHeardServer(t)
+	c := heardClient(t, s)
+	if err := c.post(context.Background(), TaskWrite, "/nodes/n/qemu/1/status/start", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RecentAnswer(time.Minute); ok {
+		t.Fatal("a write without a result was heard")
 	}
 }
 

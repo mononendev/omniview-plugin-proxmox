@@ -292,7 +292,7 @@ func checkConnection(ctx context.Context, conn types.Connection, client *proxmox
 	// A check that dials a new connection takes 2.4 s at best on a link of 800 ms and 10 s after one lost packet, while
 	// the plugin's own reads are answered all the time. An answer of the API to this client's own token that arrived in
 	// the last answerMaxAge is the answer of the check. An outage therefore shows at most answerMaxAge later; a
-	// 401 or 403 since then cancels it, and a client that was just made (a start, a changed configuration) has heard
+	// 401 since then cancels it, and a client that was just made (a start, a changed configuration) has heard
 	// nothing, so its first check is the real call.
 	if age, ok := client.RecentAnswer(answerMaxAge); ok {
 		status.Status = types.ConnectionStatusConnected

@@ -2,9 +2,12 @@ package resource
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -173,5 +176,41 @@ func TestTheFirstCheckOfAClientIsTheRealCall(t *testing.T) {
 	st := runCheck(t, client, 2*time.Second)
 	if s.requests.Load() != before+1 || strings.Contains(st.Details, "answered") {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// An answer that the client heard during the start is not the answer of the first check after it: the start forgets
+// what it heard, so that the check is the real call.
+func TestTheAnswersOfAStartAreNotTheAnswerOfTheFirstCheck(t *testing.T) {
+	l := newNetLab(t, func(w http.ResponseWriter, r *http.Request) {
+		switch p := r.URL.Path; {
+		case strings.HasSuffix(p, "/version"):
+			_, _ = io.WriteString(w, `{"data":{"version":"8.2","release":"8.2","repoid":"x"}}`)
+		case strings.HasSuffix(p, "/cluster/resources"):
+			_, _ = io.WriteString(w, `{"data":[{"id":"node/a","type":"node","node":"a","status":"online"}]}`)
+		case strings.HasSuffix(p, "/cluster/status"):
+			_, _ = io.WriteString(w, `{"data":[{"type":"cluster","name":"x","quorate":1,"cluster-id":"cid"},{"type":"node","name":"a","local":1}]}`)
+		case strings.HasSuffix(p, "/ceph/status"):
+			http.Error(w, "binary not installed: /usr/bin/ceph-mon", http.StatusInternalServerError)
+		default:
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		}
+	})
+	cluster := l.cluster()
+	c, err := proxmox.NewClient(cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	lc := lifecycle(func() ([]string, error) { return nil, nil }, &cephState{byConnection: map[string]cephProbe{}})
+	file := filepath.Join(t.TempDir(), "c.yaml")
+	_ = os.WriteFile(file, []byte("clusters:\n  - id: c\n    url: "+l.url+"\n    token_id: root@pam!t\n    token_secret: "+cluster.TokenSecret+"\n    insecure_skip_verify: true\n"), 0o600)
+	conn := types.Connection{ID: "c", Data: map[string]any{dataConfigFile: file}}
+	if err := lc.OnStart(context.Background(), conn, c); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lc.OnStop(context.Background(), conn, c) }()
+	if age, ok := c.RecentAnswer(time.Minute); ok {
+		t.Fatalf("the start left an answer heard %v ago; the first check must be the real call", age)
 	}
 }

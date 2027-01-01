@@ -296,7 +296,7 @@ func (c *Client) del(ctx context.Context, kind WriteKind, path string, query url
 func (c *Client) do(ctx context.Context, kind WriteKind, method, path string, query, form url.Values, into any) error {
 	err := c.send(ctx, c.authorizeToken, kind, method, path, query, form, into)
 	// Only a request with the token says anything of the token; the console's login does not come through here.
-	c.heard.note(err)
+	c.heard.note(err, into != nil)
 	return err
 }
 
