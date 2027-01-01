@@ -120,6 +120,13 @@ export function keptWords(k: Kept): string | undefined {
   }
 }
 
+/** The words for a copy that this installation has no reference to: only others use it, so there is nothing of this plugin to remove. */
+export const ONLY_OTHERS_USE =
+  'Other programs or computers use this copy. Remove it there. If none of them exists any more, delete the directory .systems-broker-kept-v1 in the home directory of the SSH account.';
+
+/** A copy that is there, and not this installation's. */
+export const onlyOthers = (k: Kept): boolean => (k.state === 'kept' || k.state === 'foreign_version') && !k.ownReference;
+
 /** A copy lies on the node and this installation has a reference to it, so a person may remove it. A copy that only others use is not this plugin's to remove. */
 export const removable = (k: Kept): boolean => (k.state === 'kept' || k.state === 'foreign_version') && k.ownReference;
 

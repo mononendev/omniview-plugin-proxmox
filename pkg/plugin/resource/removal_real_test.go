@@ -262,3 +262,40 @@ func TestABrokerThatEndsAtOnceShowsItsExitStatusAndTheLog(t *testing.T) {
 		t.Fatalf("%q", text)
 	}
 }
+
+// A copy that this installation has no reference to: the real library refuses the removal with its own words, and the
+// plugin says who may use the copy. This pins the library's wording ("keeps nothing") that the plugin recognises.
+func TestARemovalWithoutAnOwnReferenceSaysSoWithTheRealLibrariesError(t *testing.T) {
+	n, _ := newKeptNode(t)
+	dir := filepath.Join(n.home, ".systems-broker-kept-v1")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another installation's reference takes the place of ours, so that the copy stays and is not ours.
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "ref-") {
+			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "ref-"+strings.Repeat("cd", 16)), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	_, err = runSSHAction(t, "lab", actionBrokerRemoveKept, map[string]any{})
+	if err == nil || !strings.Contains(messageOf(err), "this installation has no reference on the node") {
+		t.Fatalf("%v", err)
+	}
+	if copies(t, n.home) != 1 {
+		t.Fatal("the copy of others was removed")
+	}
+	m, _ := nodeaccess.Lookup("lab")
+	if m.Stopped("pve1") != "" {
+		t.Fatalf("a refused removal left the node %q", m.Stopped("pve1"))
+	}
+}

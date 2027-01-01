@@ -6,7 +6,7 @@ import { PLUGIN_ID } from '../constants';
 import type { Entry } from '../data/entries';
 
 import { announceBrokerChange, useBrokerChanged } from './events';
-import { brokerOf, keptWords, removable, USED_BY_OTHERS, type BrokerView } from './state';
+import { brokerOf, keptWords, ONLY_OTHERS_USE, onlyOthers, removable, USED_BY_OTHERS, type BrokerView } from './state';
 
 export type KeptTarget = { readonly route: Entry['record']['route']; readonly reference: Entry['record']['record']['reference'] };
 
@@ -87,6 +87,7 @@ export function KeptSection({ target, node }: { readonly target: KeptTarget; rea
     <Stack gap={8}>
       {words === undefined ? <Text tone="muted">The node did not say what it keeps of the broker.</Text> : <Text>{words}</Text>}
       {read.failure === undefined ? null : <Notice tone="warning" title="The node could not be asked">{read.failure}</Notice>}
+      {onlyOthers(read.broker.kept) && !read.broker.usedByOthers ? <Notice tone="info">{ONLY_OTHERS_USE}</Notice> : null}
       {leftOver ? <Notice tone="info">keep_broker is not set, so nothing new is kept on the node; the copy there is left from an earlier time.</Notice> : null}
       <Stack direction="row" gap={8} align="center">
         {removable(read.broker.kept) && !read.broker.usedByOthers ? (

@@ -161,5 +161,6 @@ describe('the broker kept on the node', () => {
     await open();
     expect(screen.getByText('Broker kept on the node: v0.4.0, 15.8 MB')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Remove from the node' })).not.toBeInTheDocument();
+    expect(screen.getByText('Other programs or computers use this copy. Remove it there. If none of them exists any more, delete the directory .systems-broker-kept-v1 in the home directory of the SSH account.')).toBeInTheDocument();
   });
 });
