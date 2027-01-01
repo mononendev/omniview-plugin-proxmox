@@ -197,7 +197,9 @@ func TestARemovalThatLeavesTheCopyIsSaidSo(t *testing.T) {
 // not that, and when the time ended it is not known.
 func TestOnlyTheCheckAfterARemovalMayFailForItToCount(t *testing.T) {
 	unchecked := &sshaccess.Error{Class: nodebroker.ClassKeptUnchecked, Message: "removed, not checked"}
-	failed := &sshaccess.Error{Class: nodebroker.ClassKept, Message: "Failed while removing the broker kept on pve1."}
+	failed := &sshaccess.Error{Class: nodebroker.ClassKept, Title: "Broker copy not removed", Message: "The node refused."}
+	lost := &sshaccess.Error{Class: nodebroker.ClassKept, Title: "Broker copy not handled", Message: "Failed while removing the broker kept on pve1."}
+	unreached := &sshaccess.Error{Class: sshaccess.ClassNetwork, Title: "Node not reachable", Message: "no route"}
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, c := range []struct {
@@ -210,7 +212,9 @@ func TestOnlyTheCheckAfterARemovalMayFailForItToCount(t *testing.T) {
 		{"check failed after the removal", unchecked, nodebroker.Kept{Removed: true}, context.Background(), nodeaccess.Removed},
 		{"the class alone is not enough", unchecked, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
 		{"the flag alone is not enough", failed, nodebroker.Kept{Removed: true}, context.Background(), nodeaccess.NotRemoved},
-		{"removal failed", failed, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
+		{"the node answered with a failure", failed, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
+		{"nothing was sent: the node was not reached", unreached, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
+		{"the exec session failed: cut connection, lost answer", lost, nodebroker.Kept{}, context.Background(), nodeaccess.RemovalUnknown},
 		{"time ended", context.DeadlineExceeded, nodebroker.Kept{}, ended, nodeaccess.RemovalUnknown},
 		{"not the time", context.DeadlineExceeded, nodebroker.Kept{}, context.Background(), nodeaccess.NotRemoved},
 		{"no error", nil, nodebroker.Kept{Removed: true}, context.Background(), nodeaccess.NotRemoved},

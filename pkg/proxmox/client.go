@@ -114,6 +114,8 @@ type Client struct {
 	ceph    cephRoute
 	storage guestDetailCache
 	health  healthCache
+	// heard is this client's last answer, for the check of the connection.
+	heard heard
 }
 
 // NewClient builds a client for cluster. The token secret lives only in the
@@ -292,7 +294,10 @@ func (c *Client) del(ctx context.Context, kind WriteKind, path string, query url
 // must be present; with a nil into the data is ignored (writes often answer
 // null).
 func (c *Client) do(ctx context.Context, kind WriteKind, method, path string, query, form url.Values, into any) error {
-	return c.send(ctx, c.authorizeToken, kind, method, path, query, form, into)
+	err := c.send(ctx, c.authorizeToken, kind, method, path, query, form, into)
+	// Only a request with the token says anything of the token; the console's login does not come through here.
+	c.heard.note(err, into != nil)
+	return err
 }
 
 // endpoint returns the URL of an API path. Callers build paths from

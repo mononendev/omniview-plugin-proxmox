@@ -90,6 +90,8 @@ func lifecycle(configFiles func() ([]string, error), ceph *cephState) *resourcev
 			span.SetAttributes(attribute.String("proxmox.cluster_id", conn.ID))
 			start := time.Now()
 			finish := func(err error, hasCeph bool) error {
+				// A start is over: the answers it heard are not the answer of a later check, whose first is the real call.
+				client.ForgetAnswers()
 				span.SetAttributes(attribute.Bool("proxmox.ceph.present", hasCeph))
 				resEndConnection(span, err)
 				if err != nil {
@@ -279,10 +281,28 @@ func newClient(conn *types.Connection) (*proxmox.Client, error) {
 	return proxmox.NewClient(cluster)
 }
 
+// answerMaxAge is how old an answer of the API may be to serve as the answer of the check of the connection. It is a
+// variable so that a test can shorten it.
+var answerMaxAge = 15 * time.Second
+
 func checkConnection(ctx context.Context, conn types.Connection, client *proxmox.Client) (types.ConnectionStatus, error) {
 	ctx, span := proxmox.Tracer().Start(ctx, "proxmox.connection.check")
 	span.SetAttributes(attribute.String("proxmox.cluster_id", conn.ID))
 	status := types.ConnectionStatus{Connection: &conn}
+	// A check that dials a new connection takes 2.4 s at best on a link of 800 ms and 10 s after one lost packet, while
+	// the plugin's own reads are answered all the time. An answer of the API to this client's own token that arrived in
+	// the last answerMaxAge is the answer of the check. An outage therefore shows at most answerMaxAge later; a
+	// 401 since then cancels it, and a client that was just made (a start, a changed configuration) has heard
+	// nothing, so its first check is the real call.
+	if age, ok := client.RecentAnswer(answerMaxAge); ok {
+		status.Status = types.ConnectionStatusConnected
+		status.Details = fmt.Sprintf("Connected to the Proxmox VE API (answered %d s ago)", int(age.Seconds()))
+		span.SetAttributes(attribute.String("status", string(status.Status)), attribute.String("source", "recent answer"))
+		proxmox.EndSpan(span, nil)
+		proxmox.ConnectionCheck("connected")
+		resLog().Debugw(ctx, "proxmox connection check", "cluster_id", conn.ID, "status", string(status.Status), "answered_s_ago", int(age.Seconds()))
+		return status, nil
+	}
 	if _, err := client.Version(ctx); err != nil {
 		failure := classifyConnectionError(err)
 		status.Status, status.Error, status.Details = failure.status, failure.title, failure.details

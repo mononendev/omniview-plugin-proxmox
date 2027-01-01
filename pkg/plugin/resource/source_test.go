@@ -19,9 +19,12 @@ type recordingSource struct {
 	changes      [][]resourcev2.SourceChange
 	coverages    []*resourcev2.SourceCoverage
 	reset        string
+	// snapshots counts the calls of Snapshot, the begin with no observations included.
+	snapshots int
 }
 
 func (s *recordingSource) Snapshot(_ context.Context, observations []resourcev2.SourceObservation) error {
+	s.snapshots++
 	s.observations = observations
 	return nil
 }
@@ -233,5 +236,45 @@ func TestSourceInitialFailureResetsAndStops(t *testing.T) {
 	}
 	if calls != 1 || sink.reset != resourcev2.SourceResetSourceInvalidated {
 		t.Fatalf("calls = %d, reset = %q", calls, sink.reset)
+	}
+}
+
+// The first load begins before the list is read, so that a list that takes longer than the host's 30 s is not ended by
+// the host; the begin says nothing of the list, and a failure of the list after it is still a failure, not an empty list.
+func TestTheFirstLoadBeginsBeforeTheListIsRead(t *testing.T) {
+	sink := &recordingSource{}
+	var beganWhenRead int
+	k := &kind{list: func(context.Context, *proxmox.Client) ([]proxmox.Entry, error) {
+		beganWhenRead = sink.snapshots
+		return []proxmox.Entry{{ID: "a", Raw: []byte(`{}`)}}, nil
+	}}
+	p := pollSource{kind: k, target: resourcev2.ReadTarget{Provider: providerID, Authority: "a", Type: typeVM}, binding: nativeRepresentation(), emit: sink, maxBatchItems: 2}
+	if err := p.poll(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if beganWhenRead != 1 || sink.snapshots != 2 || len(sink.observations) != 1 {
+		t.Fatalf("begun before the read: %d, snapshot calls: %d, observations: %d", beganWhenRead, sink.snapshots, len(sink.observations))
+	}
+
+	failing := &recordingSource{}
+	fails := &kind{list: func(context.Context, *proxmox.Client) ([]proxmox.Entry, error) {
+		return nil, &proxmox.APIError{StatusCode: http.StatusForbidden}
+	}}
+	q := pollSource{kind: fails, emit: failing}
+	if err := q.poll(context.Background(), true); err == nil {
+		t.Fatal("a list that failed after the begin is not a failure")
+	}
+	if failing.continuity != "" || failing.coverage.Enumeration != "" {
+		t.Fatal("a list that failed ended its snapshot")
+	}
+
+	// The polls after the first begin nothing.
+	later := &recordingSource{}
+	r := pollSource{kind: k, target: p.target, binding: p.binding, emit: later, maxBatchItems: 2}
+	if err := r.poll(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if later.snapshots != 0 {
+		t.Fatalf("a later poll opened a snapshot")
 	}
 }

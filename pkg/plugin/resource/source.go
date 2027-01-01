@@ -161,6 +161,16 @@ func (p *pollSource) poll(ctx context.Context, initial bool) error {
 }
 
 func (p *pollSource) pollOnce(ctx context.Context, initial bool) error {
+	if initial {
+		// The host ends a first load that the plugin has not begun within 30 s. The list of a guest kind reads the
+		// configuration of every guest, four at a time, and any read can wait for a slot or a lost packet on a full
+		// link, so the first snapshot can take longer than that. An empty batch opens the session with its begin and says
+		// nothing of the list: the load goes on as loading, a failure after it stays a failure, and the snapshot
+		// that follows is the list.
+		if err := p.emit.Snapshot(ctx, nil); err != nil {
+			return err
+		}
+	}
 	entries, err := p.kind.fetch(polled(ctx, p.client), p.client)
 	if err != nil {
 		if ctx.Err() != nil {
